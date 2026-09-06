@@ -1,0 +1,605 @@
+/**
+ * AF3's diffusion conditioning: what the denoiser knows besides the atoms.
+ *
+ *     pair   = proj(LayerNorm([trunk pair | relative encoding]))  then 2 transitions
+ *     single = proj(LayerNorm([trunk single | target_feat]))
+ *              + proj(LayerNorm(fourier(noise level)))            then 2 transitions
+ *
+ * 🔴 THE RELATIVE ENCODING IS CONCATENATED RAW HERE, NOT PROJECTED. In the
+ * embedder its 139 columns are projected and can be gathered; here they are
+ * glued to the trunk pair's 128 and the LayerNorm runs over all 267 together.
+ * So the one-hot columns change the NORMALISATION STATISTICS of the trunk pair
+ * columns beside them - the two uses of the same feature are not
+ * interchangeable, and treating this one as a projection drops that coupling.
+ *
+ * It still does not have to be materialised. Only three or four of the 139 are
+ * ever set, so the row's sum, its sum of squares and its projection all have
+ * closed forms:
+ *
+ *     count      = 3 + sameEntity
+ *     sum        = sum(pair) + count
+ *     sum sq dev = sum((pair - mean)^2) + count*(1-mean)^2 + (139-count)*mean^2
+ *     relative's contribution to output o
+ *                = inv * (sum over SET bins of scale*W  -  mean * S[o])
+ *
+ * where S[o] = sum over ALL 139 of scale*W is a constant of the weights,
+ * computed once at setup. That keeps a tokens^2 x 267 tensor (96 MB at 300
+ * tokens) from ever existing, and unlike the embedder's gather it is exact
+ * rather than an optimisation of a sparse matmul.
+ *
+ * 🔴 THE NOISE LEVEL IS DIVIDED BY SIGMA_DATA BEFORE THE LOG. Feeding raw
+ * angstroms gives a Fourier embedding of a number three orders too large, which
+ * aliases across the schedule instead of separating it.
+ *
+ * 🔴 THE TWO TRANSITIONS ARE UNCONDITIONED - `conditionedTransition(x, null)` -
+ * so they are an ordinary LayerNorm-SwiGLU pair with a bias-carrying norm, not
+ * AdaLN. They reuse the trunk's transition shader with two-pass variance.
+ */
+import { GpuBufferAllocator } from "../runtime/allocator.js";
+import { pipelineCacheForDevice } from "../runtime/pipeline-cache.js";
+import { residentWeightBuffer } from "../runtime/resident.js";
+import { singleCondPadding, singleCondPaddingWgsl } from "./dialect.js";
+import { createTransitionShader, packTransitionWeights, transitionRowTile }
+  from "./transition-webgpu.js";
+
+/**
+ * The host-side packing this module does to its weights, kept per weight
+ * bundle rather than redone per call.
+ *
+ * 🔴 A SAMPLER CALLS THIS TWO HUNDRED TIMES DOWN ONE SCHEDULE, and none of
+ * `relativeColumnSums`, `packTransitionWeights` or the noise packing reads the
+ * noise level - they are functions of the WEIGHTS alone. Recomputing them per
+ * step copied four transition weight bundles into fresh Float32Arrays and ran
+ * a 128x128 column sum, once per step, for the identical answer. The key is
+ * the weights object's identity: a fold holds one bundle for its whole life,
+ * and a different bundle is a different model.
+ */
+const PREPARED_WEIGHTS = new WeakMap();
+
+function prepareWeights(weights) {
+  const cached = PREPARED_WEIGHTS.get(weights);
+  if (cached !== undefined) return cached;
+  const scale = weights.noiseEmbeddingInitialNormScale;
+  const projection = weights.noiseEmbeddingInitialProjection;
+  const noiseData = new Float32Array(scale.length + projection.length);
+  noiseData.set(scale, 0);
+  noiseData.set(projection, scale.length);
+  const prepared = {
+    columnSums: relativeColumnSums(weights.pairCondInitialNormScale,
+                                   weights.pairCondInitialProjection,
+                                   weights.pairChannels, weights.pairChannels),
+    noisePacked: {
+      data: noiseData,
+      offsets: { noiseEmbeddingInitialNormScale: 0,
+                 noiseEmbeddingInitialProjection: scale.length },
+    },
+    pairTransitions: weights.pairTransitions.map(
+      (w) => packTransitionWeights(asTransitionWeights(w))),
+    singleTransitions: weights.singleTransitions.map(
+      (w) => packTransitionWeights(asTransitionWeights(w))),
+  };
+  PREPARED_WEIGHTS.set(weights, prepared);
+  return prepared;
+}
+
+const GRID_WIDTH = 32_768;
+const SIGMA_DATA = 16.0;
+const MAX_RELATIVE_IDX = 32;
+const MAX_RELATIVE_CHAIN = 2;
+const POSITION_BINS = 2 * MAX_RELATIVE_IDX + 2;
+const RELATIVE_WIDTH = POSITION_BINS * 2 + 1 + (2 * MAX_RELATIVE_CHAIN + 2);
+
+/**
+ * S[o] = sum over all 139 relative columns of scale[c] * W[c][o]. A constant of
+ * the weights, so it is computed once here rather than per pair on the GPU.
+ */
+export function relativeColumnSums(scale, projection, pairChannels, outChannels) {
+  const sums = new Float32Array(outChannels);
+  for (let c = 0; c < RELATIVE_WIDTH; c += 1) {
+    const row = pairChannels + c;
+    const weight = scale[row];
+    for (let out = 0; out < outChannels; out += 1) {
+      sums[out] += weight * projection[row * outChannels + out];
+    }
+  }
+  return sums;
+}
+
+export function createConditioningShaders(shape, offsets) {
+  const { tokens, pairChannels, seqChannels, targetFeatWidth, noiseChannels,
+          padding } = shape;
+  const pairs = tokens * tokens;
+  const pairWidth = pairChannels + RELATIVE_WIDTH;
+  const singleWidth = seqChannels + targetFeatWidth + padding.length;
+
+  const pairInitial = `
+const TOKENS: u32 = ${tokens}u;
+const PAIRS: u32 = ${pairs}u;
+const C_PAIR: u32 = ${pairChannels}u;
+const WIDTH: u32 = ${pairWidth}u;
+const RELATIVE_WIDTH: u32 = ${RELATIVE_WIDTH}u;
+const POSITION_BINS: u32 = ${POSITION_BINS}u;
+const MAX_RELATIVE_IDX: i32 = ${MAX_RELATIVE_IDX};
+const MAX_RELATIVE_CHAIN: i32 = ${MAX_RELATIVE_CHAIN};
+const GRID_WIDTH: u32 = ${GRID_WIDTH}u;
+const EPSILON: f32 = 1.0e-5;
+
+@group(0) @binding(0) var<storage, read> trunk_pair: array<f32>;
+@group(0) @binding(1) var<storage, read> features: array<i32>;
+@group(0) @binding(2) var<storage, read> scale: array<f32>;
+@group(0) @binding(3) var<storage, read> projection: array<f32>;
+@group(0) @binding(4) var<storage, read> column_sums: array<f32>;
+@group(0) @binding(5) var<storage, read_write> pair: array<f32>;
+
+fn residue_index(t: u32) -> i32 { return features[t]; }
+fn token_index(t: u32) -> i32 { return features[TOKENS + t]; }
+fn asym_id(t: u32) -> i32 { return features[2u * TOKENS + t]; }
+fn entity_id(t: u32) -> i32 { return features[3u * TOKENS + t]; }
+fn sym_id(t: u32) -> i32 { return features[4u * TOKENS + t]; }
+fn clamp_bin(value: i32, high: i32) -> i32 { return min(max(value, 0), high); }
+
+@compute @workgroup_size(64)
+fn main(@builtin(global_invocation_id) id: vec3<u32>) {
+  let row = id.x + id.y * GRID_WIDTH * 64u;
+  if (row >= PAIRS) { return; }
+  let i = row / TOKENS;
+  let j = row % TOKENS;
+  let base = row * C_PAIR;
+
+  // Which relative columns are set.
+  let same_chain = asym_id(i) == asym_id(j);
+  let same_entity = entity_id(i) == entity_id(j);
+  var bin_a = u32(2 * MAX_RELATIVE_IDX + 1);
+  if (same_chain) {
+    bin_a = u32(clamp_bin(residue_index(i) - residue_index(j) + MAX_RELATIVE_IDX,
+                          2 * MAX_RELATIVE_IDX));
+  }
+  var bin_b = u32(2 * MAX_RELATIVE_IDX + 1);
+  if (same_chain && residue_index(i) == residue_index(j)) {
+    bin_b = u32(clamp_bin(token_index(i) - token_index(j) + MAX_RELATIVE_IDX,
+                          2 * MAX_RELATIVE_IDX));
+  }
+  var bin_c = u32(2 * MAX_RELATIVE_CHAIN + 1);
+  if (same_entity) {
+    bin_c = u32(clamp_bin(sym_id(i) - sym_id(j) + MAX_RELATIVE_CHAIN,
+                          2 * MAX_RELATIVE_CHAIN));
+  }
+  var count = 3.0;
+  if (same_entity) { count = 4.0; }
+
+  // The 267-wide statistics, in closed form.
+  var total = count;
+  for (var c = 0u; c < C_PAIR; c += 1u) { total += trunk_pair[base + c]; }
+  let mean = total / f32(WIDTH);
+  var variance = count * (1.0 - mean) * (1.0 - mean)
+    + (f32(RELATIVE_WIDTH) - count) * mean * mean;
+  for (var c = 0u; c < C_PAIR; c += 1u) {
+    let d = trunk_pair[base + c] - mean;
+    variance += d * d;
+  }
+  let inverse_std = inverseSqrt(variance / f32(WIDTH) + EPSILON);
+
+  let row_a = C_PAIR + bin_a;
+  let row_b = C_PAIR + POSITION_BINS + bin_b;
+  let row_entity = C_PAIR + POSITION_BINS * 2u;
+  let row_c = C_PAIR + POSITION_BINS * 2u + 1u + bin_c;
+
+  for (var out = 0u; out < C_PAIR; out += 1u) {
+    var value = 0.0;
+    for (var c = 0u; c < C_PAIR; c += 1u) {
+      value += (trunk_pair[base + c] - mean) * inverse_std * scale[c]
+        * projection[c * C_PAIR + out];
+    }
+    // The set bins, minus the mean times every column's contribution.
+    var gathered = scale[row_a] * projection[row_a * C_PAIR + out]
+      + scale[row_b] * projection[row_b * C_PAIR + out]
+      + scale[row_c] * projection[row_c * C_PAIR + out];
+    if (same_entity) {
+      gathered += scale[row_entity] * projection[row_entity * C_PAIR + out];
+    }
+    value += inverse_std * (gathered - mean * column_sums[out]);
+    pair[row * C_PAIR + out] = value;
+  }
+}`;
+
+  const singleInitial = `
+const TOKENS: u32 = ${tokens}u;
+const C_SEQ: u32 = ${seqChannels}u;
+const TARGET_WIDTH: u32 = ${targetFeatWidth}u;
+const WIDTH: u32 = ${singleWidth}u;
+const NOISE_CHANNELS: u32 = ${noiseChannels}u;
+const EPSILON: f32 = 1.0e-5;
+const W_NOISE_SCALE: u32 = ${offsets.noiseEmbeddingInitialNormScale}u;
+const W_NOISE_PROJECT: u32 = ${offsets.noiseEmbeddingInitialProjection}u;
+
+@group(0) @binding(0) var<storage, read> trunk_single: array<f32>;
+@group(0) @binding(1) var<storage, read> target_feat: array<f32>;
+@group(0) @binding(2) var<storage, read> scale: array<f32>;
+@group(0) @binding(3) var<storage, read> projection: array<f32>;
+@group(0) @binding(4) var<storage, read> noise: array<f32>;
+@group(0) @binding(5) var<storage, read> noise_weights: array<f32>;
+@group(0) @binding(6) var<storage, read_write> single: array<f32>;
+
+// 🔴 ONE WORKGROUP PER TOKEN, NOT ONE THREAD. This dispatched ceil(TOKENS/64)
+// workgroups - ONE for a 59-residue protein - and each thread then computed 384
+// output channels over an 831-wide concatenation plus the 256-wide noise
+// embedding: 417k multiply-adds on a single lane, with the LayerNorm statistics
+// recomputed for every one of those 384 outputs. The normalised vectors are
+// computed once into workgroup memory here and the output range is strided
+// across the lanes.
+var<workgroup> normalised: array<f32, ${singleWidth}>;
+var<workgroup> noise_norm: array<f32, ${noiseChannels}>;
+var<workgroup> reduce_s: array<f32, 64>;
+
+fn reduce_sum(local: u32, value: f32) -> f32 {
+  reduce_s[local] = value;
+  workgroupBarrier();
+  for (var stride = 32u; stride > 0u; stride >>= 1u) {
+    if (local < stride) { reduce_s[local] += reduce_s[local + stride]; }
+    workgroupBarrier();
+  }
+  return reduce_s[0];
+}
+
+/** The concatenation [trunk single | target_feat], read as one row.
+ *
+ * The dialect may re-insert OpenFold3's two always-zero unknown-DNA columns,
+ * which shift every later column's source - see singleCondPadding. The body
+ * below is generated from the same list the CPU reference walks.
+ */
+fn feature(token: u32, index: u32) -> f32 {
+  if (index < C_SEQ) { return trunk_single[token * C_SEQ + index]; }
+  var source = index;
+${singleCondPaddingWgsl(padding)}  return target_feat[token * TARGET_WIDTH + source - C_SEQ];
+}
+
+@compute @workgroup_size(64)
+fn main(@builtin(workgroup_id) group: vec3<u32>,
+        @builtin(local_invocation_id) local_id: vec3<u32>) {
+  let token = group.x;
+  if (token >= TOKENS) { return; }
+  let local = local_id.x;
+
+  var total = 0.0;
+  for (var c = local; c < WIDTH; c += 64u) { total += feature(token, c); }
+  let mean = reduce_sum(local, total) / f32(WIDTH);
+  workgroupBarrier();
+  var centred = 0.0;
+  for (var c = local; c < WIDTH; c += 64u) {
+    let d = feature(token, c) - mean;
+    centred += d * d;
+  }
+  let inverse_std = inverseSqrt(reduce_sum(local, centred) / f32(WIDTH) + EPSILON);
+  workgroupBarrier();
+  for (var c = local; c < WIDTH; c += 64u) {
+    normalised[c] = (feature(token, c) - mean) * inverse_std * scale[c];
+  }
+
+  // The noise embedding is one row, shared by every token: normalise and
+  // project it here rather than in its own pass.
+  var noise_total = 0.0;
+  for (var c = local; c < NOISE_CHANNELS; c += 64u) { noise_total += noise[c]; }
+  let noise_mean = reduce_sum(local, noise_total) / f32(NOISE_CHANNELS);
+  workgroupBarrier();
+  var noise_centred = 0.0;
+  for (var c = local; c < NOISE_CHANNELS; c += 64u) {
+    let d = noise[c] - noise_mean;
+    noise_centred += d * d;
+  }
+  let noise_inverse = inverseSqrt(reduce_sum(local, noise_centred)
+    / f32(NOISE_CHANNELS) + EPSILON);
+  workgroupBarrier();
+  for (var c = local; c < NOISE_CHANNELS; c += 64u) {
+    noise_norm[c] = (noise[c] - noise_mean) * noise_inverse * noise_weights[W_NOISE_SCALE + c];
+  }
+  workgroupBarrier();
+
+  for (var out = local; out < C_SEQ; out += 64u) {
+    var value = 0.0;
+    for (var c = 0u; c < WIDTH; c += 1u) {
+      value += normalised[c] * projection[c * C_SEQ + out];
+    }
+    for (var c = 0u; c < NOISE_CHANNELS; c += 1u) {
+      value += noise_norm[c] * noise_weights[W_NOISE_PROJECT + c * C_SEQ + out];
+    }
+    single[token * C_SEQ + out] = value;
+  }
+}`;
+
+  return { pairInitial, singleInitial };
+}
+
+/**
+ * The reference reads an unconditioned transition's weights as `ffwLayerNorm*`
+ * and `ffwTransition*`, which is adaptiveLayerNorm's naming convention carried
+ * over; the transition kernel names them for its own shader. Mapped here rather
+ * than renamed in either, because both names are load-bearing where they are.
+ */
+function asTransitionWeights(block) {
+  return {
+    inputLayerNormScale: block.ffwLayerNormScale,
+    inputLayerNormOffset: block.ffwLayerNormOffset,
+    transition1: block.ffwTransition1,
+    transition2: block.ffwTransition2,
+  };
+}
+
+/** `residual += transition(residual)`, for the four unconditioned transitions. */
+function createAddShader(elements) {
+  return `
+const ELEMENTS: u32 = ${elements}u;
+const GRID_WIDTH: u32 = ${GRID_WIDTH}u;
+@group(0) @binding(0) var<storage, read_write> accumulator: array<f32>;
+@group(0) @binding(1) var<storage, read> delta: array<f32>;
+@compute @workgroup_size(64)
+fn main(@builtin(global_invocation_id) id: vec3<u32>) {
+  let index = id.x + id.y * GRID_WIDTH * 64u;
+  if (index >= ELEMENTS) { return; }
+  accumulator[index] = accumulator[index] + delta[index];
+}`;
+}
+
+/** AF3's Fourier noise embedding: cos(2 pi (w log(sigma)/4 + b)). */
+export function noiseEmbedding(scaledNoiseLevel, weight, bias) {
+  if (weight === undefined || bias === undefined) {
+    throw new Error("the Fourier constants are required; see tools/export_af3_model.py");
+  }
+  const output = new Float32Array(weight.length);
+  const logLevel = Math.log(scaledNoiseLevel) / 4;
+  for (let index = 0; index < weight.length; index += 1) {
+    output[index] = Math.cos(2 * Math.PI * (weight[index] * logLevel + bias[index]));
+  }
+  return output;
+}
+
+export class Af3DiffusionConditioningGpu {
+  /**
+   * @param {GPUDevice} device
+   * @param {{pool?: boolean}} [options] pool the allocator. 🔴 A CALLER THAT
+   *   TAKES THE RESULT WITHOUT WAITING FOR THE GPU MUST POOL. `release()`
+   *   DESTROYS a buffer when the allocator does not pool, and returning before
+   *   the submitted work has finished would destroy tensors that work is still
+   *   reading - which WebGPU reports as "used in submit while destroyed" at
+   *   some later, unrelated submit. Pooling hands them back instead, and the
+   *   next call to reuse one is a step later, behind queue ordering.
+   */
+  constructor(device, options = {}) {
+    this.device = device;
+    this.allocator = new GpuBufferAllocator(device, options.pool ?? false);
+    this.pipelines = pipelineCacheForDevice(device);
+  }
+
+  /**
+   * @param {{tokens: number, trunkSingle, trunkPair, targetFeat, noiseLevel,
+   *          features: {residueIndex, tokenIndex, asymId, entityId, symId}}} input
+   * @param {object} weights
+   */
+  async run(input, weights, options = {}) {
+    const tokens = input.tokens;
+    const pairs = tokens * tokens;
+    const pairChannels = weights.pairChannels;
+    const seqChannels = weights.seqChannels;
+    const targetFeatWidth = weights.targetFeatWidth;
+    const noiseChannels = weights.fourierWeight.length;
+
+    // 🔴 THE ONLY THING HERE THAT READS THE NOISE LEVEL. Everything else this
+    // call needs from the weights is packed once per bundle; see
+    // prepareWeights.
+    const embedded = noiseEmbedding(input.noiseLevel / SIGMA_DATA,
+                                    weights.fourierWeight, weights.fourierBias);
+    const prepared = prepareWeights(weights);
+    const columnSums = prepared.columnSums;
+    const noisePacked = prepared.noisePacked;
+    // Hoisted above the uploads: with the pair handed back from a previous
+    // call, the whole pair track - its 1.8 MB trunk upload at 59 tokens, its
+    // three scratch tensors and its two transition weight bundles - is work
+    // this call must not do.
+    const reusePair = options.reusePair;
+
+    // 🔴 THE PADDING IS PART OF THE CACHE KEY, because it changes the generated
+    // `feature()` body while every dimension in the key stays put - the one
+    // shape a shader cache cannot see.
+    const padding = singleCondPadding(input.dialect, seqChannels);
+    const singleWidth = seqChannels + targetFeatWidth + padding.length;
+    if (weights.singleCondInitialNormScale.length !== singleWidth) {
+      throw new Error(`single conditioning is ${singleWidth} channels but its `
+        + `LayerNorm scale is ${weights.singleCondInitialNormScale.length}; `
+        + "the dialect and the weights disagree about the unknown-DNA columns");
+    }
+
+    const shape = { tokens, pairChannels, seqChannels, targetFeatWidth, noiseChannels,
+                    padding };
+    const sources = createConditioningShaders(shape, noisePacked.offsets);
+    const base = `af3-diffcond:${tokens}:${pairChannels}:${seqChannels}:${targetFeatWidth}`
+      + `:${noiseChannels}:${padding.join(",")}`;
+    const compiled = {
+      pairInitial: reusePair !== undefined ? undefined
+        : await this.pipelines.get(`${base}:pair-initial`, sources.pairInitial),
+      singleInitial: await this.pipelines.get(`${base}:single-initial`, sources.singleInitial),
+      addPair: reusePair !== undefined ? undefined
+        : await this.pipelines.get(`${base}:add-pair`, createAddShader(pairs * pairChannels)),
+      addSingle: await this.pipelines.get(`${base}:add-single`,
+        createAddShader(tokens * seqChannels)),
+    };
+    // The four unconditioned transitions: the trunk's shader, two-pass variance.
+    const transitionPipelines = { pair: [], single: [] };
+    for (let index = 0; index < 2; index += 1) {
+      transitionPipelines.pair.push(reusePair !== undefined ? undefined
+        : await this.pipelines.get(`${base}:pair-transition:${index}`,
+            createTransitionShader({ rows: pairs, channels: pairChannels, factor: 2 },
+                                   prepared.pairTransitions[index].offsets, 1e-5, "two-pass")));
+      transitionPipelines.single.push(await this.pipelines.get(
+        `${base}:single-transition:${index}`,
+        createTransitionShader({ rows: tokens, channels: seqChannels, factor: 2 },
+                               prepared.singleTransitions[index].offsets, 1e-5, "two-pass")));
+    }
+
+    const featureData = new Int32Array(5 * tokens);
+    ["residueIndex", "tokenIndex", "asymId", "entityId", "symId"].forEach((name, index) => {
+      const source = input.features[name];
+      if (source === undefined) throw new Error(`features.${name} is required`);
+      for (let t = 0; t < tokens; t += 1) featureData[index * tokens + t] = source[t];
+    });
+
+    const storage = GPUBufferUsage.STORAGE;
+    const allocations = [];
+    const keep = (allocation) => { allocations.push(allocation); return allocation; };
+    try {
+      const up = (label, data) => keep(this.allocator.upload(label, data, storage));
+      // 🔴 EVERY LINE GUARDED BY `onlyIfNew` IS PAIR-TRACK WORK A REUSED PAIR
+      // MAKES POINTLESS - and `cond.trunk-pair` alone is tokens^2 x 128 floats
+      // written across the bus, 1.8 MB at 59 tokens and 34 MB at 256, once per
+      // sampler step, into a buffer no dispatch was going to read.
+      const onlyIfNew = (build) => (reusePair === undefined ? build() : undefined);
+      const trunkPair = onlyIfNew(() => up("cond.trunk-pair", input.trunkPair));
+      const trunkSingle = up("cond.trunk-single", input.trunkSingle);
+      const targetFeat = up("cond.target", input.targetFeat);
+      const features = onlyIfNew(() => up("cond.features", featureData));
+      // 🔴 THE WEIGHT-DERIVED ONES ARE RESIDENT, NOT UPLOADED PER STEP. Six of
+      // these eight are functions of the weight bundle - a sampler was writing
+      // them across the bus two hundred times, and the two transition bundles
+      // alone are 6.8 MiB. `cond.noise` is the exception that makes the module:
+      // it IS the noise level.
+      const resident = (label, build) =>
+        ({ buffer: residentWeightBuffer(this.device, weights, label, build) });
+      const pairScale = onlyIfNew(() => resident("cond.pair-scale",
+        () => weights.pairCondInitialNormScale));
+      const pairProjection = onlyIfNew(() => resident("cond.pair-projection",
+        () => weights.pairCondInitialProjection));
+      const sums = onlyIfNew(() => resident("cond.column-sums", () => columnSums));
+      const singleScale = resident("cond.single-scale",
+        () => weights.singleCondInitialNormScale);
+      const singleProjection = resident("cond.single-projection",
+        () => weights.singleCondInitialProjection);
+      const noise = up("cond.noise", embedded);
+      const noiseWeights = resident("cond.noise-weights", () => noisePacked.data);
+
+      const pair = onlyIfNew(() => keep(this.allocator.allocate("cond.pair",
+        pairs * pairChannels * 4, storage | GPUBufferUsage.COPY_SRC)));
+      // 🔴 THE CALLER'S BUFFER WHEN IT OFFERS ONE, AND NO READBACK THEN. The
+      // single track is the only thing here that moves with the noise level,
+      // and the diffusion head's next two stages both read it - so a sampler
+      // was draining the pipeline to copy tokens x 384 floats to the host and
+      // writing them straight back. `options.outputs.single` lets the head keep
+      // it on the device; see the note on the head's #chain.
+      const outSingle = options.outputs?.single;
+      const single = outSingle === undefined
+        ? keep(this.allocator.allocate("cond.single", tokens * seqChannels * 4,
+            storage | GPUBufferUsage.COPY_SRC))
+        : { buffer: outSingle };
+      const pairScratch = onlyIfNew(() => keep(this.allocator.allocate("cond.pair-scratch",
+        pairs * pairChannels * 4, storage)));
+      const singleScratch = keep(this.allocator.allocate("cond.single-scratch",
+        tokens * seqChannels * 4, storage));
+      const readPair = onlyIfNew(() => keep(this.allocator.allocate("cond.rb-pair",
+        pairs * pairChannels * 4, GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST)));
+      const readSingle = outSingle !== undefined ? undefined
+        : keep(this.allocator.allocate("cond.rb-single", tokens * seqChannels * 4,
+            GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST));
+
+      const transitionWeights = {
+        pair: prepared.pairTransitions.map((packed, index) =>
+          onlyIfNew(() => resident(`cond.pair-transition-w${index}`, () => packed.data))),
+        single: prepared.singleTransitions.map((packed, index) =>
+          resident(`cond.single-transition-w${index}`, () => packed.data)),
+      };
+
+      // The head's, when it has one; otherwise this call's own scope, awaited
+      // below the way it always was.
+      const deferred = outSingle === undefined ? undefined : options.validation;
+      if (deferred === undefined) this.device.pushErrorScope("validation");
+      else deferred.begin();
+      const encoder = this.device.createCommandEncoder({ label: "af3-diffusion-conditioning" });
+      const run = (label, pipeline, buffers, x, y = 1) => {
+        const pass = encoder.beginComputePass({ label });
+        pass.setPipeline(pipeline);
+        pass.setBindGroup(0, this.device.createBindGroup({
+          layout: pipeline.getBindGroupLayout(0),
+          entries: buffers.map((allocation, binding) => ({
+            binding, resource: { buffer: allocation.buffer },
+          })),
+        }));
+        pass.dispatchWorkgroups(x, y);
+        pass.end();
+      };
+      const spread = (groups) => [Math.min(groups, GRID_WIDTH), Math.ceil(groups / GRID_WIDTH)];
+      // 🔴 THE PAIR CONDITIONING DOES NOT DEPEND ON THE NOISE LEVEL. It is the
+      // trunk's pair and the relative encoding, projected and twice
+      // transitioned - and none of that reads sigma, which enters only through
+      // the Fourier embedding added to the SINGLE. A sampler calls this two
+      // hundred times down one schedule and got the identical pair every time.
+      // `reusePair` hands back the one a previous call already computed and
+      // skips three of the five pipelines here; the head owns the caching,
+      // because only the head knows the trunk has not changed underneath it -
+      // and it is read at the top of this method, because the uploads and the
+      // allocations above it are pair-track work too.
+      const pairLinear = spread(Math.ceil(pairs / 64));
+      if (reusePair === undefined) {
+        run("pair-initial", compiled.pairInitial,
+            [trunkPair, features, pairScale, pairProjection, sums, pair],
+            pairLinear[0], pairLinear[1]);
+      }
+      run("single-initial", compiled.singleInitial,
+          [trunkSingle, targetFeat, singleScale, singleProjection, noise, noiseWeights, single],
+          tokens);
+
+      const pairAdd = spread(Math.ceil(pairs * pairChannels / 64));
+      const singleAdd = spread(Math.ceil(tokens * seqChannels / 64));
+      // `transitions: 0` stops after the initial projections, which is how the
+      // closed-form relative-encoding path is checked on its own.
+      const transitionCount = options.transitions ?? 2;
+      for (let index = 0; index < transitionCount; index += 1) {
+        if (reusePair === undefined) {
+          const perPair = spread(Math.ceil(pairs / transitionRowTile(pairs, pairChannels)));
+          run(`pair-transition-${index}`, transitionPipelines.pair[index],
+              [pair, transitionWeights.pair[index], pairScratch], perPair[0], perPair[1]);
+          run(`pair-add-${index}`, compiled.addPair, [pair, pairScratch], pairAdd[0], pairAdd[1]);
+        }
+        run(`single-transition-${index}`, transitionPipelines.single[index],
+            [single, transitionWeights.single[index], singleScratch],
+            Math.ceil(tokens / transitionRowTile(tokens, seqChannels)));
+        run(`single-add-${index}`, compiled.addSingle, [single, singleScratch],
+            singleAdd[0], singleAdd[1]);
+      }
+      if (reusePair === undefined) {
+        encoder.copyBufferToBuffer(pair.buffer, 0, readPair.buffer, 0, pairs * pairChannels * 4);
+      }
+      if (outSingle === undefined) {
+        encoder.copyBufferToBuffer(single.buffer, 0, readSingle.buffer, 0,
+                                   tokens * seqChannels * 4);
+      }
+
+      const start = performance.now();
+      this.device.queue.submit([encoder.finish()]);
+      // 🔴 NOT AWAITED WHEN NOTHING IS READ BACK. popErrorScope resolves when
+      // the submitted work has FINISHED, so awaiting it is a full pipeline
+      // drain - the same one the readback would cost, and pointless when the
+      // caller is about to encode three more stages on top of this one. The
+      // head hands in its own DeferredValidation and settles it once, at the
+      // boundary that already synchronises.
+      if (deferred !== undefined) {
+        deferred.end("diffusion conditioning");
+        return {
+          pair: reusePair, single: undefined, singleBuffer: outSingle,
+          elapsedMilliseconds: performance.now() - start,
+          memory: this.allocator.snapshot(),
+        };
+      }
+      const error = await this.device.popErrorScope();
+      if (error !== null) throw new Error(`WebGPU validation failed: ${error.message}`);
+      const read = async (allocation) => {
+        await allocation.buffer.mapAsync(GPUMapMode.READ);
+        const copy = new Float32Array(allocation.buffer.getMappedRange().slice(0));
+        allocation.buffer.unmap();
+        return copy;
+      };
+      return {
+        pair: reusePair ?? await read(readPair), single: await read(readSingle),
+        elapsedMilliseconds: performance.now() - start,
+        memory: this.allocator.snapshot(),
+      };
+    } finally {
+      for (let index = allocations.length - 1; index >= 0; index -= 1) allocations[index].release();
+    }
+  }
+}
