@@ -3,6 +3,15 @@
 
 import { decodeTextOrZstd } from './zstd.js';
 
+export const UNSUPPORTED_SYMMETRY = 'Symmetry-constrained design is not supported in the browser yet. '
+  + 'Use the native RFD4 symmetry workflow for this input; its constraints cannot be ignored.';
+
+export function rejectSymmetryAnnotations(...records) {
+  if (records.some((record) => Object.keys(record ?? {}).some((key) => /^(annotation_sym-|sym_|is_sym_asu$)/i.test(key)))) {
+    throw new Error(UNSUPPORTED_SYMMETRY);
+  }
+}
+
 export const BOND_TYPE = {
   ANY: 0,
   SINGLE: 1,
@@ -908,6 +917,7 @@ export function parseCifToAtomArray(cifInput, opts = {}) {
       ? pdbTextToCifText(rawText)
       : rawText;
   const block = parseCifBlock(cifText);
+  rejectSymmetryAnnotations(block, block.atom_site);
   // Fetched Chemical Component Dictionary entries (`ccd.js`) for components the file carries no tables for.
   if (opts.ccdBlocks?.size) mergeCcdIntoBlock(block, opts.ccdBlocks);
   const atomSite = block.atom_site;

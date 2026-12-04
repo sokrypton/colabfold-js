@@ -16,6 +16,8 @@ import {
   computeIdAndEntityAnnotations,
   getResidueSegments,
   getPolymerizationAtoms,
+  rejectSymmetryAnnotations,
+  UNSUPPORTED_SYMMETRY,
 } from './cif.js';
 
 export const EXPANDABLE_SEGMENT_RES_ID_SENTINEL = -(2 ** 31);
@@ -1627,6 +1629,7 @@ export function buildAtomArrayFromConditionSpec(specOrText, opts = {}) {
     rawSpec = { ...globalArgs, ...rawSpec[chosenKey] };
   }
 
+  if (rawSpec.symmetry != null) throw new Error(UNSUPPORTED_SYMMETRY);
   const asAnnotatedCif = Boolean(rawSpec.input_as_annotated_cif);
   let atomArray;
 
@@ -1649,6 +1652,7 @@ export function buildAtomArrayFromConditionSpec(specOrText, opts = {}) {
         `Cannot load condition_spec input path '${inp}' without opts.inputCif or opts.loadInput(path).`
       );
     });
+    for (const a of loadedArrays) rejectSymmetryAnnotations(a, a.annotations);
     if (!asAnnotatedCif) {
       for (const a of loadedArrays) a.annotations = {};
     }
@@ -1658,6 +1662,7 @@ export function buildAtomArrayFromConditionSpec(specOrText, opts = {}) {
     atomArray = createEmptyAtomArray();
   }
 
+  rejectSymmetryAnnotations(atomArray, atomArray.annotations);
   if (!asAnnotatedCif) {
     atomArray.annotations = {};
   }

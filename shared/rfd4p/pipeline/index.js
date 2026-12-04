@@ -19,6 +19,7 @@ import {
   getPolymerizationAtoms,
   computeIdAndEntityAnnotations,
   buildBondsForAtomArray,
+  rejectSymmetryAnnotations,
 } from './cif.js';
 import {
   parseConditionSpecYaml,
@@ -133,6 +134,7 @@ function parseInputToAtomArray(input, opts = {}) {
  */
 export function buildBatch(cifTextOrSpec, opts = {}) {
   const inputAtomArray = parseInputToAtomArray(cifTextOrSpec, opts);
+  rejectSymmetryAnnotations(inputAtomArray, inputAtomArray.annotations);
   const res = runValidationPipeline(inputAtomArray, opts);
   if (res.atoms?.annotations) {
     Object.assign(res.atoms, res.atoms.annotations);
