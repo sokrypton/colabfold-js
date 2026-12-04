@@ -7,7 +7,7 @@ export const UNSUPPORTED_SYMMETRY = 'Symmetry-constrained design is not supporte
   + 'Use the native RFD4 symmetry workflow for this input; its constraints cannot be ignored.';
 
 export function rejectSymmetryAnnotations(...records) {
-  if (records.some((record) => Object.keys(record ?? {}).some((key) => /^(annotation_sym-|sym_|is_sym_asu$)/.test(key)))) {
+  if (records.some((record) => Object.keys(record ?? {}).some((key) => /^(annotation_sym-|sym_|is_sym_asu$)/i.test(key)))) {
     throw new Error(UNSUPPORTED_SYMMETRY);
   }
 }
