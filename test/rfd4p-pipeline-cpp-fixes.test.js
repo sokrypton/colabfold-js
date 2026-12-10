@@ -102,3 +102,23 @@ test('C_IDX: false keeps an annotated input\'s own index groups, and C_IDXGRP is
   }
   assert.throws(() => annotated({ C_IDXGRP: { x: [{ select: "sel('A/*/21')" }] } }), /takes a group number/);
 });
+
+test('a misshapen condition is refused, not dropped; empty ones are accepted (cpp c34c2b0)', () => {
+  const inputCif = example('motif_idx_1prw.cif.zst');
+  const build = (conditions) => buildAtomArrayFromConditionSpec({ input: 'x', contig: 'A16-35', conditions }, { inputCif });
+  for (const conditions of [
+    true,
+    'C_HOT',
+    { C_HOT: true },
+    { C_HOT: ['sel(\'A\')'] },
+    { C_HOT: { true: "sel('A/*/20')" } },
+    { C_SEQ_PROB_XYZ: { 0.5: [{ select: "sel('A/*/20')" }] } },
+  ]) {
+    assert.throws(() => build(conditions), /write a condition as|Unrecognized Condition/, JSON.stringify(conditions));
+  }
+  for (const conditions of [false, '', null, [], {}, { C_HOT: null }, { C_HOT: {} }, { C_HOT: { true: [] } }]) {
+    assert.doesNotThrow(() => build(conditions), JSON.stringify(conditions));
+  }
+  const prob = build({ C_SEQ_PROB_ALA: { 0.5: [{ select: "sel('A/*/20')" }] } });
+  assert.ok(prob.annotations['condition_sequence-probability-ALA_1_residue'].some((v) => v === 0.5));
+});

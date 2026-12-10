@@ -19,6 +19,7 @@ import {
   rejectSymmetryAnnotations,
   UNSUPPORTED_SYMMETRY,
 } from './cif.js';
+import { STANDARD_POLYMER_RESIDUES } from '../encoding.js';
 
 export const EXPANDABLE_SEGMENT_RES_ID_SENTINEL = -(2 ** 31);
 
@@ -120,16 +121,13 @@ export const CONDITION_REGISTRY = {
 
 export function resolveConditionSpec(name) {
   if (CONDITION_REGISTRY[name]) return CONDITION_REGISTRY[name];
-  if (name.startsWith('C_SEQ_PROB_')) {
-    const tok = name.slice('C_SEQ_PROB_'.length);
-    return { fullName: `condition_sequence-probability-${tok}_1_residue`, dtype: 'float', default: NaN };
-  }
-  if (name.startsWith('sequence-probability-')) {
-    const tok = name.slice('sequence-probability-'.length);
-    return { fullName: `condition_sequence-probability-${tok}_1_residue`, dtype: 'float', default: NaN };
-  }
-  if (name.startsWith('condition_sequence-probability-')) {
-    return { fullName: name, dtype: 'float', default: NaN };
+  // One sequence-probability condition per standard residue, as upstream registers them; any other name
+  // after the prefix is refused rather than read as a channel nothing has.
+  for (const token of STANDARD_POLYMER_RESIDUES) {
+    const fullName = `condition_sequence-probability-${token}_1_residue`;
+    if (name === `C_SEQ_PROB_${token}` || name === `sequence-probability-${token}` || name === fullName) {
+      return { fullName, dtype: 'float', default: NaN };
+    }
   }
   throw new Error(`Unrecognized Condition/StandardAnnotation name: ${name}`);
 }
@@ -1453,7 +1451,31 @@ export function getDefaultIndexGroups(atoms) {
 /**
  * Apply the `conditions:` dictionary from a condition spec onto `atoms` in place.
  */
+/** An empty value (null, '', [], {}) is no condition; anything else not of the expected shape is refused. */
+function isEmptyValue(v) {
+  if (v === null || v === undefined || v === '') return true;
+  if (Array.isArray(v)) return v.length === 0;
+  return typeof v === 'object' && Object.keys(v).length === 0;
+}
+
+const isMapping = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
+
+function refuseMisshapen(v, ok, name) {
+  // Any other shape would read as no selections, and the job would run without the condition.
+  if (ok || isEmptyValue(v)) return;
+  throw new Error(`${name}: write a condition as "conditions": {NAME: {VALUE: [{"select": ...}, ...]}}`);
+}
+
 export function applyConditions(atoms, conditions, originalResId) {
+  // (`conditions: false` is none, as it is upstream; `C_IDX: false` is a condition without its selection.)
+  if (conditions === false || conditions === 0) conditions = null;
+  refuseMisshapen(conditions, isMapping(conditions), 'conditions');
+  if (!isMapping(conditions)) conditions = {};
+  for (const [name, arms] of Object.entries(conditions)) {
+    refuseMisshapen(arms, isMapping(arms), name);
+    if (!isMapping(arms)) continue;
+    for (const sels of Object.values(arms)) refuseMisshapen(sels, Array.isArray(sels), name);
+  }
   const n = atoms.nAtoms;
   const realResId = atoms.res_id.slice();
   atoms.res_id = originalResId.slice();
@@ -1462,8 +1484,11 @@ export function applyConditions(atoms, conditions, originalResId) {
   let jobSetsGroups = false;
 
   try {
-    for (const [annotationName, values] of Object.entries(conditions || {})) {
+    for (const [annotationName, armsGiven] of Object.entries(conditions)) {
       const spec = resolveConditionSpec(annotationName);
+      const values = Object.fromEntries(
+        Object.entries(isMapping(armsGiven) ? armsGiven : {}).map(([v, sels]) => [v, Array.isArray(sels) ? sels : []])
+      );
       const fullName = spec.fullName;
 
       if (spec.dtype === 'crdgrp') {
