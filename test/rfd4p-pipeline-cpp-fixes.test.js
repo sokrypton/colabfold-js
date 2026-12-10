@@ -147,3 +147,37 @@ test('a chain is typed by its entity, not by an author chain id looked up with a
   assert.deepEqual(atoms.chain_id, ['A', 'A', 'B']);
   assert.deepEqual(atoms.chain_type, [CHAIN_TYPE.POLYPEPTIDE_L, CHAIN_TYPE.POLYPEPTIDE_L, CHAIN_TYPE.DNA]);
 });
+
+const GLY_ROWS = [
+  'ATOM 1 N N GLY A 1 1 1 A 0 0 0 1 0 1',
+  'ATOM 2 C CA GLY A 1 1 1 A 1.46 0 0 1 0 1',
+  'ATOM 3 C C GLY A 1 1 1 A 2.0 1.4 0 1 0 1',
+  'ATOM 4 O O GLY A 1 1 1 A 1.3 2.4 0 1 0 1',
+];
+
+test('the older mask_hotspot/pistack/hydrophobic columns are read when the newer ones are absent (cpp 1aba579)', () => {
+  const extra = ['mask_hotspot_1_atom', 'mask_pistack_1_atom', 'mask_hydrophobic_1_atom'];
+  const flags = ['True False . 0', 'False True False 0', 'False False True 1', '. . . 0'];
+  const rows = GLY_ROWS.map((r, i) => `${r} ${flags[i].split(' ').slice(0, 3).join(' ')}`);
+  const atoms = parseCifToAtomArray(miniCif(rows, { extraColumns: extra }));
+  assert.deepEqual(atoms.annotations.condition_hotspot_1_atom, [true, false, false, false]);
+  assert.deepEqual(atoms.annotations.condition_pistack_1_atom, [false, true, false, false]);
+  assert.deepEqual(atoms.annotations.condition_hydrophobic_1_atom, [false, false, true, false]);
+  // The newer column wins where both are present.
+  const both = parseCifToAtomArray(miniCif(GLY_ROWS.map((r, i) => `${r} ${i === 0} ${i === 3}`), {
+    extraColumns: ['mask_hotspot_1_atom', 'condition_hotspot_1_atom'],
+  }));
+  assert.deepEqual(both.annotations.condition_hotspot_1_atom, [false, false, false, true]);
+});
+
+test('a one-value condition stored as a loop of its own is read (cpp a2bbe9d)', () => {
+  const cif = miniCif(GLY_ROWS) + [
+    'loop_', '_condition_secondary-structure_1_residue.idx0', '_condition_secondary-structure_1_residue.val0',
+    '0 1', '1 1', '2 1', '3 1',
+    'loop_', '_condition_rasa-binned_1_atom.idx0', '_condition_rasa-binned_1_atom.val0',
+    '1 2', '',
+  ].join('\n');
+  const atoms = parseCifToAtomArray(cif);
+  assert.deepEqual(atoms.annotations['condition_secondary-structure_1_residue'], [1, 1, 1, 1]);
+  assert.deepEqual(atoms.annotations['condition_rasa-binned_1_atom'], [0, 2, 0, 0]);
+});
