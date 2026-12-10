@@ -42,7 +42,7 @@ kernels replace the vector ones the knobs belong to. Every prior number in these
 docs was taken with the flags on. See docs/AF2.md.
 
 🔴 **AND EVERY NUMBER THIS HARNESS PRODUCES IS BEHIND TWO DEVELOPER FLAGS WORTH
-1.95x.** `gpu-chrome.mjs` and `tools/cdp.py` both pass
+1.95x.** `gpu-chrome.mjs` and LocalFold's `tools/cdp.py` both pass
 `--enable-dawn-features=vulkan_enable_f16_on_nvidia` and `--enable-unsafe-webgpu`;
 on this A100 with Chrome 152 the first is the only reason `shader-f16` exists
 and the second the only reason `chromium-experimental-subgroup-matrix` does. A

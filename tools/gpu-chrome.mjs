@@ -22,13 +22,12 @@
  *     node tools/gpu-chrome.mjs tools/gpu/bench-triangle.js --lengths=300,600
  */
 import { spawn, spawnSync } from "node:child_process";
-import { createReadStream, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { createReadStream, existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { stat } from "node:fs/promises";
 import { createServer } from "node:http";
-import { extname, join, relative, resolve } from "node:path";
+import { dirname, extname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
-const ROOT = resolve(fileURLToPath(new URL("..", import.meta.url)));
 // 🔴 THE BROWSER IS NOT ALWAYS AT THE MAC PATH. This was a hard-coded
 // /Applications path, which makes every GPU tool in this repository - the
 // benches, the probes, the differential checkers - unrunnable anywhere but a
@@ -175,6 +174,25 @@ if (entry === undefined) {
   process.exit(2);
 }
 
+// 🔴 WHAT IS SERVED IS THE REPOSITORY THAT HOLDS THE ENTRY MODULE, NOT THIS HARNESS'S. colabfold-web is
+// LocalFold's `web/` submodule, and both have GPU tools: colabfold-web's import its modules and fetch weights
+// by absolute path from ITS root (`/webgpu/...`, `/model-af3-int5/...`), and LocalFold's import them from
+// `/web/...` beside the page's `/app/...`. So the root is the nearest directory above the entry with a `.git`
+// (a directory, or a submodule's file), and an entry in no repository is refused rather than guessed at.
+const ROOT = (() => {
+  for (let dir = dirname(resolve(entry)); ; dir = dirname(dir)) {
+    if (existsSync(join(dir, ".git"))) return dir;
+    if (dirname(dir) === dir) throw new Error(`gpu-chrome: ${entry} is not inside a git repository, so there is no root to serve`);
+  }
+})();
+// ...and the runner page below imports THIS repository's runtime (the device request, the tuning), which sits at
+// the served root when the tool is colabfold-web's and under `/web` when it is LocalFold's.
+const HARNESS_ROOT = resolve(fileURLToPath(new URL("..", import.meta.url)));
+if (relative(ROOT, HARNESS_ROOT).startsWith("..")) {
+  throw new Error(`gpu-chrome: ${entry} is in ${ROOT}, which does not contain this harness (${HARNESS_ROOT}), so the runner cannot load its runtime`);
+}
+const RUNTIME = ("/" + relative(ROOT, HARNESS_ROOT).split("\\").join("/")).replace(/\/$/, "") + "/webgpu/runtime";
+
 /**
  * The page. It owns the device so the entry module does not have to, and it
  * reports failures as results rather than letting them vanish into a headless
@@ -235,7 +253,7 @@ try {
   // page does not get. A kernel that picks its shape from device.limits - the
   // diffusion transformer picks its token tile that way - would then be
   // measured in one configuration and shipped in another.
-  const { requestAlphaFoldDevice } = await import("/webgpu/runtime/device.js");
+  const { requestAlphaFoldDevice } = await import("${RUNTIME}/device.js");
   // 🔴 LOCALFOLD_PORTABLE_LIMITS ASKS THIS CARD TO BEHAVE AS THE WEAKEST ONE.
   // See PORTABLE_CEILINGS: this A100 offers 48 KiB of workgroup storage and
   // Metal offers 32, so a kernel that takes a bigger tile compiles here and
@@ -277,21 +295,21 @@ try {
   // passes would time that instead. Named with --tune or --tune-json, it wins.
   if (/[/](bench|profile)-[^/]*$/.test(${JSON.stringify(modulePath)})
       && !${JSON.stringify(moduleArgs)}.some((a) => a.includes("runtimeLoopBounds"))) {
-    const { setDeviceTuning } = await import("/webgpu/runtime/device-profile.js");
+    const { setDeviceTuning } = await import("${RUNTIME}/device-profile.js");
     setDeviceTuning(device, { runtimeLoopBounds: false });
     console.log("[gpu-chrome] runtimeLoopBounds off for a benchmark");
   }
   // --rewrite-f16-bitcasts: compile what a compiler that refuses the f16 width bitcasts is handed (naga, so
   // Firefox), in a browser that takes them - the arm that prices webgpu/runtime/wgsl-compat.js's rewrite alone.
   if (${JSON.stringify(moduleArgs)}.includes("--rewrite-f16-bitcasts")) {
-    const { recordWgslSupport } = await import("/webgpu/runtime/device-profile.js");
+    const { recordWgslSupport } = await import("${RUNTIME}/device-profile.js");
     recordWgslSupport(device, { f16WidthBitcast: false });
     console.log("[gpu-chrome] f16 width bitcasts rewritten as for naga");
   }
   // --no-pool: every tensor a fresh (zeroed) buffer, never a recycled one, for any tool - a kernel that reads what it
   // did not write then differs from the pooled run (webgpu/runtime/allocator.js's setBufferPooling; it leaks by design).
   if (${JSON.stringify(moduleArgs)}.includes("--no-pool")) {
-    const { setBufferPooling } = await import("/webgpu/runtime/allocator.js");
+    const { setBufferPooling } = await import("${RUNTIME}/allocator.js");
     setBufferPooling(false);
     console.log("[gpu-chrome] buffer pooling off");
   }
@@ -299,20 +317,20 @@ try {
   // Firefox - the two arms of webgpu/runtime/wgsl-compat.js's withUnrolledLoops.
   for (const [flag, unrollLoops] of [["--unroll-loops", true], ["--no-unroll-loops", false]]) {
     if (!${JSON.stringify(moduleArgs)}.includes(flag)) continue;
-    const { recordWgslSupport } = await import("/webgpu/runtime/device-profile.js");
+    const { recordWgslSupport } = await import("${RUNTIME}/device-profile.js");
     recordWgslSupport(device, { unrollLoops });
     console.log("[gpu-chrome] loops " + (unrollLoops ? "unrolled" : "as written"));
   }
   const priorAs = ${JSON.stringify(moduleArgs)}.find((a) => a.startsWith("--prior="));
   if (priorAs !== undefined) {
-    const { useDevicePrior } = await import("/webgpu/runtime/device-profile.js");
+    const { useDevicePrior } = await import("${RUNTIME}/device-profile.js");
     useDevicePrior(device, priorAs.slice("--prior=".length));
     console.log("[gpu-chrome] answering with the " + priorAs.slice("--prior=".length) + " prior");
   }
   const priorArg = ${JSON.stringify(moduleArgs)}.find((a) => a === "--no-prior" || a.startsWith("--no-prior="));
   if (priorArg !== undefined) {
     const { ignoreDevicePrior, deviceTuning: deviceTuningOf }
-      = await import("/webgpu/runtime/device-profile.js");
+      = await import("${RUNTIME}/device-profile.js");
     const keep = priorArg.includes("=")
       ? priorArg.slice("--no-prior=".length).split(",").filter(Boolean) : [];
     ignoreDevicePrior(device, keep);
@@ -327,7 +345,7 @@ try {
     if (deviceTuningOf(device).diffusionSplitK === null
         && !${JSON.stringify(moduleArgs)}.some((a) => a.startsWith("--occupancy="))) {
       const { measureDeviceOccupancy, deviceOccupancyDetail }
-        = await import("/webgpu/runtime/occupancy.js");
+        = await import("${RUNTIME}/occupancy.js");
       const width = await measureDeviceOccupancy(device);
       console.log("[gpu-chrome] measured saturation: " + width + " workgroups  "
         + JSON.stringify(deviceOccupancyDetail(device)));
@@ -339,7 +357,7 @@ try {
   // other question: an unrecognised device with whatever units it has.
   if (${JSON.stringify(moduleArgs)}.includes("--default-tuning")) {
     const { ignoreDevicePrior, ignoreDeviceCapabilities }
-      = await import("/webgpu/runtime/device-profile.js");
+      = await import("${RUNTIME}/device-profile.js");
     ignoreDevicePrior(device, []);
     ignoreDeviceCapabilities(device);
     console.log("[gpu-chrome] prior AND capability tuning ignored");
@@ -349,7 +367,7 @@ try {
   // can only measure its own; this is how it asks what a narrower one gets.
   const occupancyArg = ${JSON.stringify(moduleArgs)}.find((a) => a.startsWith("--occupancy="));
   if (occupancyArg !== undefined) {
-    const { setDeviceOccupancy } = await import("/webgpu/runtime/occupancy.js");
+    const { setDeviceOccupancy } = await import("${RUNTIME}/occupancy.js");
     setDeviceOccupancy(device, Number(occupancyArg.slice("--occupancy=".length)));
     console.log("[gpu-chrome] answering as a device of "
       + occupancyArg.slice("--occupancy=".length) + " workgroups");
@@ -364,14 +382,14 @@ try {
   //     --tune-json={"matrixLinear":false}
   const tuneJson = ${JSON.stringify(moduleArgs)}.find((a) => a.startsWith("--tune-json="));
   if (tuneJson !== undefined) {
-    const { setDeviceTuning } = await import("/webgpu/runtime/device-profile.js");
+    const { setDeviceTuning } = await import("${RUNTIME}/device-profile.js");
     const patch = JSON.parse(tuneJson.slice("--tune-json=".length));
     setDeviceTuning(device, patch);
     console.log("[gpu-chrome] tuning patched with " + JSON.stringify(patch));
   }
   const f16Arg = ${JSON.stringify(moduleArgs)}.find((a) => a.startsWith("--f16="));
   if (f16Arg !== undefined) {
-    const { setHalfPrecision } = await import("/webgpu/runtime/device-profile.js");
+    const { setHalfPrecision } = await import("${RUNTIME}/device-profile.js");
     const wanted = f16Arg.slice("--f16=".length);
     if (wanted !== "on" && wanted !== "off") throw new Error("--f16 takes on or off, not " + wanted);
     setHalfPrecision(device, wanted === "on");

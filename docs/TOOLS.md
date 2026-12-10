@@ -11,7 +11,7 @@ it is organised by the question a tool answers and says which arms are traps,
 which is what you want when you know what you are asking. Come here when you
 do not know whether a tool already exists.
 
-439 tools. `tools/fixtures/` is data and is not listed.
+438 tools. `tools/fixtures/` is data and is not listed.
 
 ## `tools/gpu/` - the WebGPU lane (288)
 
@@ -383,7 +383,7 @@ and turning it into a bundle.
 - **`safetensors_read.py`** - Read a .safetensors file into numpy arrays, without the safetensors package.
 - **`vector-quantise.py`** - Is a codebook worth a new decoder? Scalar codes against vector ones, at 2 bits.
 
-## `tools/` - everything else (87)
+## `tools/` - everything else (86)
 
 CPU checkers, the export and quantisation pipeline, the page drivers that
 go through CDP, and the deploy.
@@ -399,7 +399,6 @@ go through CDP, and the deploy.
 - **`bioemu2-dump.js`** - Reads a tools/oracle/dump_bioemu2.py dump: every array is {shape, dtype, b64}, little-endian float32 or int32.
 - **`calibrate-contact-cutoff.py`** - What representative-atom distance means "in contact", by what the pair IS.
 - **`capture_alphafold_single_sequence.py`** - Capture a real single-sequence AF2 triangle-outgoing invocation.
-- **`cdp.py`** - A minimal CDP client: just enough WebSocket to drive headless Chrome.
 - **`check-atom-windows.js`** - Our atom key window against af3-any-model's own, for every dumped model.
 - **`check-batch-fields.js`** - OUR WHOLE FEATURISED BATCH against af3-any-model's own, field by field, for every dumped model.
 - **`check-bioemu2-denoiser.js`** - cpu/bioemu2/denoiser.js - BioEmu2's denoiser and its vector-Jacobian product - against af3-any-model's port.

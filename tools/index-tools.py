@@ -40,7 +40,10 @@ import subprocess
 import sys
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parent.parent
+# The census is of the repository it is run FROM, not the one this file lives in: LocalFold keeps its own tools
+# and docs/TOOLS.md and runs this one out of its `web/` submodule (`python3 web/tools/index-tools.py`).
+ROOT = Path(subprocess.run(["git", "rev-parse", "--show-toplevel"], capture_output=True, text=True,
+                           check=True).stdout.strip())
 INDEX = ROOT / "docs" / "TOOLS.md"
 EXTENSIONS = (".py", ".js", ".mjs", ".html")
 EXCLUDE_PREFIX = ("tools/fixtures/",)
