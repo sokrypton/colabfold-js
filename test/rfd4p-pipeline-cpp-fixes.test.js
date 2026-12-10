@@ -6,6 +6,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+import { buildBatch } from '../shared/rfd4p/pipeline/index.js';
 import { buildAtomArrayFromConditionSpec, parseConditionSpecYaml } from '../shared/rfd4p/pipeline/spec.js';
 import { realizeExpandableSegments } from '../shared/rfd4p/pipeline/transforms.js';
 import { CHAIN_TYPE, parseCifToAtomArray } from '../shared/rfd4p/pipeline/cif.js';
@@ -180,4 +181,21 @@ test('a one-value condition stored as a loop of its own is read (cpp a2bbe9d)', 
   const atoms = parseCifToAtomArray(cif);
   assert.deepEqual(atoms.annotations['condition_secondary-structure_1_residue'], [1, 1, 1, 1]);
   assert.deepEqual(atoms.annotations['condition_rasa-binned_1_atom'], [0, 2, 0, 0]);
+});
+
+test('an annotated input\'s atomize column gives a marked standard residue one token per atom (cpp 7ed60db)', () => {
+  const residues = [['GLY', ['N', 'CA', 'C', 'O']], ['ALA', ['N', 'CA', 'C', 'O', 'CB']], ['GLY', ['N', 'CA', 'C', 'O']]];
+  const cifWith = (marked) => {
+    const rows = [];
+    let k = 0;
+    residues.forEach(([name, atomNames], r) => atomNames.forEach((an, j) => rows.push(
+      `ATOM ${++k} ${an[0]} ${an} ${name} A 1 ${r + 1} ${r + 1} A ${(r * 3.8 + j * 0.7).toFixed(3)} ${(j % 2) * 1.2} ` +
+      `${j === 4 ? 1.5 : 0} 1 0 1 ${r === marked ? 'True' : 'False'}`)));
+    return miniCif(rows, { extraColumns: ['atomize'] });
+  };
+  const plain = buildBatch(cifWith(-1), { seed: 0 });
+  assert.equal(plain.n, 3);
+  const marked = buildBatch(cifWith(1), { seed: 0 });
+  assert.equal(marked.n, 1 + 5 + 1);
+  assert.deepEqual(marked.atoms.atomize, [false, false, false, false, true, true, true, true, true, false, false, false, false]);
 });

@@ -578,6 +578,13 @@ export function annotateCovalentModificationsAndAtomize(atoms) {
 
   atoms.is_covalent_modification = new Array(n).fill(false);
   atoms.atomize = atoms.atomize ? atoms.atomize.slice() : new Array(n).fill(false);
+  // An annotated input's own `atomize` column (cif.js), as atomworks reads it (ml/transforms/atomize.py:89-91).
+  // Folded in and dropped, so the batch's final annotation merge cannot put the raw column over `atoms.atomize`.
+  const marked = atoms.annotations?.atomize;
+  if (marked) {
+    for (let i = 0; i < n; i++) if (marked[i]) atoms.atomize[i] = true;
+    delete atoms.annotations.atomize;
+  }
 
   for (let r = 0; r < nRes; r++) {
     const s = resBounds[r];

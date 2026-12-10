@@ -1167,7 +1167,8 @@ export function parseCifToAtomArray(cifInput, opts = {}) {
     if (!spec && colName.startsWith('condition_sequence-probability-')) {
       spec = { type: 'float', default: NaN };
     }
-    if (!spec && colName.startsWith('mask_sequence-probability-')) {
+    // An annotated input may mark a standard residue in its own `atomize` column (one token per atom).
+    if (!spec && (colName.startsWith('mask_sequence-probability-') || colName === 'atomize')) {
       spec = { type: 'bool', default: false };
     }
     if (!spec && colName === 'condition_cath-label_1_residue' && !block['condition_cath-label_1_residue']) {
