@@ -1092,7 +1092,9 @@ export function parseCifToAtomArray(cifInput, opts = {}) {
   for (const cid of uniqueChains) {
     const firstIdx = atoms.chain_id.indexOf(cid);
     const eidStr = String(atoms.label_entity_id[firstIdx]);
-    let polyStr = chainToPolyType.get(cid) || entityPolyTypeMap.get(eidStr) || entityTypeMap.get(eidStr);
+    // The entity decides, as upstream (atomworks io/utils/chain_info.py): `pdbx_strand_id` holds AUTHOR chain
+    // ids and `cid` is the label's, so a lookup by it could type a chain as another one whose ids cross it.
+    let polyStr = entityPolyTypeMap.get(eidStr) || entityTypeMap.get(eidStr) || chainToPolyType.get(cid);
     let ct = polyStr ? MMCIF_CHAIN_TYPE_MAP[polyStr] : undefined;
     if (ct === undefined) {
       const resName = atoms.res_name[firstIdx];
@@ -1141,13 +1143,32 @@ export function parseCifToAtomArray(cifInput, opts = {}) {
     }
   }
 
+  // An older file keeps a one-value annotation (C_SEC, C_RAS, ...) in a `loop_` of its own, keyed by `idx0`, the
+  // atom's index among the atoms read: it becomes an `_atom_site` column here, as atomworks' reader merges it
+  // (io/utils/standard_annotations/serialization.py:208-274). (Such a file's `mask_*` loops have no effect
+  // upstream, so they are left.)
+  for (const [catName, loop] of Object.entries(block)) {
+    const annotation = catName.startsWith('condition_') || catName.startsWith('annotation_');
+    const keys = Object.keys(loop || {});
+    if (!annotation || keys.length !== 2 || !loop.idx0 || !loop.val0) continue;
+    const column = atomSite[catName] || (atomSite[catName] = []);
+    for (let r = 0; r < loop.idx0.length && r < loop.val0.length; r++) {
+      const i = safeInt(loop.idx0[r], -1);
+      if (i < 0 || i >= nAtoms) continue;
+      while (column.length <= selectedRows[nAtoms - 1]) column.push('.');
+      column[selectedRows[i]] = loop.val0[r];
+    }
+    delete block[catName];
+  }
+
   // Load 1-body scalar StandardAnnotations from _atom_site
   for (const [colName, colValues] of Object.entries(atomSite)) {
     let spec = SCALAR_1BODY_ANNOTATIONS[colName];
     if (!spec && colName.startsWith('condition_sequence-probability-')) {
       spec = { type: 'float', default: NaN };
     }
-    if (!spec && colName.startsWith('mask_sequence-probability-')) {
+    // An annotated input may mark a standard residue in its own `atomize` column (one token per atom).
+    if (!spec && (colName.startsWith('mask_sequence-probability-') || colName === 'atomize')) {
       spec = { type: 'bool', default: false };
     }
     if (!spec && colName === 'condition_cath-label_1_residue' && !block['condition_cath-label_1_residue']) {
@@ -1184,6 +1205,14 @@ export function parseCifToAtomArray(cifInput, opts = {}) {
       arr[atomIdx] = rowVals;
     }
     atoms.annotations[catName] = arr;
+  }
+
+  // Upstream's read aliases (RFD4-Proteina conditions.py), which its first release's binder inputs are written
+  // in: each is read when its newer column is absent.
+  for (const what of ['hotspot_1_atom', 'pistack_1_atom', 'hydrophobic_1_atom']) {
+    const column = atomSite[`mask_${what}`];
+    if (!column || atoms.annotations[`condition_${what}`]) continue;
+    atoms.annotations[`condition_${what}`] = selectedRows.map((row) => safeBool(column[row], false));
   }
 
   // Handle legacy masks (mask_sequence_1_residue, mask_coordinate_1_atom, mask_index_1_residue)

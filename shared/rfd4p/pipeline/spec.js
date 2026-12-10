@@ -19,6 +19,7 @@ import {
   rejectSymmetryAnnotations,
   UNSUPPORTED_SYMMETRY,
 } from './cif.js';
+import { STANDARD_POLYMER_RESIDUES } from '../encoding.js';
 
 export const EXPANDABLE_SEGMENT_RES_ID_SENTINEL = -(2 ** 31);
 
@@ -120,16 +121,13 @@ export const CONDITION_REGISTRY = {
 
 export function resolveConditionSpec(name) {
   if (CONDITION_REGISTRY[name]) return CONDITION_REGISTRY[name];
-  if (name.startsWith('C_SEQ_PROB_')) {
-    const tok = name.slice('C_SEQ_PROB_'.length);
-    return { fullName: `condition_sequence-probability-${tok}_1_residue`, dtype: 'float', default: NaN };
-  }
-  if (name.startsWith('sequence-probability-')) {
-    const tok = name.slice('sequence-probability-'.length);
-    return { fullName: `condition_sequence-probability-${tok}_1_residue`, dtype: 'float', default: NaN };
-  }
-  if (name.startsWith('condition_sequence-probability-')) {
-    return { fullName: name, dtype: 'float', default: NaN };
+  // One sequence-probability condition per standard residue, as upstream registers them; any other name
+  // after the prefix is refused rather than read as a channel nothing has.
+  for (const token of STANDARD_POLYMER_RESIDUES) {
+    const fullName = `condition_sequence-probability-${token}_1_residue`;
+    if (name === `C_SEQ_PROB_${token}` || name === `sequence-probability-${token}` || name === fullName) {
+      return { fullName, dtype: 'float', default: NaN };
+    }
   }
   throw new Error(`Unrecognized Condition/StandardAnnotation name: ${name}`);
 }
@@ -285,7 +283,8 @@ export function parseConditionSpecYaml(text) {
   const lines = [];
   for (let i = 0; i < rawLines.length; i++) {
     const cleaned = stripYamlComment(rawLines[i]).trimEnd();
-    if (!cleaned.trim()) continue;
+    // A leading document marker, as PyYAML's dump writes one.
+    if (!cleaned.trim() || (lines.length === 0 && cleaned === '---')) continue;
     const indent = cleaned.match(/^ */)[0].length;
     let content = cleaned.slice(indent);
 
@@ -314,10 +313,11 @@ export function parseConditionSpecYaml(text) {
   }
 
   let pos = 0;
+  const isItem = (c) => c.startsWith('- ') || c === '-';
 
   function parseBlock(minIndent) {
     if (pos >= lines.length || lines[pos].indent < minIndent) return null;
-    if (lines[pos].content.startsWith('- ') || lines[pos].content === '-') {
+    if (isItem(lines[pos].content)) {
       const arr = [];
       const listIndent = lines[pos].indent;
       while (pos < lines.length && lines[pos].indent === listIndent && (lines[pos].content.startsWith('- ') || lines[pos].content === '-')) {
@@ -361,7 +361,7 @@ export function parseConditionSpecYaml(text) {
 
     const obj = {};
     const mapIndent = lines[pos].indent;
-    while (pos < lines.length && lines[pos].indent === mapIndent && !lines[pos].content.startsWith('-')) {
+    while (pos < lines.length && lines[pos].indent === mapIndent && !isItem(lines[pos].content)) {
       const line = lines[pos].content;
       const colonIdx = findTopLevelColon(line);
       if (colonIdx < 0) throw new Error(`Invalid YAML mapping line: ${line}`);
@@ -371,13 +371,18 @@ export function parseConditionSpecYaml(text) {
       if (vStr) {
         obj[k] = vStr.startsWith('{') || vStr.startsWith('[') ? parseFlowValue(vStr) : parseYamlScalar(vStr);
       } else {
-        obj[k] = parseBlock(mapIndent + 1);
+        // A list may sit at its key's own indent, which is how PyYAML writes one.
+        const list = pos < lines.length && isItem(lines[pos].content);
+        obj[k] = parseBlock(list ? mapIndent : mapIndent + 1);
       }
     }
     return obj;
   }
 
-  return parseBlock(0) || {};
+  const parsed = parseBlock(0);
+  // A line left over is past the subset (an anchor, a wrapped scalar): refused, not dropped with all after it.
+  if (pos < lines.length) throw new Error(`Unsupported YAML at: ${lines[pos].content}`);
+  return parsed || {};
 }
 
 // ---------------------------------------------------------------------------
@@ -1446,16 +1451,67 @@ export function getDefaultIndexGroups(atoms) {
 /**
  * Apply the `conditions:` dictionary from a condition spec onto `atoms` in place.
  */
+/**
+ * A coordinate group whose members changed loses its saved C_INTCRD targets, so `materializeInternalCoords`
+ * takes new ones from the structure (`CoordinateGroup.set_annotation`, RFD4-Proteina condition_spec.py:412).
+ * Kept, two groups merged by C_CRDGRP would carry two frames' targets in one group.
+ */
+function clearChangedInternalCoordinates(atoms, groups, old) {
+  const n = atoms.nAtoms;
+  const payload = atoms.annotations['condition_InternalCoordinate_1_atom'];
+  if (!payload || payload.length !== n) return;
+  const preserved = new Array(n).fill(false);
+  for (const gid of new Set(groups.filter((g) => g > 0))) {
+    const previous = new Set();
+    for (let i = 0; i < n; i++) if (groups[i] === gid) previous.add(old[i]);
+    if (previous.size !== 1) continue;
+    const p = [...previous][0];
+    if (!(p > 0)) continue;
+    let same = true;
+    for (let i = 0; i < n && same; i++) same = (groups[i] === gid) === (old[i] === p);
+    if (same) for (let i = 0; i < n; i++) if (groups[i] === gid) preserved[i] = true;
+  }
+  for (let i = 0; i < n; i++) if (!preserved[i]) payload[i] = [NaN, NaN, NaN];
+}
+
+/** An empty value (null, '', [], {}) is no condition; anything else not of the expected shape is refused. */
+function isEmptyValue(v) {
+  if (v === null || v === undefined || v === '') return true;
+  if (Array.isArray(v)) return v.length === 0;
+  return typeof v === 'object' && Object.keys(v).length === 0;
+}
+
+const isMapping = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
+
+function refuseMisshapen(v, ok, name) {
+  // Any other shape would read as no selections, and the job would run without the condition.
+  if (ok || isEmptyValue(v)) return;
+  throw new Error(`${name}: write a condition as "conditions": {NAME: {VALUE: [{"select": ...}, ...]}}`);
+}
+
 export function applyConditions(atoms, conditions, originalResId) {
+  // (`conditions: false` is none, as it is upstream; `C_IDX: false` is a condition without its selection.)
+  if (conditions === false || conditions === 0) conditions = null;
+  refuseMisshapen(conditions, isMapping(conditions), 'conditions');
+  if (!isMapping(conditions)) conditions = {};
+  for (const [name, arms] of Object.entries(conditions)) {
+    refuseMisshapen(arms, isMapping(arms), name);
+    if (!isMapping(arms)) continue;
+    for (const sels of Object.values(arms)) refuseMisshapen(sels, Array.isArray(sels), name);
+  }
   const n = atoms.nAtoms;
   const realResId = atoms.res_id.slice();
   atoms.res_id = originalResId.slice();
 
   const pendingIndexGroups = new Map();
+  let jobSetsGroups = false;
 
   try {
-    for (const [annotationName, values] of Object.entries(conditions || {})) {
+    for (const [annotationName, armsGiven] of Object.entries(conditions)) {
       const spec = resolveConditionSpec(annotationName);
+      const values = Object.fromEntries(
+        Object.entries(isMapping(armsGiven) ? armsGiven : {}).map(([v, sels]) => [v, Array.isArray(sels) ? sels : []])
+      );
       const fullName = spec.fullName;
 
       if (spec.dtype === 'crdgrp') {
@@ -1474,6 +1530,7 @@ export function applyConditions(atoms, conditions, originalResId) {
             }
           }
         }
+        clearChangedInternalCoordinates(atoms, groups, atoms.annotations[fullName]);
         atoms.annotations[fullName] = groups;
         continue;
       }
@@ -1507,9 +1564,11 @@ export function applyConditions(atoms, conditions, originalResId) {
                 ? atoms.annotations['condition_CoordinateGroup_1_atom'].slice()
                 : getDefaultCoordinateGroups(atoms);
               const defGrp = getDefaultCoordinateGroups(atoms);
+              const before = crdGrp.slice();
               for (const idx of indices) {
                 if (active || crdGrp[idx] <= 0) crdGrp[idx] = defGrp[idx];
               }
+              clearChangedInternalCoordinates(atoms, crdGrp, before);
               atoms.annotations['condition_CoordinateGroup_1_atom'] = crdGrp;
             } else if (spec.dtype === 'seq') {
               if (!atoms.annotations[fullName]) {
@@ -1558,6 +1617,15 @@ export function applyConditions(atoms, conditions, originalResId) {
               let cathStr = String(value);
               if (!cathStr.endsWith('.x')) cathStr += '.x';
               for (const idx of indices) atoms.annotations[fullName][idx] = cathStr;
+            } else if (spec.dtype === 'int') {
+              // C_IDXGRP: the atoms not selected keep their default groups.
+              const group = parseInt(value, 10);
+              if (String(group) !== String(value)) {
+                throw new Error(`${annotationName} takes a group number, not "${value}".`);
+              }
+              if (!atoms.annotations[fullName]) atoms.annotations[fullName] = getDefaultIndexGroups(atoms);
+              for (const idx of indices) atoms.annotations[fullName][idx] = group;
+              jobSetsGroups = true;
             } else if (spec.dtype === 'float') {
               if (!atoms.annotations[fullName]) {
                 atoms.annotations[fullName] = new Array(n).fill(spec.default);
@@ -1587,8 +1655,19 @@ export function applyConditions(atoms, conditions, originalResId) {
     }
 
     if (pendingIndexGroups.size > 0) {
-      const groupIds = getDefaultIndexGroups(atoms);
+      let groupIds = getDefaultIndexGroups(atoms);
       const isIndexed = atoms.annotations['condition_index_1_residue'];
+      // `sync_index_groups`: groups already given (by the input or a C_IDXGRP) still divide the default ones.
+      // Without a C_IDXGRP they divide only unindexed atoms, since a contig's new segment is not in the input's
+      // group for its chain.
+      const given = atoms.annotations['condition_index-group_1_token'];
+      if (given) {
+        const keys = groupIds.map((g, i) => [g, isIndexed[i] && !jobSetsGroups ? 0 : given[i]]);
+        const distinct = [...new Map(keys.map((k) => [`${k[0]},${k[1]}`, k])).values()]
+          .sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+        const rank = new Map(distinct.map((k, r) => [`${k[0]},${k[1]}`, r]));
+        groupIds = keys.map((k) => rank.get(`${k[0]},${k[1]}`));
+      }
       let nextId = groupIds.reduce((m, v) => Math.max(m, v), -1) + 1;
       for (const idxs of pendingIndexGroups.values()) {
         const unindexedIdxs = idxs.filter((idx) => !isIndexed[idx]);
