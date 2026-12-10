@@ -403,8 +403,9 @@ export function realizeExpandableSegments(atoms, { segmentLengths = null, rng = 
     for (const [a, b] of cur.bonds) {
       const other = a === idx ? b : b === idx ? a : -1;
       if (other !== -1) {
-        if (other < idx) prevNeighbor = other;
-        else if (other > idx) nextNeighbor = other;
+        // The nearest bonded atom on each side.
+        if (other < idx) prevNeighbor = Math.max(prevNeighbor, other);
+        else if (other > idx && (nextNeighbor === -1 || other < nextNeighbor)) nextNeighbor = other;
       }
     }
 
@@ -467,11 +468,23 @@ export function realizeExpandableSegments(atoms, { segmentLengths = null, rng = 
       }
     }
 
+    // Slicing drops a bond that spans the sentinel (a head-to-tail closure, a covalent ligand) or ends on it
+    // other than to its two neighbours. Upstream keeps both kinds, the second on the first new residue
+    // (atomworks ml/utils/expandable_segment.py:671-687).
+    const kept = [];
+    for (const [b0, b1, type] of cur.bonds) {
+      const u = Math.min(b0, b1);
+      const v = Math.max(b0, b1);
+      const endsOnIt = (u === idx && v !== nextNeighbor) || (v === idx && u !== prevNeighbor);
+      if ((u < idx && v > idx) || (endsOnIt && segLen > 0)) kept.push([u, v > idx ? v + segLen - 1 : v, type]);
+    }
+
     const parts = [];
     if (prefix) parts.push(prefix);
     if (stubArr) parts.push(stubArr);
     if (suffix) parts.push(suffix);
     cur = parts.length > 0 ? concatAtoms(parts) : sliceAtoms(cur, 0, 0);
+    cur.bonds.push(...kept);
 
     if (segLen > 0) {
       if (prevNeighbor !== -1) {
