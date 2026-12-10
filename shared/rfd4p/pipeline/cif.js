@@ -1092,7 +1092,9 @@ export function parseCifToAtomArray(cifInput, opts = {}) {
   for (const cid of uniqueChains) {
     const firstIdx = atoms.chain_id.indexOf(cid);
     const eidStr = String(atoms.label_entity_id[firstIdx]);
-    let polyStr = chainToPolyType.get(cid) || entityPolyTypeMap.get(eidStr) || entityTypeMap.get(eidStr);
+    // The entity decides, as upstream (atomworks io/utils/chain_info.py): `pdbx_strand_id` holds AUTHOR chain
+    // ids and `cid` is the label's, so a lookup by it could type a chain as another one whose ids cross it.
+    let polyStr = entityPolyTypeMap.get(eidStr) || entityTypeMap.get(eidStr) || chainToPolyType.get(cid);
     let ct = polyStr ? MMCIF_CHAIN_TYPE_MAP[polyStr] : undefined;
     if (ct === undefined) {
       const resName = atoms.res_name[firstIdx];

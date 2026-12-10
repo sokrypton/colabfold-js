@@ -8,6 +8,7 @@ import { fileURLToPath } from 'node:url';
 
 import { buildAtomArrayFromConditionSpec, parseConditionSpecYaml } from '../shared/rfd4p/pipeline/spec.js';
 import { realizeExpandableSegments } from '../shared/rfd4p/pipeline/transforms.js';
+import { CHAIN_TYPE, parseCifToAtomArray } from '../shared/rfd4p/pipeline/cif.js';
 
 const EXAMPLES = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../web/examples');
 const example = (name) => fs.readFileSync(path.join(EXAMPLES, name));
@@ -121,4 +122,28 @@ test('a misshapen condition is refused, not dropped; empty ones are accepted (cp
   }
   const prob = build({ C_SEQ_PROB_ALA: { 0.5: [{ select: "sel('A/*/20')" }] } });
   assert.ok(prob.annotations['condition_sequence-probability-ALA_1_residue'].some((v) => v === 0.5));
+});
+
+/** A one-model mmCIF from `_atom_site` rows (`group id type atom comp asym entity seq auth_seq auth_asym x y z`). */
+function miniCif(rows, { head = '', extraColumns = [] } = {}) {
+  const cols = ['group_PDB', 'id', 'type_symbol', 'label_atom_id', 'label_comp_id', 'label_asym_id', 'label_entity_id',
+    'label_seq_id', 'auth_seq_id', 'auth_asym_id', 'Cartn_x', 'Cartn_y', 'Cartn_z', 'occupancy', 'B_iso_or_equiv',
+    'pdbx_PDB_model_num', ...extraColumns];
+  return ['data_x', head, 'loop_', ...cols.map((c) => `_atom_site.${c}`), ...rows, ''].join('\n');
+}
+
+test('a chain is typed by its entity, not by an author chain id looked up with a label id (cpp 5025afe)', () => {
+  // Label A (protein, author B) and label B (DNA, author A): the ids cross.
+  const head = [
+    'loop_', '_entity.id', '_entity.type', '1 polymer', '2 polymer',
+    'loop_', '_entity_poly.entity_id', '_entity_poly.type', '_entity_poly.pdbx_strand_id',
+    '1 polypeptide(L) B', '2 polydeoxyribonucleotide A',
+  ].join('\n');
+  const atoms = parseCifToAtomArray(miniCif([
+    'ATOM 1 N N ALA A 1 1 1 B 0 0 0 1 0 1',
+    'ATOM 2 C CA ALA A 1 1 1 B 1.4 0 0 1 0 1',
+    'ATOM 3 P P DA B 2 1 1 A 9 0 0 1 0 1',
+  ], { head }));
+  assert.deepEqual(atoms.chain_id, ['A', 'A', 'B']);
+  assert.deepEqual(atoms.chain_type, [CHAIN_TYPE.POLYPEPTIDE_L, CHAIN_TYPE.POLYPEPTIDE_L, CHAIN_TYPE.DNA]);
 });
