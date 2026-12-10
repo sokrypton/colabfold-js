@@ -1,4 +1,4 @@
-import { validatedChainLengths } from "../shared/input/chains.js";
+import { validatedChainLengths } from "../../shared/input/chains.js";
 
 const RESIDUE_NAMES = {
   A: "ALA", R: "ARG", N: "ASN", D: "ASP", C: "CYS", Q: "GLN", E: "GLU", G: "GLY", H: "HIS",

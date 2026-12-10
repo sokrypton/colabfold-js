@@ -14,30 +14,30 @@
  * no alignment the MSA is the query alone, which is what AF3 itself produces
  * for a single-sequence input rather than a stub.
  */
-import { startFromPdb } from "../shared/af3/structure/warm-start.js";
-import { motifSlots } from "../cpu/af3/diffusion/inpaint.js";
-import { ccdUrl, parseCcdComponent, ligandChain } from "../shared/af3/featurise/ccd-component.js";
-import { smilesComponent, rdkitAromatic } from "../shared/chem/component.js";
-import { CROSSLINKER_COMPONENTS } from "../shared/chem/crosslinkers.js";
-import { af3BatchFromA3m } from "../shared/af3/featurise/batch.js";
-import { featuriserDialect, templatePolicyFor } from "../shared/af3/dialect.js";
+import { startFromPdb } from "../../shared/af3/structure/warm-start.js";
+import { motifSlots } from "../../cpu/af3/diffusion/inpaint.js";
+import { ccdUrl, parseCcdComponent, ligandChain } from "../../shared/af3/featurise/ccd-component.js";
+import { smilesComponent, rdkitAromatic } from "../../shared/chem/component.js";
+import { CROSSLINKER_COMPONENTS } from "../../shared/chem/crosslinkers.js";
+import { af3BatchFromA3m } from "../../shared/af3/featurise/batch.js";
+import { featuriserDialect, templatePolicyFor } from "../../shared/af3/dialect.js";
 import { foldBatch, toPdb, atomName, warmTrunkPipelines }
-  from "../webgpu/af3/fold.js";
-import { foldBatchWebGl2, preloadWebGl2Weights, releaseWebGl2Weights } from "../webgl/af3/model/fold-batch.js";
+  from "../../webgpu/af3/fold.js";
+import { foldBatchWebGl2, preloadWebGl2Weights, releaseWebGl2Weights } from "../../webgl/af3/model/fold-batch.js";
 export { preloadWebGl2Weights, releaseWebGl2Weights };
 import { confidenceWeights, openddeConfidenceWeights, structuralExpanderWeights,
-  structuralRefinerWeights, trunkDepths, trunkWeights } from "../shared/af3/weights/weights.js";
+  structuralRefinerWeights, trunkDepths, trunkWeights } from "../../shared/af3/weights/weights.js";
 import { diffusionWeights, atomReference, targetFeatureWeights }
-  from "../shared/af3/weights/diffusion-weights.js";
-import { HttpTensorStore } from "../shared/bundles/http-tensor-store.js";
+  from "../../shared/af3/weights/diffusion-weights.js";
+import { HttpTensorStore } from "../../shared/bundles/http-tensor-store.js";
 import { AF3_FAMILIES, bundleBaseUrl, loadManifest }
-  from "../shared/bundles/manifests/index.js";
-import { throwIfAborted } from "../webgpu/runtime/abort.js";
-import { buildTemplate } from "./template-source.js";
-import { mergeTemplateSlots, shareAtomisedTemplate } from "../shared/af3/featurise/template-input.js";
-import { yieldToBrowser } from "../webgpu/runtime/yield.js";
+  from "../../shared/bundles/manifests/index.js";
+import { throwIfAborted } from "../../webgpu/runtime/abort.js";
+import { buildTemplate } from "../input/template-source.js";
+import { mergeTemplateSlots, shareAtomisedTemplate } from "../../shared/af3/featurise/template-input.js";
+import { yieldToBrowser } from "../../webgpu/runtime/yield.js";
 import { af3Plan, af3TrunkStageSpans, RuntimeEstimator }
-  from "../webgpu/runtime/cost-model.js";
+  from "../../webgpu/runtime/cost-model.js";
 
 const ALPHABET = "ACDEFGHIKLMNPQRSTVWYX";
 
@@ -926,7 +926,7 @@ export async function foldAf3(options) {
       // against the rest. Written into the archive's summary_confidences.
       chainPtm: result.chainPtm,
       chainIptm: result.chainIptm,
-      // (the tokens with a frame: chain_pair_pae_min's rows, fold/fold-archive.js)
+      // (the tokens with a frame: chain_pair_pae_min's rows, fold/output/fold-archive.js)
       tokenFrame: result.tokenFrame,
       predictedAlignedError: result.scores.pae,
     },

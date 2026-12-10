@@ -3322,7 +3322,7 @@ repeat's 168, `pipelineSpanMs` **676** over 73 pipelines with 25 ever in flight
 AF3 path resolves a gate the moment its store is OPEN - the manifest is compiled
 into the page, so every shape is known before a byte arrives - and
 `warmAf3Pipelines` compiles against it while the shards stream
-(`fold/af3-model.js:278`, `storeGate(family).resolve(store)`). AF2 warms inside
+(`fold/af3/model.js:278`, `storeGate(family).resolve(store)`). AF2 warms inside
 the driver at recycle 0, which is after the last shard.
 
 🔴 **AND THE OBSTACLE IS THAT AF2's WARM READS WEIGHTS, NOT SHAPES.**

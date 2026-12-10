@@ -2,7 +2,7 @@
  * BioEmu2 on the page: its bundle, its network kept between folds, and its job.
  *
  * 🔴 THE JOB GOES THROUGH THE ARCHIVE'S OWN WRITER. The page's entity rows
- * become an AlphaFold 3 job with `jobInputJson` (fold/job-json.js) - the same
+ * become an AlphaFold 3 job with `jobInputJson` (fold/input/job-json.js) - the same
  * function that writes a fold's request into its archive - and that job becomes
  * BioEmu2's features with shared/bioemu2/featurise.js, which is held field for
  * field to af3-any-model's port. A second conversion here would be a second
@@ -13,13 +13,13 @@
  * releaseAllWeights). Re-uploading 815 MiB of float16 weights per fold is the
  * cost residency exists to avoid.
  */
-import { HttpTensorStore } from "../shared/bundles/http-tensor-store.js";
-import { readTensor } from "../shared/weights/dtype.js";
-import { bundleBaseUrl, loadManifest } from "../shared/bundles/manifests/index.js";
-import { bioemu2JobFromAf3Json, featuriseBioemu2, parseContacts } from "../shared/bioemu2/featurise.js";
-import { fetchComponents, smilesTemplates, splitA3mByChains } from "../shared/bioemu2/inputs.js";
-import { Bioemu2Gpu } from "../webgpu/bioemu2/network.js";
-import { BIOEMU2_SAMPLER } from "../shared/bioemu2/weights.js";
+import { HttpTensorStore } from "../../shared/bundles/http-tensor-store.js";
+import { readTensor } from "../../shared/weights/dtype.js";
+import { bundleBaseUrl, loadManifest } from "../../shared/bundles/manifests/index.js";
+import { bioemu2JobFromAf3Json, featuriseBioemu2, parseContacts } from "../../shared/bioemu2/featurise.js";
+import { fetchComponents, smilesTemplates, splitA3mByChains } from "../../shared/bioemu2/inputs.js";
+import { Bioemu2Gpu } from "../../webgpu/bioemu2/network.js";
+import { BIOEMU2_SAMPLER } from "../../shared/bioemu2/weights.js";
 
 /** The page's step dial for this model: the vendor's 200 first, and cheaper ones for a quick look. */
 export const BIOEMU2_COUNTS = [200, 100, 50, 25];
@@ -71,7 +71,7 @@ export function releaseBioemu2(device) {
 }
 
 /**
- * The page's Contact rows (fold/entities.js `constraints`, each end an asym, a residue and maybe an atom) as BioEmu2's
+ * The page's Contact rows (fold/input/entities.js `constraints`, each end an asym, a residue and maybe an atom) as BioEmu2's
  * own Contact list - `{token1: {asym_id, res_id, atom_name?}, token2, max_distance}`, which parseContacts reads.
  *
  * 🔴 ONE INPUT FOR A CONTACT, THE ROW. BioEmu2 had a JSON box of its own, added before the Contact row existed, and

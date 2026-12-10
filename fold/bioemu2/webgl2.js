@@ -24,12 +24,12 @@
  * stage order exists to avoid. And the texture pool is emptied after every fold, so a context that is not folding
  * holds nothing but its linked programs - which is what makes a change of model safe here without a release call.
  */
-import { foldBioemu2OnWebGl2 } from "../webgl/bioemu2/model/fold.js";
-import { createWebGL2Context } from "../webgl/runtime/context.js";
-import { laggedPause } from "../webgl/runtime/steps.js";
-import { AF3_POOL_LIMIT_BYTES } from "../webgl/af3/model/fold-batch.js";
-import { Execution } from "../webgl/runtime/execution.js";
-import { bioemu2Batches } from "../cpu/bioemu2/sampler.js";
+import { foldBioemu2OnWebGl2 } from "../../webgl/bioemu2/model/fold.js";
+import { createWebGL2Context } from "../../webgl/runtime/context.js";
+import { laggedPause } from "../../webgl/runtime/steps.js";
+import { AF3_POOL_LIMIT_BYTES } from "../../webgl/af3/model/fold-batch.js";
+import { Execution } from "../../webgl/runtime/execution.js";
+import { bioemu2Batches } from "../../cpu/bioemu2/sampler.js";
 
 let execution = null;
 /** The programs prepared so far, by the feature shape that reached them (a kernel's source carries its sizes). */

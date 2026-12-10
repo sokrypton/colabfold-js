@@ -3,9 +3,9 @@ import { describe, expect, it } from "./harness.js";
 import {
   buildFoldArchive, fullDataJson, jobRequestJson, msasFromArchive, templatesFromArchive,
   summaryConfidencesJson, tokenIdentifiers,
-} from "../fold/fold-archive.js";
-import { safeJobName } from "../fold/prediction-results.js";
-import { readZip, writeZip } from "../fold/zip.js";
+} from "../fold/output/fold-archive.js";
+import { safeJobName } from "../fold/output/prediction-results.js";
+import { readZip, writeZip } from "../fold/output/zip.js";
 import { mergeSearchedChains } from "../shared/input/mmseqs2-api.js";
 
 // Two residues per chain, one atom each, so the atom arrays are checkable by eye.

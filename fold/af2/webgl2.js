@@ -20,14 +20,14 @@
  * continues rather than restarts; this returns none, so `planRecycleReuse` plans such a press as a fresh fold. A replay
  * of passes already in hand still works, because that reads the cached passes and not the state.
  */
-import { foldAf2, releaseAf2Weights, uploadAf2Weights } from "../webgl/af2/model/fold.js";
-import { paeCentres } from "../webgl/heads/confidence.js";
-import { createWebGL2Context } from "../webgl/runtime/context.js";
-import { laggedPause } from "../webgl/runtime/steps.js";
-import { AF3_POOL_LIMIT_BYTES } from "../webgl/af3/model/fold-batch.js";
-import { Execution } from "../webgl/runtime/execution.js";
-import { tmScoresFromTerm } from "../webgpu/heads/confidence.js";
-import { makeA3mFeatures } from "../shared/input/a3m-features.js";
+import { foldAf2, releaseAf2Weights, uploadAf2Weights } from "../../webgl/af2/model/fold.js";
+import { paeCentres } from "../../webgl/heads/confidence.js";
+import { createWebGL2Context } from "../../webgl/runtime/context.js";
+import { laggedPause } from "../../webgl/runtime/steps.js";
+import { AF3_POOL_LIMIT_BYTES } from "../../webgl/af3/model/fold-batch.js";
+import { Execution } from "../../webgl/runtime/execution.js";
+import { tmScoresFromTerm } from "../../webgpu/heads/confidence.js";
+import { makeA3mFeatures } from "../../shared/input/a3m-features.js";
 
 // One context for AlphaFold 2 on the page, and one model's weights on it: a sweep's next model (or a change of model)
 // releases the last one's textures before uploading its own, as the AF3 path keeps one family resident.

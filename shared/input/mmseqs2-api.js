@@ -228,7 +228,7 @@ export function extractMmseqs2PairedA3ms(tarBytes, queryCount) {
  * chain would shift every residue after the first gap. Reconciling the two
  * needs the entry's SEQRES, which is a third parse of the mmCIF for a gain
  * that only shows up on remote homologs - and pdb70's top hits are not that.
- * fold/template-source.js aligns the query to the resolved sequence instead,
+ * fold/input/template-source.js aligns the query to the resolved sequence instead,
  * and the coverage line says what it got.
  *
  * The fields are carried anyway, because choosing WHICH hits to use is what

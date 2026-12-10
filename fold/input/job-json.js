@@ -16,7 +16,7 @@
  *     STRINGS, a chain is `proteinChain: {sequence, count}`, and a template is
  *     the single flag `useStructureTemplate: true` with no way to say WHICH.
  *     This is what the archive writes, because the archive is the server's file
- *     for file - see fold/fold-archive.js.
+ *     for file - see fold/output/fold-archive.js.
  *   - the OPEN-SOURCE dialect, no `dialect` key, `version` 1-3: seeds are
  *     INTEGERS, a chain is `protein: {id: "A", sequence}` where `id` may be a
  *     LIST meaning copies, and it can carry the alignment and the template
@@ -47,11 +47,11 @@
  * as a modified residue that reaches the model and not the request file. The
  * error names the field, because "unsupported job" sends the reader looking.
  */
-import { parseSmiles } from "../shared/chem/smiles.js";
+import { parseSmiles } from "../../shared/chem/smiles.js";
 import { CONSTRAINT_TYPES, NUCLEIC_TYPES, entitiesProblem, parseBond, parseCrosslink, parsePocket, parseContact }
   from "./entities.js";
-import { crosslinker } from "../shared/chem/crosslinkers.js";
-import { userCcdCodes } from "../shared/af3/featurise/ccd-component.js";
+import { crosslinker } from "../../shared/chem/crosslinkers.js";
+import { userCcdCodes } from "../../shared/af3/featurise/ccd-component.js";
 import { cleanSequence } from "./sequence.js";
 
 /**

@@ -23,18 +23,18 @@
  * ignored, because a search that runs and is discarded is a minute of somebody
  * else's server for no reason.
  */
-import { HttpTensorStore } from "../shared/bundles/http-tensor-store.js";
-import { readTensor } from "../shared/weights/dtype.js";
-import { MODEL_BUNDLES, bundleBaseUrl, loadManifest } from "../shared/bundles/manifests/index.js";
+import { HttpTensorStore } from "../../shared/bundles/http-tensor-store.js";
+import { readTensor } from "../../shared/weights/dtype.js";
+import { MODEL_BUNDLES, bundleBaseUrl, loadManifest } from "../../shared/bundles/manifests/index.js";
 import {
   atomDecoderWeights, atomEncoderWeights, confidenceHeadWeights, denoiserWeights,
   featuriserWeights, trunkBlockWeights,
-} from "../shared/esmfold2/weights.js";
-import { SHIM_PAIR_TENSORS } from "../webgpu/esmfold2/language-pair.js";
-import { EsmcTowerGpu } from "../webgpu/esmc/tower.js";
-import { SAMPLER_DEFAULTS, SAMPLER_PRESETS } from "../webgpu/esmfold2/fold.js";
+} from "../../shared/esmfold2/weights.js";
+import { SHIM_PAIR_TENSORS } from "../../webgpu/esmfold2/language-pair.js";
+import { EsmcTowerGpu } from "../../webgpu/esmc/tower.js";
+import { SAMPLER_DEFAULTS, SAMPLER_PRESETS } from "../../webgpu/esmfold2/fold.js";
 import { churnFactors, noiseLevels, noiseSchedule }
-  from "../cpu/esmfold2/sampler.js";
+  from "../../cpu/esmfold2/sampler.js";
 
 /** The ten tensors an ESM-C block holds, under the names its exporter writes. */
 const BLOCK_LEAVES = ["attn_norm/scale", "attn_norm/offset", "qkv/weights",

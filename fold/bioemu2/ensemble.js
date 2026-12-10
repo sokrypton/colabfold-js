@@ -17,7 +17,7 @@
  * the same point.
  */
 
-import { weightedRigidAlign } from "../cpu/af3/diffusion/rigid-align.js";
+import { weightedRigidAlign } from "../../cpu/af3/diffusion/rigid-align.js";
 
 /** Pairs within this many angstroms count as a contact - the 8 A CA rule the contact maps use. */
 export const ENSEMBLE_CONTACT_CUTOFF = 8;

@@ -129,7 +129,7 @@ takes `--profile <path>`, so the `=` is the discriminator. A kill that cannot
 kill is a gate asserting against its own missing instrument.
 
 🔴 **AND THE PAGE AND THE CLI BUILT THE BATCH BY HAND, EACH DROPPING SOMETHING
-THE OTHER PASSED.** `fold/af3-model.js` and `tools/gpu/fold.js` both called
+THE OTHER PASSED.** `fold/af3/model.js` and `tools/gpu/fold.js` both called
 `af3MsaFromA3m` and then `featuriseProtein`, and the CLI passed no
 `profileMsa` (profiling the 127 CROPPED rows where the page profiles all 8076 -
 a different feature, and it feeds `target_feat` too) and no seeded row choice

@@ -3,7 +3,7 @@
  *
  *     node tools/gpu-chrome.mjs tools/gpu/bench-runtime.js
  *
- * 🔴 THIS EXISTS TO CALIBRATE THE PROGRESS BAR, WHICH WAS GUESSING. fold/af3-model.js
+ * 🔴 THIS EXISTS TO CALIBRATE THE PROGRESS BAR, WHICH WAS GUESSING. fold/af3/model.js
  * split the bar between featurisation, trunk and sampler using constants
  * measured once on a 59-residue chain - a trunk pass was "3.7 s" and a denoiser
  * call "0.85", with no dependence on LENGTH at all. The trunk grows faster than

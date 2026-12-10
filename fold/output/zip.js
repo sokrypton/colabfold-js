@@ -20,7 +20,7 @@
  * every unzip refuses with a message about a corrupt header.
  */
 
-import { inflateRaw } from "../shared/input/inflate.js";
+import { inflateRaw } from "../../shared/input/inflate.js";
 
 const SIGNATURE = { local: 0x04034b50, central: 0x02014b50, end: 0x06054b50 };
 const STORED = 0;

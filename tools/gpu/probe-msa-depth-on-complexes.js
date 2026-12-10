@@ -58,7 +58,7 @@
  * where probe-flow-sigma-by-size.js (removed with Flow) found it landing.
  */
 import { generateMmseqs2ComplexMsa } from "../../shared/input/mmseqs2-api.js";
-import { foldAf3, loadAf3Weights } from "../../fold/af3-model.js";
+import { foldAf3, loadAf3Weights } from "../../fold/af3/model.js";
 
 const option = (args, name, fallback) => {
   const prefix = `--${name}=`;

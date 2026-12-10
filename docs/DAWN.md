@@ -151,8 +151,8 @@ the object every surface reads; no DOM, no viewer, no downloads in any of them.
 
 | graph | orchestration | assembly |
 |---|---|---|
-| AF3, 7 families | `foldAf3` - `fold/af3-model.js` | `predictionFromAf3` |
-| ESMFold2, 2 | `foldEsmfold2Job` - `fold/esmfold2-model.js` | `predictionFromEsmfold2` |
+| AF3, 7 families | `foldAf3` - `fold/af3/model.js` | `predictionFromAf3` |
+| ESMFold2, 2 | `foldEsmfold2Job` - `fold/esmfold2/model.js` | `predictionFromEsmfold2` |
 | AlphaFold 2 | `foldWithAf2` - still a PAGE function in `web/app.js` | `predictionFromAf2` - `web/af2-model.js` |
 
 `fold(event)` went from 895 lines to 336: it dispatches now rather than

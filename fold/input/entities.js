@@ -22,10 +22,10 @@
  * numbers asym_id straight on from the last chain; a ligand entered first would
  * otherwise claim a chain index that the polymers still use.
  */
-import { parseSmiles } from "../shared/chem/smiles.js";
-import { ligandName } from "../shared/chem/component.js";
-import { CROSSLINKERS, DIAZIRINE_ATOMS, NHS_ATOMS, crosslinker } from "../shared/chem/crosslinkers.js";
-import { THREE_LETTER } from "../shared/af3/structure/pdb.js";
+import { parseSmiles } from "../../shared/chem/smiles.js";
+import { ligandName } from "../../shared/chem/component.js";
+import { CROSSLINKERS, DIAZIRINE_ATOMS, NHS_ATOMS, crosslinker } from "../../shared/chem/crosslinkers.js";
+import { THREE_LETTER } from "../../shared/af3/structure/pdb.js";
 import { cleanSequence, nucleicProblem, sequenceProblem } from "./sequence.js";
 
 /** The entity types this page can actually fold. */

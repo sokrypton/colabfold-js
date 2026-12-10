@@ -3,8 +3,8 @@
  * crosslinker bridge (shared/chem/crosslinkers.js, generated from af3-any-model) bonded to its two residues.
  */
 import { describe, expect, it } from "./harness.js";
-import { jobFromJson, jobInputJson } from "../fold/job-json.js";
-import { entitiesProblem, entityProblem, expandEntities, parseCrosslink } from "../fold/entities.js";
+import { jobFromJson, jobInputJson } from "../fold/input/job-json.js";
+import { entitiesProblem, entityProblem, expandEntities, parseCrosslink } from "../fold/input/entities.js";
 import { CROSSLINKERS, CROSSLINKER_COMPONENTS, crosslinker } from "../shared/chem/crosslinkers.js";
 import { parseCcdComponent } from "../shared/af3/featurise/ccd-component.js";
 import { af3BatchFromA3m } from "../shared/af3/featurise/batch.js";

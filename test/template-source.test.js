@@ -2,7 +2,7 @@ import { describe, expect, it } from "./harness.js";
 import {
   buildTemplate, describeCoverage, fetchStructure, mapToQuery, padUntemplatedChains, parseSource,
   residuesFromCif,
-} from "../fold/template-source.js";
+} from "../fold/input/template-source.js";
 import { chainResidues } from "../shared/af3/featurise/template-input.js";
 import { GAP_AATYPE } from "../shared/af3/featurise/template-input.js";
 

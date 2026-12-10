@@ -59,3 +59,6 @@ export {
 
 export { triangleMultiplicationOutgoingReference } from "./kernels/triangle/cpu-reference.js";
 export { errorMetrics, validateTriangleInput } from "./kernels/triangle/types.js";
+
+// ...and a deterministic input for it, which LocalFold's dev.html benchmarks the kernel with.
+export { createDeterministicTriangleInput } from "./testing/deterministic-input.js";

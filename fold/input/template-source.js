@@ -22,14 +22,14 @@
  * is geometry, so a slot covering zero residues is the GAP token everywhere,
  * which is a claim rather than an absence. Better to refuse.
  */
-import { alignTemplatePositions } from "./align.js";
+import { alignTemplatePositions } from "../output/align.js";
 import {
   GAP_AATYPE, chainResidues, chosenAltLocs, filterByConfidence, finishResidue, identityMap, isStandardAmino, keepsHetero,
   residueCode, templateSlot, templateSlotAtom37,
-} from "../shared/af3/featurise/template-input.js";
-import { ONE_LETTER } from "../webgpu/af3/fold.js";
-import { BACKBONE_SLOTS, NUM_DENSE, slotOf } from "../shared/af3/featurise/template-features.js";
-import { parseCIFPolySeq, parseCIFAtoms } from "../shared/input/mmcif-atoms.js";
+} from "../../shared/af3/featurise/template-input.js";
+import { ONE_LETTER } from "../../webgpu/af3/fold.js";
+import { BACKBONE_SLOTS, NUM_DENSE, slotOf } from "../../shared/af3/featurise/template-features.js";
+import { parseCIFPolySeq, parseCIFAtoms } from "../../shared/input/mmcif-atoms.js";
 
 const RCSB = "https://files.rcsb.org/download";
 const AFDB_API = "https://alphafold.ebi.ac.uk/api/prediction";

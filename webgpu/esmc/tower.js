@@ -572,7 +572,7 @@ export class EsmcTowerGpu {
         // adds are decoded with the division folded into each group's scale
         // and zero (planBlockUpload's `multiplier`), where it was refused here -
         // which sent ESM-C 300M (30 layers, 1 / 0.9129) to the host path, or
-        // would have, had its manifest not said 1.0 (fold/esmfold2-model.js).
+        // would have, had its manifest not said 1.0 (fold/esmfold2/model.js).
         const sources = weights?.sources;
         const uploadNarrow = async (name, leaf, make, multiplier = 1) => {
           // 🔴 RESIDENT MEANS THE CODES, NOT THE HALVES. A kept block holds its

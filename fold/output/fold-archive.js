@@ -34,8 +34,8 @@
  * file for byte-identical.
  */
 import { CHAIN_IDS, paeMatrix, safeJobName } from "./prediction-results.js";
-import { jobRequestJson } from "./job-json.js";
-import { coordinateAtoms } from "../shared/heads/superpose-pdb.js";
+import { jobRequestJson } from "../input/job-json.js";
+import { coordinateAtoms } from "../../shared/heads/superpose-pdb.js";
 
 /**
  * 🔴 TWO DECIMALS, WHICH IS WHAT THE SERVER WRITES. Not cosmetic: `full_data`
@@ -134,13 +134,13 @@ export function tokenIdentifiers(chainLengths, tokens, given) {
 }
 
 /**
- * 🔴 THE REQUEST FILE'S FORMAT LIVES IN fold/job-json.js, WITH ITS READER. It
+ * 🔴 THE REQUEST FILE'S FORMAT LIVES IN fold/input/job-json.js, WITH ITS READER. It
  * was written here and read nowhere, which is how the templates and then the
  * modifications came to reach the fold and not the file. Re-exported because
  * the archive is what everything asks for its request, and the archive is
  * still where the file is named and placed.
  */
-export { jobRequestJson } from "./job-json.js";
+export { jobRequestJson } from "../input/job-json.js";
 
 /** The per-token and per-atom arrays, as `full_data_0.json`. */
 export function fullDataJson({ confidence, alignedError, pdb, tokenChainIds, tokenResIds }) {
