@@ -231,3 +231,27 @@ test('a sulfoxide is a stereocentre, and a double bond in a small ring has no E/
     [[0, 1, SINGLE], [1, 2, DOUBLE], [2, 3, SINGLE]]);
   assert.deepEqual(ensureStereochemistryAnnotations(butene).stereogenicBondAtoms, [false, true, true, false]);
 });
+
+test('C_CRDGRP merging two groups with saved targets clears them for one new frame (cpp 961cd6d)', () => {
+  const rows = [];
+  let k = 0;
+  for (let r = 1; r <= 4; r++) {
+    for (const [an, el] of [['N', 'N'], ['CA', 'C'], ['C', 'C'], ['O', 'O']]) {
+      rows.push(`ATOM ${++k} ${el} ${an} GLY A 1 ${r} ${r} A ${(r * 3.8 + k * 0.3).toFixed(2)} ${k % 3} 0 1 0 1`);
+    }
+  }
+  const input = () => {
+    const atoms = parseCifToAtomArray(miniCif(rows));
+    // Residues 1-2 in group 1 and 3-4 in group 2, each with targets saved in its own frame.
+    atoms.annotations.condition_CoordinateGroup_1_atom = atoms.res_id.map((r) => (r <= 2 ? 1 : 2));
+    atoms.annotations.condition_InternalCoordinate_1_atom = atoms.coord.map((c, i) => [c[0] + (i < 8 ? 100 : -100), c[1], c[2]]);
+    return atoms;
+  };
+  const build = (conditions) => buildAtomArrayFromConditionSpec({ input: input(), input_as_annotated_cif: true, conditions })
+    .annotations.condition_InternalCoordinate_1_atom;
+  // Merged: neither frame survives, so materializeInternalCoords derives one from the structure.
+  assert.ok(build({ C_CRDGRP: { 1: [{ select: "sel('A/*/[1-4]')" }] } }).every((t) => t.every(Number.isNaN)));
+  // A group named again with the same members keeps its targets; the other is untouched.
+  const same = build({ C_CRDGRP: { 1: [{ select: "sel('A/*/[1-2]')" }] } });
+  assert.ok(same.every((t) => t.every(Number.isFinite)));
+});

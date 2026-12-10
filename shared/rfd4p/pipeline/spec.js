@@ -1451,6 +1451,29 @@ export function getDefaultIndexGroups(atoms) {
 /**
  * Apply the `conditions:` dictionary from a condition spec onto `atoms` in place.
  */
+/**
+ * A coordinate group whose members changed loses its saved C_INTCRD targets, so `materializeInternalCoords`
+ * takes new ones from the structure (`CoordinateGroup.set_annotation`, RFD4-Proteina condition_spec.py:412).
+ * Kept, two groups merged by C_CRDGRP would carry two frames' targets in one group.
+ */
+function clearChangedInternalCoordinates(atoms, groups, old) {
+  const n = atoms.nAtoms;
+  const payload = atoms.annotations['condition_InternalCoordinate_1_atom'];
+  if (!payload || payload.length !== n) return;
+  const preserved = new Array(n).fill(false);
+  for (const gid of new Set(groups.filter((g) => g > 0))) {
+    const previous = new Set();
+    for (let i = 0; i < n; i++) if (groups[i] === gid) previous.add(old[i]);
+    if (previous.size !== 1) continue;
+    const p = [...previous][0];
+    if (!(p > 0)) continue;
+    let same = true;
+    for (let i = 0; i < n && same; i++) same = (groups[i] === gid) === (old[i] === p);
+    if (same) for (let i = 0; i < n; i++) if (groups[i] === gid) preserved[i] = true;
+  }
+  for (let i = 0; i < n; i++) if (!preserved[i]) payload[i] = [NaN, NaN, NaN];
+}
+
 /** An empty value (null, '', [], {}) is no condition; anything else not of the expected shape is refused. */
 function isEmptyValue(v) {
   if (v === null || v === undefined || v === '') return true;
@@ -1507,6 +1530,7 @@ export function applyConditions(atoms, conditions, originalResId) {
             }
           }
         }
+        clearChangedInternalCoordinates(atoms, groups, atoms.annotations[fullName]);
         atoms.annotations[fullName] = groups;
         continue;
       }
@@ -1540,9 +1564,11 @@ export function applyConditions(atoms, conditions, originalResId) {
                 ? atoms.annotations['condition_CoordinateGroup_1_atom'].slice()
                 : getDefaultCoordinateGroups(atoms);
               const defGrp = getDefaultCoordinateGroups(atoms);
+              const before = crdGrp.slice();
               for (const idx of indices) {
                 if (active || crdGrp[idx] <= 0) crdGrp[idx] = defGrp[idx];
               }
+              clearChangedInternalCoordinates(atoms, crdGrp, before);
               atoms.annotations['condition_CoordinateGroup_1_atom'] = crdGrp;
             } else if (spec.dtype === 'seq') {
               if (!atoms.annotations[fullName]) {
