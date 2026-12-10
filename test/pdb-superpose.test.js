@@ -1,7 +1,7 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { superposePdbOnto } from "../web/pdb-superpose.js";
+import { superposePdbOnto } from "../fold/pdb-superpose.js";
 
 // 🔴 A NATIVE FOLD'S RESULT IS DRAWN MOVED ONTO ITS LAST STREAMED FRAME (web/app.js followRemoteFold), so this is what
 // keeps the picture from jumping when the result lands: a structure moved by a known rotation and translation must

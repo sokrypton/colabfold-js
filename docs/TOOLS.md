@@ -11,9 +11,9 @@ it is organised by the question a tool answers and says which arms are traps,
 which is what you want when you know what you are asking. Come here when you
 do not know whether a tool already exists.
 
-484 tools. `tools/fixtures/` is data and is not listed.
+439 tools. `tools/fixtures/` is data and is not listed.
 
-## `tools/gpu/` - the WebGPU lane (289)
+## `tools/gpu/` - the WebGPU lane (288)
 
 Each exports `async function main(device, args)` and is run as
 `node tools/gpu-chrome.mjs tools/gpu/<module>.js [--flags]`.
@@ -32,7 +32,6 @@ Each exports `async function main(device, args)` and is run as
 - **`bench-esmc-tower.js`** - What does an ESM-C block actually cost, and what is the tower's overhead?
 - **`bench-esmfold2-trunk.js`** - What ESMFold2's trunk costs, and what its two f16 knobs are worth.
 - **`bench-evoformer-linear.js`** - AF2's dense projection alone, at several register blocks, in one process.
-- **`bench-frame.js`** - What one trajectory frame costs the sampler, per step, on the critical path.
 - **`bench-grid-attend-passes.js`** - `grid.attend` alone, in GPU time, separated from the bus.
 - **`bench-grid-attend.js`** - The grid attention's two softmax forms, interleaved in one process.
 - **`bench-grid-project.js`** - The grid attention's two projection kernels, at several row tiles.
@@ -87,7 +86,7 @@ Each exports `async function main(device, args)` and is run as
 - **`check-af3-transition.js`** - AF3's transition block: GPU against cpu/af3/trunk/pairformer.js.
 - **`check-af3-triangle.js`** - AF3 triangle multiplication: GPU against cpu/af3/trunk/pairformer.js.
 - **`check-af3-trunk.js`** - AF3's whole trunk on the GPU, against cpu/af3/trunk/trunk.js.
-- **`check-af3-webgl-page.js`** - The page's fold (web/af3-model.js `foldAf3`) on its WebGL2 backend against its WebGPU one: the same sequence, seed and schedule through `backend: "webgl2"` and through `foldBatch`, compared on what a refold reports - Cα RMSD between the two structures, mean pLDDT, pTM, ipTM and per-chain pTM - with the local bundle (no download).
+- **`check-af3-webgl-page.js`** - The page's fold (fold/af3-model.js `foldAf3`) on its WebGL2 backend against its WebGPU one: the same sequence, seed and schedule through `backend: "webgl2"` and through `foldBatch`, compared on what a refold reports - Cα RMSD between the two structures, mean pLDDT, pTM, ipTM and per-chain pTM - with the local bundle (no download).
 - **`check-attention-packing.js`** - What does packing the attention KEY cost, and what does packing the VALUE?
 - **`check-attention-project-matrix.js`** - Does AF2's matrix q/k/v/gate projection compute the vector one's answer?
 - **`check-attention-variants.js`** - Every flash-attention variant against the same input, on this device.
@@ -196,7 +195,7 @@ Each exports `async function main(device, args)` and is run as
 - **`fold-bioemu2-webgl.js`** - A whole BioEmu2 fold in WebGL2: an AlphaFold 3 job in, a structure out.
 - **`fold-bioemu2.js`** - A whole BioEmu2 fold on the GPU: an AlphaFold 3 job in, samples out.
 - **`fold-complex.js`** - Fold a MULTI-CHAIN target and score every chain in ONE frame.
-- **`fold-crosslinks.js`** - Crosslinks folded: the page's path for a `crosslink` row (web/entities.js expandEntities: a built-in bridge ligand bonded to its two residues) end to end on WebGPU, and whether the fold honours it.
+- **`fold-crosslinks.js`** - Crosslinks folded: the page's path for a `crosslink` row (fold/entities.js expandEntities: a built-in bridge ligand bonded to its two residues) end to end on WebGPU, and whether the fold honours it.
 - **`fold-esmfold2-webgl.js`** - Fold ESMFold2 in WebGL2, from the two real weight bundles.
 - **`fold-esmfold2.js`** - A whole ESMFold2 fold on the GPU: a sequence in, a structure out.
 - **`fold-opendde.js`** - OpenDDE, sequence in and a structure out.
@@ -357,14 +356,13 @@ this port. They need its Python environment; see CLAUDE.md.
 - **`score_modified_cif.py`** - Score a modified residue's own bonds in a predicted mmCIF.
 - **`template_reference.py`** - AF2-multimer's template embedder, in numpy.
 
-## `tools/esmc/` - ESM-C and ESMFold2 export (22)
+## `tools/esmc/` - ESM-C and ESMFold2 export (21)
 
 The PyTorch side of the ESMFold2 port: fetching the checkpoint, probing it,
 and turning it into a bundle.
 
 - **`bundle_reader.py`** - Read a LocalFold weight bundle from Python, so a probe can price the artefact.
 - **`calibrate-esmc.py`** - Quantise ESM-C against real sequences: GPTQ, or an importance-weighted search.
-- **`compare-upstream-esmfold2.py`** - How does cuda/ef2 compare with upstream ESMFold2 (biohub's `esm` package) - time, memory and accuracy, same settings.
 - **`distil-esmc.py`** - Quantisation-aware distillation: train the tower to survive its own codes.
 - **`dump-esmc-oracle.py`** - Dump ESM-C's answers, so a WebGPU tower has something to be wrong against.
 - **`dump-esmfold2-trunk.py`** - Dump ESMFold2's folding trunk, so a WebGPU port has something to be wrong against.
@@ -385,7 +383,7 @@ and turning it into a bundle.
 - **`safetensors_read.py`** - Read a .safetensors file into numpy arrays, without the safetensors package.
 - **`vector-quantise.py`** - Is a codebook worth a new decoder? Scalar codes against vector ones, at 2 bits.
 
-## `tools/` - everything else (130)
+## `tools/` - everything else (87)
 
 CPU checkers, the export and quantisation pipeline, the page drivers that
 go through CDP, and the deploy.
@@ -393,14 +391,12 @@ go through CDP, and the deploy.
 - **`add_distogram_head.py`** - Fold AlphaFold 2's distogram head into an exported bundle, as real tensors.
 - **`analyse_quantisation.py`** - What does each quantisation scheme cost AF3's weights, per bit of storage?
 - **`append_template_single.py`** - Add AlphaFold 2's template SINGLE features to the published monomer bundles, leaving every shard already there byte-identical.
-- **`archive-roundtrip.py`** - Fold, download the archive, upload it back, fold again - and compare.
 - **`audit-knobs.py`** - Ask every tuning knob whether it does anything at all.
 - **`benchmark-a3m-model.js`** - A whole AF2 monomer fold over the 59-residue A3M fixture, timed per recycle.
 - **`benchmark-a3m-stack.js`** - One Evoformer stack over a real 59-residue A3M fixture, timed and checked against the fixture's own expected output.
 - **`benchmark-attention.js`** - Every attention kernel variant over one real fixture, timed and held to the fixture's expected output.
 - **`benchmark-triangle.js`** - TriangleMultiplicationOutgoing alone, swept over length, through the Node WebGPU binding.
 - **`bioemu2-dump.js`** - Reads a tools/oracle/dump_bioemu2.py dump: every array is {shape, dtype, b64}, little-endian float32 or int32.
-- **`build_site.py`** - Assemble the deployable site into dist/.
 - **`calibrate-contact-cutoff.py`** - What representative-atom distance means "in contact", by what the pair IS.
 - **`capture_alphafold_single_sequence.py`** - Capture a real single-sequence AF2 triangle-outgoing invocation.
 - **`cdp.py`** - A minimal CDP client: just enough WebSocket to drive headless Chrome.
@@ -426,36 +422,23 @@ go through CDP, and the deploy.
 - **`check-inchi-order.mjs`** - Does `inchiRoundTrip` build the molecule RDKit's InChI round trip builds?
 - **`check-job-archive.py`** - Does a fold archive describe the AlphaFold 3 job that was handed in?
 - **`check-ligand-path.mjs`** - Every AF3-lineage model folds a LIGAND, and its bonds are the right length.
-- **`check-model-pending.py`** - One fold at a time, and a model row that starts a new session.
-- **`check-model-switch.py`** - Ten models folded in ONE page, as a reader switching models does.
 - **`check-modified-path.mjs`** - Does every model fold a MODIFIED RESIDUE, and does it hold together?
-- **`check-native-bioemu2-steering.mjs`** - Is cuda/cpp/bioemu2/src/steer.h - BioEmu2's steering natively - the JavaScript's, and af3-any-model's?
-- **`check-native-bioemu2.mjs`** - Is cuda/cpp/featurise/bioemu2_features.h the JavaScript featuriser, byte for byte?
-- **`check-native-bridge.py`** - The Colab bridge carries a CUDA fold both ways, and the feed is LIVE: npm run test:bridge.
-- **`check-native-featuriser.py`** - The native featurisers against the JavaScript exporters they replace: byte for byte.
-- **`check-native-worker.py`** - The native backend's worker (CUDA, or Metal on a Mac), folding for real: npm run test:native.
 - **`check-oracle-bonds.js`** - Does the REFERENCE put side chains where we do? AlphaFold 3's own output, scored by the same function.
 - **`check-portable-limits.mjs`** - Does every model fold on a device at the PORTABLE limit ceiling?
-- **`check-python-portability.py`** - Does every python tool here run on the OLDEST python3 a developer has?
 - **`check-safari-syntax.mjs`** - Parse every module the site ships with this Mac's own JavaScriptCore, the engine of its Safari, so syntax that Safari cannot parse (regex lookbehind before 16.4, class static blocks, ...) fails here instead of in a visitor's browser, where one bad literal stops a whole module from loading. macOS only; skips elsewhere.
 - **`check-smiles-batch.mjs`** - A SMILES ligand featurises to the SAME BATCH its CCD code does, field by field.
 - **`check-smiles-conformer.mjs`** - Is the conformer this port builds a real molecule? Bonds, angles, rings, hands.
 - **`check-smiles-path.mjs`** - The same ligand from a CCD code and from a SMILES string folds the same way.
 - **`check-smiles-rewrites.mjs`** - The same molecule written a thousand different ways is still that molecule.
 - **`check-smiles-vs-rdkit.mjs`** - Does this port read a SMILES the way RDKit does? Formula, atoms, bonds, rings.
-- **`check-standalone.py`** - Gate the standalone ports: `cuda/cf-<port> --job=... --out=...` against the two-step path it replaces.
 - **`check-stereo-vs-rdkit.mjs`** - Does a `@` in a SMILES mean the same hand here as it does to RDKit?
 - **`check-stock-flags.mjs`** - Does every model fold on the browser a VISITOR has?
-- **`check-t4-build.py`** - The native ports compile for a T4 (sm_75) on whatever card this machine has - the instructions a T4 lacks caught here.
 - **`check-template-path.mjs`** - Every AF3-lineage model's TEMPLATE actually moves its fold.
 - **`check_remote_bundle.py`** - Is every shard a manifest names actually at the remote, at the right length?
 - **`chem-probe.mjs`** - The page's chemistry over SMILES on stdin, one line each - cuda/cpp/featurise/chem_probe.cpp's twin, for tools/check-native-featuriser.py.
 - **`convert_multimer_params.py`** - Normalise AF2 monomer OR multimer parameters onto one graph.
-- **`deploy.py`** - Push, deploy, and prove the site is serving what was pushed.
 - **`diff-fold-coords.py`** - Fold twice under two configurations and compare the COORDINATES.
-- **`download-dial.py`** - Does the weight-download dial only ever go FORWARDS?
 - **`dump-bioemu2-webgpu.mjs`** - webgpu/bioemu2's stages, written as a cuda/cpp/featurise input directory - what metal/bioemu2 reads with --oracle=.
-- **`entity-popup.py`** - Measure the entity popup as the template source is changed.
 - **`export-js-weights.py`** - Re-encode the exported model shards as classic scripts, for file:// pages.
 - **`export-web-model.js`** - Turn a fixture manifest and its loose `.f32.bin` files into the single-file layout a browser fetches.
 - **`export_af3_model.py`** - Write a LocalFold float32 model directory from AF3-lineage parameters.
@@ -471,37 +454,15 @@ go through CDP, and the deploy.
 - **`export_openfold_triangle.py`** - Export an OpenFold TriangleMultiplicationOutgoing differential-test bundle.
 - **`export_residue_geometry.py`** - Export AlphaFold residue geometry lookup tables into a fixture manifest.
 - **`fold-esmfold2.js`** - A whole ESMFold2 fold on the CPU: features in, a structure out.
-- **`fold-in-page.py`** - Drive a REAL fold in the real page, and report what the frames carry.
-- **`fold-in-safari.py`** - Fold in the real page in the REAL Safari, through safaridriver's WebDriver HTTP API.
 - **`gate-folds.mjs`** - The folds every whole-model gate runs, and how a gate reads one of them.
 - **`gen-boltz2-conformer-sets.py`** - Write shared/af3/featurise/boltz2-conformer-sets.js: every stored conformer of each standard residue and nucleotide in Boltz-2's own molecule cache (~/.boltz/mols/<code>.pkl, MIT) - the set its featurizer draws one from per residue (featurizerv2.py: `conf_id = random.choice(conf_ids)`), heavy atoms by name, raw frame.
 - **`gen-chiral-keys.py`** - Write shared/af3/featurise/chiral-keys.js: each standard residue's and nucleotide's chiral plane-pair keys, as RoseTTAFold3's featuriser builds them (atomworks ml/transforms/chirals.py, take_first_chiral_subordering false, the setting rf3's configs/datasets/base.yaml gives inference) - every CCD stereocentre (pdbx_stereo_config R or S), its explicit heavy neighbours sorted by CCD atom order, all plane pairs (c, i, j, k), sorted - as atom names.
 - **`gen-crosslinkers.mjs`** - Generate shared/chem/crosslinkers.js - the crosslinkers a `crosslinks` job names - from af3-any-model's export:
 - **`gen-esmfold2-conformers.py`** - Write shared/af3/featurise/esmfold2-conformers.js and print colabfold-cuda's tables.inc entry: the reference conformer ESMFold2 gives every standard residue and nucleotide - the "Computed" conformer (else "Ideal") of each mol in biohub's ccd.pkl, as esm's conformers.py get_ccd_conformer picks it (RemoveHs, sanitize=False), heavy atoms by name, raw frame.
 - **`gen-intellifold2-conformers.py`** - Write shared/af3/featurise/intellifold2-conformers.js: the reference conformer IntelliFold-2 gives every standard residue and nucleotide - the "Computed" conformer (else "Ideal") of each mol in its CCD cache (ccd_v2.pkl), as its schema.py get_conformer picks it, heavy atoms by name, raw frame.
-- **`gen-native-featuriser-tables.mjs`** - Generate cuda/cpp/featurise/bundles.inc and crosslinkers.inc - the data the native weight fetch and crosslinks read, from the JavaScript they mirror (tables.inc and dialects.inc were generated here too until the split; colabfold-cpp maintains them now).
 - **`gen-protenix-conformers.py`** - Write shared/af3/featurise/protenix-conformers.js: the reference conformer Protenix (and Mol-1 and OpenDDE, which read the same CCD cache) gives every standard residue and nucleotide - conformer `ref_conf_id` of each mol in components.cif.rdkit_mol.pkl, as protenix/data/core/ccd.py get_ccd_ref_info reads it, heavy atoms by CCD name.
-- **`gen-standard-components.mjs`** - Generate shared/af3/featurise/standard-components.js - the CCD entries of the 20 standard amino acids and the 8 standard nucleotides, cut down to what parseCcdComponent reads - from ccd/components.cif. Hydrogens are kept: rf3's declared-bond charge counts the bonds an atom still has, a hydrogen's among them.
 - **`gpu-chrome.mjs`** - Run a WebGPU module in headless Chrome and print what it returns.
-- **`heatmap-panel.py`** - Do the heatmap panel's tabs appear, and does OUR map format reach them?
 - **`index-tools.py`** - Every tool in this repository, with the one line it says about itself.
-- **`mobile-layout.py`** - index.html at real phone widths: it must FIT, not merely not overflow.
-- **`model-terms.py`** - The model gate: the AlphaFold 3 terms dialog, and `?model=` in the URL.
-- **`native-ref/af2/export_input.mjs`** - One AlphaFold 2 input for the native CUDA port: the page's own features (shared/input/a3m-features.js, the function the page and tools/gpu/fold-af2.js fold with), one set a pass, in cuda/af3's model.idx/model.bin format.
-- **`native-ref/af2/parity/compare_features.py`** - Hold LocalFold's merged pre-sampling AF2 input to ColabFold's (vendor_features.py / ours_features.mjs).
-- **`native-ref/af2/parity/ours_draws.mjs`** - LocalFold's own random draws for a case: per recycle, the cluster centres, the extra rows and the BERT-masked centre codes, over the deduplicated merged alignment they index - what sampling_parity.py hands stock AF2's feature functions, so both sides build features from the SAME draws.
-- **`native-ref/af2/parity/ours_features.mjs`** - LocalFold's merged AlphaFold 2 input for a case, before any random draw - the twin of vendor_features.py.
-- **`native-ref/af2/parity/sampling_parity.py`** - Stock AlphaFold-Multimer's feature functions on LocalFold's OWN draws, against LocalFold's features.
-- **`native-ref/af2/parity/vendor_features.py`** - ColabFold's own merged AlphaFold 2 input for a case, before any random draw.
-- **`native-ref/af2/parity/vendor_fold.py`** - ColabFold's own fold of a case, through `colabfold.batch.run` - what `colabfold_batch` runs.
-- **`native-ref/af2/parity/webgpu_fold.py`** - The WebGPU arm: a case folded by the page's own AlphaFold 2 path in headless Chrome.
-- **`native-ref/af3/export-block.mjs`** - Export one AF3 pairformer block, a random input and the CPU reference's output.
-- **`native-ref/af3/export-model.mjs`** - Everything the CUDA AlphaFold 3 reads, in one file: the weights as this repository's loaders structure them, the featurised batch, and af3-any-model's own tensors to check each stage against.
-- **`native-ref/af3/export-pairformer.mjs`** - All of AF3's pairformer blocks, and AF3's OWN pairformer input and output for 6MRR.
-- **`native-ref/bioemu2/export_input.mjs`** - One BioEmu2 input for the native CUDA port: shared/bioemu2/featurise.js's features (the transcription of af3-any-model's pipeline/bioemu2_features.py), in cuda/af3's model.idx/model.bin format.
-- **`native-ref/ef2/export_input.mjs`** - One ESMFold2 input for the native CUDA port: the page's own features (shared/esmfold2/featurise.js, what webgpu/esmfold2/fold.js folds with), in cuda/af3's model.idx/model.bin format.
-- **`native-ref/ef2/export_weights.mjs`** - ESMFold2's weights for the native CUDA port: the folding bundle and the ESM-C tower, every tensor decoded to float32 under its own bundle name, in cuda/af3's model.idx/model.bin format.
-- **`native-ref/resolve_templates.mjs`** - The page's template rows, resolved as the page resolves them, for a native fold:
 - **`negate-bundle-tensors.py`** - Negate NAMED tensors in a float32 bundle, in place.
 - **`pack_delta_model.py`** - Store one AlphaFold 2 model as a DELTA on another, at three bits a weight.
 - **`pae-from-distogram.py`** - Can a PAE matrix be estimated from a distogram and a structure?
@@ -511,12 +472,6 @@ go through CDP, and the deploy.
 - **`repack_shards.py`** - Lay an exported bundle into a few even shards instead of many uneven ones.
 - **`replay_alphafold_evoformer_block.py`** - Replay and stage-capture one official AlphaFold Evoformer block on CPU.
 - **`replay_alphafold_triangle_reference.py`** - Replay a captured bundle through the official AF2 Haiku operator on CPU.
-- **`run-in-safari.py`** - Run a tools/gpu module's `main(null, args)` in the REAL Safari, through safaridriver, and print what it returns.
-- **`safari-run.html`** - run
 - **`score-bioemu2-samples.mjs`** - BioEmu2 samples, scored as BioEmu2 scores them: its physicality report and its steering potentials' energies.
 - **`score_fold.py`** - Score a fold from tools/gpu/fold.js against a reference structure.
-- **`serve.py`** - Serve the checkout with caching turned off.
 - **`stub_worker.py`** - A stand-in for python/localfold/worker.py that a gate drives, so the broker (python/localfold/server.py) and the reader's page are tested with no card.
-- **`sync-py2dmol.py`** - Mirror py2Dmol's built bundles from its own checkout into this one.
-- **`toy-oracle.html`** - toy oracle: AF2-multimer vs LocalFold
-- **`write_manifest_module.py`** - Compile an export's manifest into the JS module the page loads.

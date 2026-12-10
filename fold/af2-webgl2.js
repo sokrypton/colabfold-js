@@ -50,7 +50,7 @@ function uploadedFor(weights, graph) {
   if (resident?.weights === weights) return resident.uploaded;
   if (resident !== null) releaseAf2Weights(execution, resident.uploaded);
   resident = null;
-  // web/model.js's tree names the distogram head `distogram`; the WebGL2 upload names it `distogramHead`
+  // fold/model.js's tree names the distogram head `distogram`; the WebGL2 upload names it `distogramHead`
   const uploaded = uploadAf2Weights(execution, { ...weights, distogramHead: weights.distogram ?? null }, graph);
   resident = { weights, uploaded };
   return uploaded;

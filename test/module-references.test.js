@@ -194,12 +194,12 @@ describe("module references", () => {
   it("calls no exported name the file cannot see", () => {
     const sources = new Map();
     for (const path of [...walk("shared"), ...walk("cpu"), ...walk("webgpu"), ...walk("webgl"),
-                        ...walk("web")]) {
+                        ...walk("fold")]) {
       sources.set(path, stripCommentsAndStrings(readFileSync(path, "utf8")));
     }
     const projectExports = new Set();
     for (const [path, source] of sources) {
-      if (path.startsWith("web")) continue;
+      if (path.startsWith("web") || path.startsWith("fold")) continue;
       for (const name of exportedNames(source)) projectExports.add(name);
     }
 

@@ -134,7 +134,7 @@ export function tokenIdentifiers(chainLengths, tokens, given) {
 }
 
 /**
- * 🔴 THE REQUEST FILE'S FORMAT LIVES IN web/job-json.js, WITH ITS READER. It
+ * 🔴 THE REQUEST FILE'S FORMAT LIVES IN fold/job-json.js, WITH ITS READER. It
  * was written here and read nowhere, which is how the templates and then the
  * modifications came to reach the fold and not the file. Re-exported because
  * the archive is what everything asks for its request, and the archive is

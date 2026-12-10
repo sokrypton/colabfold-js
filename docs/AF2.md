@@ -2921,7 +2921,7 @@ const multimer = family === "multimer";
 and `chosenFamily` had already resolved the model row plus the number into
 `multimer-2`, so the test was false and a MULTIMER bundle folded through
 `AlphaFoldMonomerGpu`. That driver's template stage is the query-only residual,
-which `web/model.js` deliberately does not load for a multimer graph
+which `fold/model.js` deliberately does not load for a multimer graph
 (`templateWeights = multimer ? undefined : ...`), so `QueryOnlyTemplateGpu`
 was handed `undefined` and died reading `embeddingBias` off it. The message
 names a weight, the fault is a driver, and nothing in between says so.
@@ -2946,7 +2946,7 @@ name.
 `shared/bundles/manifests/index.js` resolves a delta to its base. Everything decided
 by the GRAPH goes through it - the driver, the pairing, the ranking; everything
 decided by the WEIGHTS keeps the resolved name - the shard cache key, the
-download stem, the label. `web/model.js`'s `?model=` override is the one test
+download stem, the label. `fold/model.js`'s `?model=` override is the one test
 that is legitimately on the name and not the graph (it names a path to load
 INSTEAD of a bundle, and pointing it at `monomer-3` would fetch model_1's export
 and call it model_3), so it compares against `DEFAULT_FAMILY` and says so.
@@ -2996,7 +2996,7 @@ the pinned remote:
 | All 5, holding every model's weights | 13.7 s | 10 | **3409 MiB** |
 
 🔴 **AND THAT LAST ROW IS WHY A SWEEP RELEASES AS IT GOES.** Both weight caches
-in web/model.js are permanent by design - switch model and switch back and
+in fold/model.js are permanent by design - switch model and switch back and
 nothing is re-downloaded - which is right when one model is loaded at a time and
 is 3.4 GB when five are, against Chrome's own ~4 GB ceiling. A 68-residue fold
 would have worked and a real protein would have run out of TAB rather than out
@@ -3322,7 +3322,7 @@ repeat's 168, `pipelineSpanMs` **676** over 73 pipelines with 25 ever in flight
 AF3 path resolves a gate the moment its store is OPEN - the manifest is compiled
 into the page, so every shape is known before a byte arrives - and
 `warmAf3Pipelines` compiles against it while the shards stream
-(`web/af3-model.js:278`, `storeGate(family).resolve(store)`). AF2 warms inside
+(`fold/af3-model.js:278`, `storeGate(family).resolve(store)`). AF2 warms inside
 the driver at recycle 0, which is after the last shard.
 
 🔴 **AND THE OBSTACLE IS THAT AF2's WARM READS WEIGHTS, NOT SHAPES.**

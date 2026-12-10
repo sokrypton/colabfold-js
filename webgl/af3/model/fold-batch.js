@@ -3,7 +3,7 @@
  *
  * The same batch and the same host weights in, the same result out - positions, `scores` (pLDDT
  * per atom slot, PAE, the tm-adjusted PAE), mean pLDDT, pTM, ipTM and the per-chain and
- * per-interface scores, the trunk's contact map, the backbone geometry - so web/af3-model.js
+ * per-interface scores, the trunk's contact map, the backbone geometry - so fold/af3-model.js
  * `foldAf3` builds its PDB and confidence from either backend the same way. The fold is
  * `foldAf3Async`: it waits on a fence between trunk blocks and denoiser calls, so the page keeps
  * painting, and stops there when `signal` aborts.
@@ -253,7 +253,7 @@ export async function releaseWebGl2Weights() {
 
 /**
  * @param {object} batch the featurised batch
- * @param {object} weights web/af3-model.js `loadAf3Weights`'s tree
+ * @param {object} weights fold/af3-model.js `loadAf3Weights`'s tree
  * @param {{steps: number, recycles?: number, seed?: number, templateSlots?: object[],
  *   signal?: AbortSignal, onStep?: (frame: {step: number, denoised: Float32Array}) => void,
  *   onStage?: (name: string, detail: object) => void}} options

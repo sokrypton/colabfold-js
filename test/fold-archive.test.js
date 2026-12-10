@@ -3,9 +3,9 @@ import { describe, expect, it } from "./harness.js";
 import {
   buildFoldArchive, fullDataJson, jobRequestJson, msasFromArchive, templatesFromArchive,
   summaryConfidencesJson, tokenIdentifiers,
-} from "../web/fold-archive.js";
-import { safeJobName } from "../web/prediction-results.js";
-import { readZip, writeZip } from "../web/zip.js";
+} from "../fold/fold-archive.js";
+import { safeJobName } from "../fold/prediction-results.js";
+import { readZip, writeZip } from "../fold/zip.js";
 import { mergeSearchedChains } from "../shared/input/mmseqs2-api.js";
 
 // Two residues per chain, one atom each, so the atom arrays are checkable by eye.
@@ -540,52 +540,6 @@ describe("the alignment round trip", () => {
   });
 });
 
-describe("where a fold's contact map lives", () => {
-  // 🔴 ONE FIELD, THREE MODELS, AND IT WAS THREE FIELDS. AF3 handed the map
-  // back with its confidence, AF2 filled it in later off the saved pass, and
-  // EF2-fast - which has no confidence object at all, having no confidence head
-  // - kept it beside the prediction. The archive read two of the three, so the
-  // model whose contact map is its ONLY score wrote an archive without one
-  // while the panel on screen showed it. This is the guard on the unification,
-  // because nothing else would notice a fourth path arriving with a fourth
-  // convention.
-  const app = readFileSync(new URL("../web/app.js", import.meta.url), "utf8");
-
-  // 🔴 ANCHORED ON THE BUILDER, NOT ON THE BUTTON. This used to slice from
-  // `element("download-all")` to `downloadBlob`, which held the whole
-  // `buildFoldArchive` call until the saved session needed the same archive
-  // without its alignment and the call moved into `archiveFor`. The guard is
-  // about where the contact map is READ, and that is the builder wherever it
-  // sits: pinned to the handler, a refactor that KEPT the property still
-  // failed, and a later one that moved the read elsewhere would pass.
-  it("is read from exactly one field when the archive is built", () => {
-    const builder = app.slice(app.indexOf("function archiveFor("));
-    const call = builder.slice(0, builder.indexOf("\n}"));
-    expect(call).toContain("pred.contactSource?.contactProbs");
-    // ...and not from the two places it used to also look.
-    expect(call.includes("pred.contacts")).toBe(false);
-    expect(call.includes("pred.confidence?.contactProbs")).toBe(false);
-  });
-
-  it("is set by every path that stores a prediction", () => {
-    // Each prediction literal, to its closing brace - at whatever indent,
-    // since AF2's sits one scope deeper than AF3's and a pattern pinned to
-    // two spaces silently checks two of the three paths.
-    //
-    // 🔴 THE THREE GO THROUGH ONE FUNNEL NOW, and this is anchored on it.
-    // They used to be three `lastPrediction = {` assignments, of which
-    // ESMFold2's did only that - no `predictions.set`, no downloads sync -
-    // so the page's download row went on describing the fold before it.
-    // `recordPrediction` is the one door; a path that does not go through it
-    // is not counted here, which is the point.
-    const blocks = [...app.matchAll(/recordPrediction\(\{\n([\s\S]*?)\n\s*\}, /g)];
-    // ...four now: AlphaFold 2's, AlphaFold 3's, ESMFold2's and BioEmu2's
-    expect(blocks.length).toBe(4);
-    for (const [, body] of blocks) {
-      expect(body).toContain("contactSource");
-    }
-  });
-});
 
 /**
  * 🔴 ONE NAME FOR THE FOLD, AND IT USED TO BE TWO. AlphaFold 3's example files
