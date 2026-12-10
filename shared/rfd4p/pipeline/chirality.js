@@ -502,10 +502,12 @@ export function ensureStereochemistryAnnotations(atoms) {
       if (atoms.is_aromatic?.[c]) continue;
       const nbs = adjMap.get(c) || [];
       if (nbs.length !== 3 && nbs.length !== 4) continue;
-      if (nbs.some((edge) => edge.bt !== BOND_TYPE.SINGLE)) continue;
+      const allSingle = nbs.every((edge) => edge.bt === BOND_TYPE.SINGLE);
 
       const atomicNum = atoms.atomic_number?.[c] ?? 0;
       const charge = atoms.charge?.[c] ?? 0;
+      // A sulfoxide and a phosphine oxide are centres with a double bond (RDKit, which upstream uses).
+      if (!allSingle && atomicNum !== 16 && !(atomicNum === 15 && nbs.length === 4)) continue;
       // 3-heavy-neighbor atoms are sp3 tetrahedral if carbon (with 1 implicit H),
       // or trivalent pyramidal sulfur/phosphorus (with 1 lone pair / positive charge)
       if (nbs.length === 3) {
@@ -574,6 +576,12 @@ export function ensureStereochemistryAnnotations(atoms) {
         const leftNbs = (adjMap.get(u) || []).filter((e2) => e2.to !== v).map((e2) => e2.to);
         const rightNbs = (adjMap.get(v) || []).filter((e2) => e2.to !== u).map((e2) => e2.to);
         if (leftNbs.length < 1 || leftNbs.length > 2 || rightNbs.length < 1 || rightNbs.length > 2) continue;
+        // RDKit assigns no E/Z in a ring of fewer than eight atoms: `v` within five bonds of `left`, not through `u`.
+        const reached = new Set(leftNbs);
+        for (let step = 0; step < 5; step++) {
+          for (const x of [...reached]) for (const e2 of adjMap.get(x) || []) if (e2.to !== u) reached.add(e2.to);
+        }
+        if (reached.has(v)) continue;
         if (leftNbs.length === 2 && wlFull.get(leftNbs[0]) === wlFull.get(leftNbs[1])) continue;
         if (rightNbs.length === 2 && wlFull.get(rightNbs[0]) === wlFull.get(rightNbs[1])) continue;
         stereogenicBondAtoms[u] = true;

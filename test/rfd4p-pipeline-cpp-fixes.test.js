@@ -9,7 +9,8 @@ import { fileURLToPath } from 'node:url';
 import { buildBatch } from '../shared/rfd4p/pipeline/index.js';
 import { buildAtomArrayFromConditionSpec, parseConditionSpecYaml } from '../shared/rfd4p/pipeline/spec.js';
 import { realizeExpandableSegments } from '../shared/rfd4p/pipeline/transforms.js';
-import { CHAIN_TYPE, parseCifToAtomArray } from '../shared/rfd4p/pipeline/cif.js';
+import { BOND_TYPE, CHAIN_TYPE, parseCifToAtomArray } from '../shared/rfd4p/pipeline/cif.js';
+import { ensureStereochemistryAnnotations } from '../shared/rfd4p/pipeline/chirality.js';
 
 const EXAMPLES = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../web/examples');
 const example = (name) => fs.readFileSync(path.join(EXAMPLES, name));
@@ -198,4 +199,35 @@ test('an annotated input\'s atomize column gives a marked standard residue one t
   const marked = buildBatch(cifWith(1), { seed: 0 });
   assert.equal(marked.n, 1 + 5 + 1);
   assert.deepEqual(marked.atoms.atomize, [false, false, false, false, true, true, true, true, true, false, false, false, false]);
+});
+
+/** One ligand residue: atoms as [element, atomic number, [x, y, z]], bonds as [i, j, type]. */
+function ligand(atomList, bonds) {
+  const n = atomList.length;
+  return {
+    nAtoms: n, bonds,
+    res_name: Array(n).fill('LIG'), chain_id: Array(n).fill('L'), res_id: Array(n).fill(1), ins_code: Array(n).fill(''),
+    atom_name: atomList.map(([el], i) => `${el}${i}`), element: atomList.map(([el]) => el),
+    atomic_number: atomList.map(([, z]) => z), charge: Array(n).fill(0), is_aromatic: Array(n).fill(false),
+    is_polymer: Array(n).fill(false), coord: atomList.map(([, , xyz]) => xyz), annotations: {},
+  };
+}
+
+test('a sulfoxide is a stereocentre, and a double bond in a small ring has no E/Z (cpp 6b38c4b)', () => {
+  const { SINGLE, DOUBLE } = BOND_TYPE;
+  // Methyl ethyl sulfoxide, pyramidal at S: S(=O)(CH3)(CH2CH3).
+  const sulfoxide = ligand([
+    ['S', 16, [0, 0, 0]], ['O', 8, [0, 0, 1.5]], ['C', 6, [1.6, 0, -0.5]], ['C', 6, [-0.8, 1.4, -0.5]],
+    ['C', 6, [-0.8, 2.8, 0.1]],
+  ], [[0, 1, DOUBLE], [0, 2, SINGLE], [0, 3, SINGLE], [3, 4, SINGLE]]);
+  assert.notEqual(ensureStereochemistryAnnotations(sulfoxide).chiralType[0], 0);
+  // Cyclohexene: C0=C1 in a six-membered ring.
+  const ring = [];
+  for (let k = 0; k < 6; k++) ring.push(['C', 6, [1.4 * Math.cos(k * Math.PI / 3), 1.4 * Math.sin(k * Math.PI / 3), 0]]);
+  const cyclohexene = ligand(ring, [[0, 1, DOUBLE], [1, 2, SINGLE], [2, 3, SINGLE], [3, 4, SINGLE], [4, 5, SINGLE], [5, 0, SINGLE]]);
+  assert.ok(!ensureStereochemistryAnnotations(cyclohexene).stereogenicBondAtoms.some(Boolean));
+  // 2-butene, open-chain, still has one.
+  const butene = ligand([['C', 6, [0, 0, 0]], ['C', 6, [1.5, 0, 0]], ['C', 6, [2.2, 1.2, 0]], ['C', 6, [3.7, 1.2, 0]]],
+    [[0, 1, SINGLE], [1, 2, DOUBLE], [2, 3, SINGLE]]);
+  assert.deepEqual(ensureStereochemistryAnnotations(butene).stereogenicBondAtoms, [false, true, true, false]);
 });
