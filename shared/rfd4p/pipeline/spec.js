@@ -285,7 +285,8 @@ export function parseConditionSpecYaml(text) {
   const lines = [];
   for (let i = 0; i < rawLines.length; i++) {
     const cleaned = stripYamlComment(rawLines[i]).trimEnd();
-    if (!cleaned.trim()) continue;
+    // A leading document marker, as PyYAML's dump writes one.
+    if (!cleaned.trim() || (lines.length === 0 && cleaned === '---')) continue;
     const indent = cleaned.match(/^ */)[0].length;
     let content = cleaned.slice(indent);
 
@@ -314,10 +315,11 @@ export function parseConditionSpecYaml(text) {
   }
 
   let pos = 0;
+  const isItem = (c) => c.startsWith('- ') || c === '-';
 
   function parseBlock(minIndent) {
     if (pos >= lines.length || lines[pos].indent < minIndent) return null;
-    if (lines[pos].content.startsWith('- ') || lines[pos].content === '-') {
+    if (isItem(lines[pos].content)) {
       const arr = [];
       const listIndent = lines[pos].indent;
       while (pos < lines.length && lines[pos].indent === listIndent && (lines[pos].content.startsWith('- ') || lines[pos].content === '-')) {
@@ -361,7 +363,7 @@ export function parseConditionSpecYaml(text) {
 
     const obj = {};
     const mapIndent = lines[pos].indent;
-    while (pos < lines.length && lines[pos].indent === mapIndent && !lines[pos].content.startsWith('-')) {
+    while (pos < lines.length && lines[pos].indent === mapIndent && !isItem(lines[pos].content)) {
       const line = lines[pos].content;
       const colonIdx = findTopLevelColon(line);
       if (colonIdx < 0) throw new Error(`Invalid YAML mapping line: ${line}`);
@@ -371,13 +373,18 @@ export function parseConditionSpecYaml(text) {
       if (vStr) {
         obj[k] = vStr.startsWith('{') || vStr.startsWith('[') ? parseFlowValue(vStr) : parseYamlScalar(vStr);
       } else {
-        obj[k] = parseBlock(mapIndent + 1);
+        // A list may sit at its key's own indent, which is how PyYAML writes one.
+        const list = pos < lines.length && isItem(lines[pos].content);
+        obj[k] = parseBlock(list ? mapIndent : mapIndent + 1);
       }
     }
     return obj;
   }
 
-  return parseBlock(0) || {};
+  const parsed = parseBlock(0);
+  // A line left over is past the subset (an anchor, a wrapped scalar): refused, not dropped with all after it.
+  if (pos < lines.length) throw new Error(`Unsupported YAML at: ${lines[pos].content}`);
+  return parsed || {};
 }
 
 // ---------------------------------------------------------------------------
