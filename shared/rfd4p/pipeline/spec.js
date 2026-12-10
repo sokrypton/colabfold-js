@@ -1459,6 +1459,7 @@ export function applyConditions(atoms, conditions, originalResId) {
   atoms.res_id = originalResId.slice();
 
   const pendingIndexGroups = new Map();
+  let jobSetsGroups = false;
 
   try {
     for (const [annotationName, values] of Object.entries(conditions || {})) {
@@ -1565,6 +1566,15 @@ export function applyConditions(atoms, conditions, originalResId) {
               let cathStr = String(value);
               if (!cathStr.endsWith('.x')) cathStr += '.x';
               for (const idx of indices) atoms.annotations[fullName][idx] = cathStr;
+            } else if (spec.dtype === 'int') {
+              // C_IDXGRP: the atoms not selected keep their default groups.
+              const group = parseInt(value, 10);
+              if (String(group) !== String(value)) {
+                throw new Error(`${annotationName} takes a group number, not "${value}".`);
+              }
+              if (!atoms.annotations[fullName]) atoms.annotations[fullName] = getDefaultIndexGroups(atoms);
+              for (const idx of indices) atoms.annotations[fullName][idx] = group;
+              jobSetsGroups = true;
             } else if (spec.dtype === 'float') {
               if (!atoms.annotations[fullName]) {
                 atoms.annotations[fullName] = new Array(n).fill(spec.default);
@@ -1594,8 +1604,19 @@ export function applyConditions(atoms, conditions, originalResId) {
     }
 
     if (pendingIndexGroups.size > 0) {
-      const groupIds = getDefaultIndexGroups(atoms);
+      let groupIds = getDefaultIndexGroups(atoms);
       const isIndexed = atoms.annotations['condition_index_1_residue'];
+      // `sync_index_groups`: groups already given (by the input or a C_IDXGRP) still divide the default ones.
+      // Without a C_IDXGRP they divide only unindexed atoms, since a contig's new segment is not in the input's
+      // group for its chain.
+      const given = atoms.annotations['condition_index-group_1_token'];
+      if (given) {
+        const keys = groupIds.map((g, i) => [g, isIndexed[i] && !jobSetsGroups ? 0 : given[i]]);
+        const distinct = [...new Map(keys.map((k) => [`${k[0]},${k[1]}`, k])).values()]
+          .sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+        const rank = new Map(distinct.map((k, r) => [`${k[0]},${k[1]}`, r]));
+        groupIds = keys.map((k) => rank.get(`${k[0]},${k[1]}`));
+      }
       let nextId = groupIds.reduce((m, v) => Math.max(m, v), -1) + 1;
       for (const idxs of pendingIndexGroups.values()) {
         const unindexedIdxs = idxs.filter((idx) => !isIndexed[idx]);

@@ -2,9 +2,23 @@
 // against upstream RFD4-Proteina / AtomWorks, held here on this port's own pipeline.
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 
-import { parseConditionSpecYaml } from '../shared/rfd4p/pipeline/spec.js';
+import { buildAtomArrayFromConditionSpec, parseConditionSpecYaml } from '../shared/rfd4p/pipeline/spec.js';
 import { realizeExpandableSegments } from '../shared/rfd4p/pipeline/transforms.js';
+
+const EXAMPLES = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../web/examples');
+const example = (name) => fs.readFileSync(path.join(EXAMPLES, name));
+
+/** `chain+res_id:group` for each residue, in order. */
+function residueGroups(atoms) {
+  const g = atoms.annotations['condition_index-group_1_token'];
+  const out = new Map();
+  for (let i = 0; i < atoms.nAtoms; i++) out.set(`${atoms.chain_id[i]}${atoms.res_id[i]}`, g[i]);
+  return out;
+}
 
 test('YAML: a list at its key\'s own indent is read, and the keys after it kept (cpp 5def06f)', () => {
   const indented = parseConditionSpecYaml([
@@ -68,4 +82,23 @@ test('a bond across a new segment is kept, and an extra one to it goes to its fi
     segmentLengths: [3],
   });
   assert.deepEqual(extra.bonds.map(([u, v]) => [u, v]), [[0, 1], [1, 2], [2, 3], [2, 6], [3, 4], [4, 5], [5, 6]]);
+});
+
+test('C_IDX: false keeps an annotated input\'s own index groups, and C_IDXGRP is applied (cpp 3dc6db1)', () => {
+  const inputCif = example('motif_unidx_1prw.cif.zst');
+  const annotated = (conditions) =>
+    buildAtomArrayFromConditionSpec({ input: 'x', input_as_annotated_cif: true, conditions }, { inputCif });
+  const own = residueGroups(annotated(undefined));
+  assert.deepEqual(new Set(own.values()), new Set([0, 1, 2]));
+  // A C_IDX: false entry (here selecting nothing) used to recompute every group from the defaults, merging
+  // the input's two unindexed motifs into one.
+  const kept = residueGroups(annotated({ C_IDX: { false: [{ select: "sel('B')", group: 'g' }] } }));
+  assert.deepEqual(kept, own);
+  // C_IDXGRP was stored as text and never read: the selected atoms take the group, the rest keep theirs.
+  const regrouped = residueGroups(annotated({ C_IDXGRP: { 3: [{ select: "sel('A/*/[21-25]')" }] } }));
+  for (const [res, group] of own) {
+    const r = Number(res.slice(1));
+    assert.equal(regrouped.get(res), r >= 21 && r <= 25 ? 3 : group, res);
+  }
+  assert.throws(() => annotated({ C_IDXGRP: { x: [{ select: "sel('A/*/21')" }] } }), /takes a group number/);
 });
