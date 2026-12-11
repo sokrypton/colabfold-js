@@ -6,7 +6,7 @@
  */
 
 import { readFileSync } from 'node:fs';
-import { pairCondFeatures, pairFeatures, trunkCondFeatures, trunkSeqFeatures } from '../../shared/rfd4p/features.js';
+import { pairCondFeatures, pairFeatures, trunkCondFeatures, trunkSeqFeatures } from '../../../shared/rfd4p/features.js';
 import { compare, loadOracle, readSafetensors, releasedWeightsPath } from './oracle-io.mjs';
 
 const caseName = process.argv[2] ?? 'uncond_short';

@@ -7,8 +7,8 @@
  *
  * A variant is an `Rfd4pEngine.gemmVariant` object. Needs `timestamp-query`.
  */
-import { pairCondFeatures, pairFeatures, trunkCondFeatures, trunkSeqFeatures } from '../../shared/rfd4p/features.js';
-import { Rfd4pTrunkGpu } from '../../webgpu/rfd4p/trunk.js';
+import { pairCondFeatures, pairFeatures, trunkCondFeatures, trunkSeqFeatures } from '../../../shared/rfd4p/features.js';
+import { Rfd4pTrunkGpu } from '../../../webgpu/rfd4p/trunk.js';
 import { loadOracleCase, loadReleased } from './check-trunk.js';
 
 function features(t, meta, nnCfg, weights, step = 0) {

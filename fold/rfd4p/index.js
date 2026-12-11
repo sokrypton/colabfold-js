@@ -10,7 +10,7 @@ import {
   UNIFIED_ATOM37_ENCODING,
   UNIFIED_ATOM37_TOKENS,
   UNIFIED_RESTYPE_ATOM37_MASK,
-} from '../shared/rfd4p/encoding.js';
+} from '../../shared/rfd4p/encoding.js';
 import {
   COND,
   alignChirality,
@@ -21,7 +21,7 @@ import {
   timeEmbedding,
   trunkCondFeatures,
   trunkSeqFeatures,
-} from '../shared/rfd4p/features.js';
+} from '../../shared/rfd4p/features.js';
 import {
   DEFAULT_SAMPLING,
   RECYCLE_SCHEDULES,
@@ -34,7 +34,7 @@ import {
   seededRng,
   simulationStep,
   tsrRatio,
-} from '../shared/rfd4p/flow.js';
+} from '../../shared/rfd4p/flow.js';
 import {
   CCD_STANDARD_ATOM_ORDER,
   alignAtomsToInputFrame,
@@ -48,7 +48,7 @@ import {
   superimposeCoords3D,
   toCifString,
   toPdbString,
-} from '../shared/rfd4p/output.js';
+} from '../../shared/rfd4p/output.js';
 import {
   RESAMPLED_FORWARD_MARGINAL,
   buildPartialSchedule,
@@ -56,9 +56,9 @@ import {
   resolveInverseFoldingMethod,
   resolvePartialT,
   sampleNoisedTargetBackbone,
-} from '../shared/rfd4p/partial.js';
-import { requestAlphaFoldDevice } from './localfold-runtime.js';
-import { RFD4P_PRESETS, getRfd4pPresetById } from '../shared/rfd4p/presets.js';
+} from '../../shared/rfd4p/partial.js';
+import { requestAlphaFoldDevice } from '../../webgpu/runtime/device.js';
+import { RFD4P_PRESETS, getRfd4pPresetById } from '../../shared/rfd4p/presets.js';
 import {
   buildAtomArrayFromConditionSpec,
   buildBatch,
@@ -67,7 +67,7 @@ import {
   isZstdBytes,
   parseCifToAtomArray,
   parseConditionSpecYaml,
-} from '../shared/rfd4p/pipeline/index.js';
+} from '../../shared/rfd4p/pipeline/index.js';
 import {
   DEFAULT_HF_CONFIG_URL,
   DEFAULT_HF_WEIGHTS_URL,
@@ -80,7 +80,7 @@ import {
   parseSafetensors,
   readShardedTensor,
   shardedWeightsCached,
-} from '../shared/rfd4p/safetensors.js';
+} from '../../shared/rfd4p/safetensors.js';
 import {
   aeMasks,
   decodeLatentsCpu,
@@ -88,12 +88,12 @@ import {
   decoderSeqFeatures,
   formatSampleLocalLatents,
   sequenceForDecoder,
-} from '../cpu/rfd4p/decoder.js';
+} from '../../cpu/rfd4p/decoder.js';
 import {
   encodeLatentsCpu,
   encoderPostprocess,
   encoderSeqFeatures,
-} from '../cpu/rfd4p/encoder.js';
+} from '../../cpu/rfd4p/encoder.js';
 import {
   adaptiveLayerNorm,
   adaptiveOutputScale,
@@ -110,13 +110,13 @@ import {
   runTrunkForwardCpu,
   swiGluTransition,
   triangleMultiplicativeUpdate,
-} from '../cpu/rfd4p/reference.js';
-import { TokenBlocks, tokenBuffers, uploadTokenLayer } from './rfd4p/blocks.js';
-import { Rfd4pDecoderGpu } from './rfd4p/decoder.js';
-import { Rfd4pEncoderGpu } from './rfd4p/encoder.js';
-import { Rfd4pEngine, fold2 } from './rfd4p/engine.js';
-import { Rfd4pGeneratorGpu, generateRfd4p, yieldToBrowser } from './rfd4p/generate.js';
-import { DEFAULT_CHUNK_BYTES, Rfd4pTrunkGpu, chunkPlan } from './rfd4p/trunk.js';
+} from '../../cpu/rfd4p/reference.js';
+import { TokenBlocks, tokenBuffers, uploadTokenLayer } from '../../webgpu/rfd4p/blocks.js';
+import { Rfd4pDecoderGpu } from '../../webgpu/rfd4p/decoder.js';
+import { Rfd4pEncoderGpu } from '../../webgpu/rfd4p/encoder.js';
+import { Rfd4pEngine, fold2 } from '../../webgpu/rfd4p/engine.js';
+import { Rfd4pGeneratorGpu, generateRfd4p, yieldToBrowser } from '../../webgpu/rfd4p/generate.js';
+import { DEFAULT_CHUNK_BYTES, Rfd4pTrunkGpu, chunkPlan } from '../../webgpu/rfd4p/trunk.js';
 
 /**
  * Request a WebGPU device with generous storage buffer limits and optional `timestamp-query` + `shader-f16`.

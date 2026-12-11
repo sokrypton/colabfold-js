@@ -4,7 +4,7 @@
  *   DISPLAY=:99 node tools/gpu-chrome.mjs tools/gpu/check-encoder.js [--case=all] [--half=0]
  */
 
-import { Rfd4pEncoderGpu } from '../../webgpu/rfd4p/encoder.js';
+import { Rfd4pEncoderGpu } from '../../../webgpu/rfd4p/encoder.js';
 import { loadOracleCase, loadReleased } from './check-trunk.js';
 
 function compare(got, want) {

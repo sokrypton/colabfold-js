@@ -14,7 +14,7 @@
 import { main as checkTrunk } from './check-trunk.js';
 import { main as checkDecoder } from './check-decoder.js';
 import { main as checkEncoder } from './check-encoder.js';
-import { subgroupMode } from '../../webgpu/rfd4p/engine.js';
+import { subgroupMode } from '../../../webgpu/rfd4p/engine.js';
 
 export async function main(device, args = []) {
   if (args.includes('--no-submat=1') || args.includes('--no-submat')) device.noSubmat = true;

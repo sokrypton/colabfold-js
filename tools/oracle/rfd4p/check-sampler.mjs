@@ -13,7 +13,7 @@ import {
   sampleInitialNoise,
   sampleSchedule,
   simulationStep,
-} from '../../shared/rfd4p/flow.js';
+} from '../../../shared/rfd4p/flow.js';
 import { compare, loadOracle } from './oracle-io.mjs';
 
 const caseName = process.argv[2] ?? 'uncond_short';

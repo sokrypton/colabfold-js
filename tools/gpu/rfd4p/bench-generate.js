@@ -6,7 +6,7 @@
  *     --variants='[{},{"direct":false}]'
  */
 
-import { Rfd4pGeneratorGpu } from '../../webgpu/rfd4p/generate.js';
+import { Rfd4pGeneratorGpu } from '../../../webgpu/rfd4p/generate.js';
 import { loadOracleCase, loadReleased } from './check-trunk.js';
 
 export async function main(device, args) {

@@ -5,7 +5,7 @@
  *   node tools/gpu-chrome.mjs tools/gpu/bench-token.js [--n=100 --reps=20 --flags=noCM,noSplitK]
  */
 
-import { Rfd4pModelGL } from '../../webgl/rfd4p/model.js';
+import { Rfd4pModelGL } from '../../../webgl/rfd4p/model.js';
 import { loadReleased } from './check-trunk.js';
 
 export async function main(_device, args) {

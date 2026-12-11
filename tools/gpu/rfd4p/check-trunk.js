@@ -8,9 +8,9 @@
  * oracle's first-cycle states) and then the full recycle depth (compared with the oracle's network outputs).
  */
 
-import { parseSafetensors } from '../../shared/rfd4p/safetensors.js';
-import { pairCondFeatures, pairFeatures, trunkCondFeatures, trunkSeqFeatures } from '../../shared/rfd4p/features.js';
-import { Rfd4pTrunkGpu } from '../../webgpu/rfd4p/trunk.js';
+import { parseSafetensors } from '../../../shared/rfd4p/safetensors.js';
+import { pairCondFeatures, pairFeatures, trunkCondFeatures, trunkSeqFeatures } from '../../../shared/rfd4p/features.js';
+import { Rfd4pTrunkGpu } from '../../../webgpu/rfd4p/trunk.js';
 
 function compare(got, want) {
   let se = 0;

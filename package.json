@@ -7,7 +7,8 @@
   "exports": {
     ".": "./fold/index.js",
     "./kernels": "./webgpu/index.js",
-    "./node": "./webgpu/node.js"
+    "./node": "./webgpu/node.js",
+    "./rfd4p": "./fold/rfd4p/index.js"
   },
   "files": [
     "shared",
@@ -61,5 +62,5 @@
   "engines": {
     "node": ">=22"
   },
-  "//exports": "The public surface: '.' is the page API (fold/index.js - what a page folds with), './kernels' the WebGPU kernels and runtime (webgpu/index.js), './node' a Dawn device for node. Nothing deeper is exported on purpose: shared/, cpu/, webgpu/, webgl/ and fold/ reorganise freely behind these three files."
+  "//exports": "The public surface: '.' is the page API (fold/index.js - what a page folds with), './kernels' the WebGPU kernels and runtime (webgpu/index.js), './node' a Dawn device for node, './rfd4p' RFD4-Proteina's generator (fold/rfd4p/index.js). Nothing deeper is exported on purpose: shared/, cpu/, webgpu/, webgl/ and fold/ reorganise freely behind these three files."
 }

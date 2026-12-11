@@ -6,15 +6,15 @@
  */
 
 import { readFileSync } from 'node:fs';
-import { encodeLatentsCpu, encoderSeqFeatures } from '../../cpu/rfd4p/encoder.js';
-import { DEFAULT_SAMPLING, flowEmitMasks } from '../../shared/rfd4p/flow.js';
+import { encodeLatentsCpu, encoderSeqFeatures } from '../../../cpu/rfd4p/encoder.js';
+import { DEFAULT_SAMPLING, flowEmitMasks } from '../../../shared/rfd4p/flow.js';
 import {
   buildPartialSchedule,
   corruptBatch,
   resolveInverseFoldingMethod,
   resolvePartialT,
   sampleNoisedTargetBackbone,
-} from '../../shared/rfd4p/partial.js';
+} from '../../../shared/rfd4p/partial.js';
 import { compare, loadOracle, readSafetensors, releasedWeightsPath } from './oracle-io.mjs';
 
 const paths = releasedWeightsPath();

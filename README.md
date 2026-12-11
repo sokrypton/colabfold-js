@@ -22,6 +22,7 @@ A page uses three files and nothing deeper (they are `package.json`'s `exports`)
 |---|---|
 | `fold/index.js` (`.`) | the page API: load a model, fold a job, read the result - every name LocalFold's page uses |
 | `webgpu/index.js` (`./kernels`) | the WebGPU kernels and runtime, for using a kernel on its own |
+| `fold/rfd4p/index.js` (`./rfd4p`) | RFD4-Proteina: load its weights, build a design batch from a spec or a structure, generate on WebGPU, WebGL2 or the CPU |
 | `webgpu/node.js` (`./node`) | a Dawn device in node, with the f16 and subgroup-matrix toggles set |
 
 Behind them, everything reorganises freely; LocalFold's `test/js-entry-points.test.js` fails if its page imports

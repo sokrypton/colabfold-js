@@ -81,7 +81,7 @@ import {
   seededRng,
   trunkCondFeatures,
   trunkSeqFeatures,
-} from '../../webgpu/index.js';
+} from '../../../fold/rfd4p/index.js';
 
 /**
  * One relative RMS, GUARDED.

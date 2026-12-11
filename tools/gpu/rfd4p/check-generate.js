@@ -5,7 +5,7 @@
  *   DISPLAY=:99 node tools/gpu-chrome.mjs tools/gpu/check-generate.js [--case=uncond_short] [--half=0]
  */
 
-import { Rfd4pGeneratorGpu } from '../../webgpu/rfd4p/generate.js';
+import { Rfd4pGeneratorGpu } from '../../../webgpu/rfd4p/generate.js';
 import { loadOracleCase, loadReleased } from './check-trunk.js';
 
 function compare(got, want) {

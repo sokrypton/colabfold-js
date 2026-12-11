@@ -6,10 +6,10 @@
  *   node tools/gpu-chrome.mjs tools/gpu/check-webgl.js [--case=uncond_short] [--parts=trunk,decoder,encoder]
  */
 
-import { sequenceForDecoder } from '../../cpu/rfd4p/decoder.js';
-import { generateRfd4pCpu } from '../../cpu/rfd4p/reference.js';
-import { pairCondFeatures, pairFeatures, trunkCondFeatures, trunkSeqFeatures } from '../../shared/rfd4p/features.js';
-import { Rfd4pModelGL } from '../../webgl/rfd4p/model.js';
+import { sequenceForDecoder } from '../../../cpu/rfd4p/decoder.js';
+import { generateRfd4pCpu } from '../../../cpu/rfd4p/reference.js';
+import { pairCondFeatures, pairFeatures, trunkCondFeatures, trunkSeqFeatures } from '../../../shared/rfd4p/features.js';
+import { Rfd4pModelGL } from '../../../webgl/rfd4p/model.js';
 import { recordedOracleRng } from './check-generate.js';
 import { loadOracleCase, loadReleased } from './check-trunk.js';
 

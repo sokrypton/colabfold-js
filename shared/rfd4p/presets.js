@@ -11,7 +11,7 @@ export const RFD4P_PRESETS = Object.freeze([
     category: 'Unconditional',
     description:
       'De novo 100-residue monomer generation from pure Gaussian noise using the upstream annotated benchmark CIF.',
-    cifUrl: './web/examples/uncond_short.cif.zst',
+    cifUrl: new URL('./examples/uncond_short.cif.zst', import.meta.url).href,
     contig: '100-100',
     nsteps: 60,
     recycleSchedule: 'low',
@@ -23,7 +23,7 @@ export const RFD4P_PRESETS = Object.freeze([
     category: 'Protein Binder',
     description:
       'Design a de novo binder against PD-L1 with target hotspot conditioning (C_HOT), internal coordinate group (C_CRDGRP), and locked target sequence (C_SEQ).',
-    cifUrl: './web/examples/ppi_pdl1.cif.zst',
+    cifUrl: new URL('./examples/ppi_pdl1.cif.zst', import.meta.url).href,
     contig: 'A18-132,/0,76-76',
     nsteps: 60,
     recycleSchedule: 'low',
@@ -39,7 +39,7 @@ export const RFD4P_PRESETS = Object.freeze([
     category: 'Motif Scaffolding',
     description:
       'Scaffold two EF-hand calcium-binding loops (A16-35, A52-71) at indexed sequence positions with expandable variable-length linkers.',
-    cifUrl: './web/examples/motif_idx_1prw.cif.zst',
+    cifUrl: new URL('./examples/motif_idx_1prw.cif.zst', import.meta.url).href,
     contig: '5-20,A16-35,10-25,A52-71,5-20',
     nsteps: 60,
     recycleSchedule: 'low',
@@ -54,7 +54,7 @@ export const RFD4P_PRESETS = Object.freeze([
     category: 'Motif Scaffolding',
     description:
       'Scaffold two unindexed EF-hand motifs (C_IDX=false, is_in_context_conditioning=true) into a de novo scaffold and place them via the trunk insertion head + Hungarian linear sum assignment.',
-    cifUrl: './web/examples/motif_unidx_1prw.cif.zst',
+    cifUrl: new URL('./examples/motif_unidx_1prw.cif.zst', import.meta.url).href,
     contig: '60-105,A16-35,A52-71',
     nsteps: 60,
     recycleSchedule: 'low',
@@ -70,7 +70,7 @@ export const RFD4P_PRESETS = Object.freeze([
     category: 'Small Molecule',
     description:
       'Design a binding pocket around atomized S-adenosylmethionine (33 <A> ligand tokens) conditioned on H-bond donors/acceptors (C_HB) and ligand coordinates.',
-    cifUrl: './web/examples/sm_sam.cif.zst',
+    cifUrl: new URL('./examples/sm_sam.cif.zst', import.meta.url).href,
     contig: '110-110,/0,SAM',
     nsteps: 60,
     recycleSchedule: 'low',
@@ -85,7 +85,7 @@ export const RFD4P_PRESETS = Object.freeze([
     category: 'Nucleic Acid',
     description:
       'Design a de novo DNA-binding protein in complex with double-stranded B-DNA (DA, DC, DG, DT nucleotide tokens and Watson-Crick base-pair features).',
-    cifUrl: './web/examples/dna_7m5w.cif.zst',
+    cifUrl: new URL('./examples/dna_7m5w.cif.zst', import.meta.url).href,
     contig: '96-96,/0,B1-16,/0,C1-16',
     nsteps: 60,
     recycleSchedule: 'low',
@@ -100,7 +100,7 @@ export const RFD4P_PRESETS = Object.freeze([
     category: 'YAML Spec',
     description:
       'Design a 50-120 aa binder against chain A17-131 of 5O45 using the declarative YAML condition_spec DSL (`sel(\'A/*/*/[N,CA,C,O]\')`).',
-    cifUrl: './web/examples/5o45_cropped.cif.zst',
+    cifUrl: new URL('./examples/5o45_cropped.cif.zst', import.meta.url).href,
     specMode: true,
     contig: '70-70, /0, A17-131',
     nsteps: 60,
@@ -116,7 +116,7 @@ export const RFD4P_PRESETS = Object.freeze([
     category: 'Partial Diffusion',
     description:
       'Encode clean all-atom coordinates into local latents with Rfd4pEncoderGpu, corrupt to the midpoint of the flow schedule (partialTrajectoryFractionSteps=0.5), and denoise.',
-    cifUrl: './web/examples/motif_idx_1prw.cif.zst',
+    cifUrl: new URL('./examples/motif_idx_1prw.cif.zst', import.meta.url).href,
     contig: '5-20,A16-35,10-25,A52-71,5-20',
     nsteps: 60,
     partialTrajectoryFractionSteps: 0.5,
@@ -129,7 +129,7 @@ export const RFD4P_PRESETS = Object.freeze([
     category: 'Inverse Folding',
     description:
       'Fixed-backbone sequence and rotamer co-design by resampling the target CA backbone from its forward marginal at every step while denoising sequence latents.',
-    cifUrl: './web/examples/motif_idx_1prw.cif.zst',
+    cifUrl: new URL('./examples/motif_idx_1prw.cif.zst', import.meta.url).href,
     contig: '5-20,A16-35,10-25,A52-71,5-20',
     nsteps: 60,
     inverseFolding: true,

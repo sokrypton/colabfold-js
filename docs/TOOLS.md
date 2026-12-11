@@ -11,9 +11,9 @@ it is organised by the question a tool answers and says which arms are traps,
 which is what you want when you know what you are asking. Come here when you
 do not know whether a tool already exists.
 
-439 tools. `tools/fixtures/` is data and is not listed.
+467 tools. `tools/fixtures/` is data and is not listed.
 
-## `tools/gpu/` - the WebGPU lane (288)
+## `tools/gpu/` - the WebGPU lane (304)
 
 Each exports `async function main(device, args)` and is run as
 `node tools/gpu-chrome.mjs tools/gpu/<module>.js [--flags]`.
@@ -300,6 +300,22 @@ Each exports `async function main(device, args)` and is run as
 - **`profile-webgl-af3-head.js`** - Where a real-shape AF3 denoiser call spends its time in WebGL2.
 - **`profile.js`** - Per-pass GPU time, by wrapping the device rather than editing the kernels.
 - **`relative-rms.js`** - One relative-RMS, guarded, because fifty-five tools each wrote their own.
+- **`rfd4p/bench-generate.js`** - Whole designs, end to end on the GPU generator: a 60-step design with one trunk pass a step (Thinking "none"), per engine variant (`gemmVariant`), interleaved over rounds. Wall time and the final Cα of each variant against the first.
+- **`rfd4p/bench-kernels.js`** - A/B GEMM kernel variants inside the real trunk: per-kernel GPU time of one trunk pass (`passPrograms[0]`) and the trunk output against the baseline variant, interleaved over rounds (laptops throttle; never trust back-to-back).
+- **`rfd4p/bench-token.js`** - The trunk's token-level linears on the released weights (`Rfd4pModelGL.linear`, pack and repack included), alone:
+- **`rfd4p/bench-trunk.js`** - Wall-clock trunk forward (one cycle) at chosen lengths: one warm-up, then the median of --reps.
+- **`rfd4p/bench-webgl.js`** - WebGL2 matmul microbenchmark: `Rfd4pModelGL.linear` on one shape, GFLOP/s.
+- **`rfd4p/bench-wgpu-direct.js`** - A "direct" WebGPU GEMM, shaped like the WebGL2 fallback's fragment-shader matmul: each thread computes 4 rows x 8 columns from packed-f16 operands read straight from memory (no workgroup staging, no barriers), against the trunk's own pair GEMM rates. Operands as storage buffers (`buf`) or as rgba32uint textures 384 texels wide (`tex`, the WebGL2 layout, read through the texture cache). C = A W^T, A [M, K], W [N, K], C packed f16.
+- **`rfd4p/check-decoder.js`** - GPU autoencoder decoder (`webgpu/rfd4p/decoder.js`) vs the PyTorch oracle across all 6 cases.
+- **`rfd4p/check-encoder.js`** - GPU autoencoder encoder (`webgpu/rfd4p/encoder.js`) vs the PyTorch oracle (`oracle-dumps/encoder_oracle.*`).
+- **`rfd4p/check-generate.js`** - End-to-end GPU generation (`webgpu/rfd4p/generate.js`) vs the PyTorch oracle trajectory, replaying recorded noise (`randn` and `randperm` draws).
+- **`rfd4p/check-rfd4p-chunked.js`** - Does the CHUNKED pair track compute what the single-chunk one computes?
+- **`rfd4p/check-rfd4p.js`** - Headless Chrome WebGPU differential parity suite for RFD4-Proteina (`npm run test:gpu`).
+- **`rfd4p/check-trunk.js`** - GPU trunk vs the PyTorch oracle, with the released weights.
+- **`rfd4p/check-webgl.js`** - The WebGL2 fallback (`webgl/rfd4p/model.js`) vs the PyTorch oracle, with the released weights: the trunk's network outputs at a full recycle depth, the decoder and the encoder. Runs in any browser with WebGL2 (the WebGPU device the runner passes is not used).
+- **`rfd4p/probe-f16-round.js`** - How WebGPU here rounds float32 -> float16, by each conversion the engine uses (`f16(x)` into an `array<f16>`, `bitcast<u32>(vec2<f16>(...))`, `pack2x16float`): 1 + 0.75 ulp(f16) rounds to 1 + 1 ulp to nearest, to 1 if truncated (the WebGL2 path found render-target writes truncating on an M2; truncation's bias adds up over a trunk pass).
+- **`rfd4p/probe-rfd4p-reach.js`** - How long a design the rfd4p trunk can ALLOCATE, and which buffer stops it.
+- **`rfd4p/profile-rfd4p.js`** - Detailed GPU kernel + host pipeline profiler for RFD4-Proteina (`Rfd4pTrunkGpu`, `Rfd4pDecoderGpu`, `Rfd4pEncoderGpu`, and full 60-step `Rfd4pGeneratorGpu`).
 - **`sidechain-geometry.js`** - How close is a predicted structure to the chemistry it was given?
 - **`superpose.js`** - Superposing a model on a crystal, and the two numbers that come out of it.
 - **`time-shader.js`** - One kernel's GPU time on its own: a WGSL file compiled as this device's compiler is handed it, bound to buffers of deterministic noise and dispatched alone under a pair of timestamps, so no neighbouring pass shares its clock.
@@ -307,7 +323,7 @@ Each exports `async function main(device, args)` and is run as
 - **`trunk-oracle.js`** - af3-any-model's own trunk seams, compared against ours on the same batch.
 - **`webgl-execution-options.js`** - The WebGL2 backend's diagnostic switches, read off a tool's own arguments.
 
-## `tools/oracle/` - the reference side (43)
+## `tools/oracle/` - the reference side (54)
 
 These run against a checkout of the reference implementation, not against
 this port. They need its Python environment; see CLAUDE.md.
@@ -352,6 +368,17 @@ this port. They need its Python environment; see CLAUDE.md.
 - **`dump_toy_multimer.py`** - Run AF2-multimer on a toy complex, on CPU, and dump inputs and outputs.
 - **`probe_af3_ptm_bonds.py`** - Does the REFERENCE inflate a modified residue too, or only this port?
 - **`regen_batch_dumps.py`** - Re-dump every reference batch tools/check-batch-fields.js reads, from the af3-any-model installed in ~/.venv-lfjax.
+- **`rfd4p/check-batch.mjs`** - Verify the JS input pipeline (`shared/rfd4p/pipeline/index.js` -> `buildBatch`) against the Python RFD4-Proteina oracle dumps (`oracle-dumps/*.safetensors` and `oracle-dumps/cpu/*.safetensors`), and verify downstream feature construction (`trunkSeqFeatures`, `trunkCondFeatures`, `pairFeatures`, `pairCondFeatures`)
+- **`rfd4p/check-cpu-trunk.mjs`** - Stage-wise check of the CPU reference against a PyTorch oracle, using the released weights.
+- **`rfd4p/check-decoder.mjs`** - Check the CPU decoder (`cpu/rfd4p/decoder.js`) against the oracle's decode inputs/outputs, including the sequence-readout conditioning of the last trunk step.
+- **`rfd4p/check-encoder.mjs`** - Check the CPU autoencoder encoder (`cpu/rfd4p/encoder.js`) and partial-diffusion / inverse-folding helpers (`shared/rfd4p/partial.js`) against `oracle-dumps/encoder_oracle.*`.
+- **`rfd4p/check-features.mjs`** - Check JS feature construction (`shared/rfd4p/features.js`) against the oracle's recorded pre-`linear_out` feature matrices, given the oracle's own batch and x_t for call 0.
+- **`rfd4p/check-output.mjs`** - Verify RFD4-Proteina output processing, Hungarian insertion mapping, internal-coord group grafting, input-frame alignment, and mmCIF / PDB writers (`shared/rfd4p/output.js`) against the upstream PyTorch oracle dumps (`oracle-dumps/<case>.cif`).
+- **`rfd4p/check-sampler.mjs`** - Replay an oracle trajectory through the JS sampler (`shared/rfd4p/flow.js`), using the recorded network outputs and recorded noise: schedule, initial noise and every step's update must reproduce the next recorded x_t. Also checks the recycle depths.
+- **`rfd4p/dump_batch_cpu.py`** - Dump the RFD4-Proteina *input pipeline* batch on CPU (no model, no GPU).
+- **`rfd4p/dump_encoder_cpu.py`** - Dump deterministic CPU ground-truth oracle for the RFD4-Proteina Autoencoder Encoder (`EncoderTransformer`, `AutoEncoder.encode`) and Partial Diffusion / Inverse Folding helpers (`resolve_partial_t`, `build_partial_schedule`, `corrupt_batch`, `sample_noised_target_backbone`).
+- **`rfd4p/dump_rfd4p.py`** - Dump a deterministic RFD4-Proteina oracle from the upstream PyTorch code.
+- **`rfd4p/oracle-io.mjs`** - Node helpers for reading RFD4-Proteina oracle dumps (`tools/oracle/dump_rfd4p.py`) and the released checkpoint, and for comparing tensors.
 - **`run_chai_lab.py`** - Genuine chai-lab 0.6.1 on one sequence, every exported module's inputs and outputs recorded - Chai-1's oracle.
 - **`score_modified_cif.py`** - Score a modified residue's own bonds in a predicted mmCIF.
 - **`template_reference.py`** - AF2-multimer's template embedder, in numpy.
@@ -383,7 +410,7 @@ and turning it into a bundle.
 - **`safetensors_read.py`** - Read a .safetensors file into numpy arrays, without the safetensors package.
 - **`vector-quantise.py`** - Is a codebook worth a new decoder? Scalar codes against vector ones, at 2 bits.
 
-## `tools/` - everything else (87)
+## `tools/` - everything else (88)
 
 CPU checkers, the export and quantisation pipeline, the page drivers that
 go through CDP, and the deploy.
@@ -452,6 +479,7 @@ go through CDP, and the deploy.
 - **`export_multimer_model.py`** - Write a LocalFold float32 model directory from AF2-multimer parameters.
 - **`export_openfold_triangle.py`** - Export an OpenFold TriangleMultiplicationOutgoing differential-test bundle.
 - **`export_residue_geometry.py`** - Export AlphaFold residue geometry lookup tables into a fixture manifest.
+- **`export_rfd4p_model.py`** - Export an RFD4-Proteina checkpoint (`model.safetensors` + `config.json`) into a `../localfold`-style sharded bundle (`manifest.json` + `shard_XXX.bin`) with symmetric per-block INT8 quantization (`block=64` + `float16` scale per block).
 - **`fold-esmfold2.js`** - A whole ESMFold2 fold on the CPU: features in, a structure out.
 - **`gate-folds.mjs`** - The folds every whole-model gate runs, and how a gate reads one of them.
 - **`gen-boltz2-conformer-sets.py`** - Write shared/af3/featurise/boltz2-conformer-sets.js: every stored conformer of each standard residue and nucleotide in Boltz-2's own molecule cache (~/.boltz/mols/<code>.pkl, MIT) - the set its featurizer draws one from per residue (featurizerv2.py: `conf_id = random.choice(conf_ids)`), heavy atoms by name, raw frame.

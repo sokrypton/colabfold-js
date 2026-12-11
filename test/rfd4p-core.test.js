@@ -34,12 +34,12 @@ import {
   toPdbString,
   trunkCondFeatures,
   trunkSeqFeatures,
-} from '../webgpu/index.js';
+} from '../fold/rfd4p/index.js';
 import { applyContig, evalSelection } from '../shared/rfd4p/pipeline/index.js';
 import { parseCathCode } from '../shared/rfd4p/conditions.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const EXAMPLES_DIR = path.resolve(__dirname, '../web/examples');
+const EXAMPLES_DIR = path.resolve(__dirname, '../shared/rfd4p/examples');
 
 test('UNIFIED_ATOM37_ENCODING has 147 tokens, 37 atom slots, and 28 standard polymers', () => {
   assert.equal(UNIFIED_ATOM37_ENCODING.n_tokens, 147);
@@ -89,10 +89,10 @@ test('buildBatch builds all 10 interactive presets (.cif.zst and specMode) and p
   for (const preset of RFD4P_PRESETS) {
     let res;
     if (preset.cifUrl && !preset.specMode) {
-      const bytes = fs.readFileSync(path.resolve(__dirname, '..', preset.cifUrl));
+      const bytes = fs.readFileSync(new URL(preset.cifUrl));
       res = buildBatch(bytes, { seed: 42 });
     } else {
-      const inputCif = preset.cifUrl ? fs.readFileSync(path.resolve(__dirname, '..', preset.cifUrl)) : null;
+      const inputCif = preset.cifUrl ? fs.readFileSync(new URL(preset.cifUrl)) : null;
       res = buildBatch({ contig: preset.contig, conditions: preset.conditions }, { inputCif, seed: 42 });
     }
     assert.ok(res.n > 0, `Preset ${preset.id} produced n=${res.n}`);
@@ -104,7 +104,7 @@ test('buildBatch builds all 10 interactive presets (.cif.zst and specMode) and p
 test('pairFeatures static cache matches uncached pairFeatures bit-for-bit', () => {
   const bytes = fs.readFileSync(path.join(EXAMPLES_DIR, 'ppi_pdl1.cif.zst'));
   const { batch, n } = buildBatch(bytes, { seed: 42 });
-  const cfg = JSON.parse(fs.readFileSync(path.resolve(__dirname, '../weights/config.json'), 'utf8')).config.nn;
+  const cfg = JSON.parse(fs.readFileSync(path.resolve(__dirname, 'fixtures/rfd4p/config.json'), 'utf8')).config.nn;
   const distCfg = { dim: cfg.xt_pair_dist_dim, min: cfg.xt_pair_dist_min, max: cfg.xt_pair_dist_max };
 
   const ca0 = new Float32Array(n * 3);

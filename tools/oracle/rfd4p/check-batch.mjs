@@ -13,17 +13,17 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { buildBatch } from '../../shared/rfd4p/pipeline/index.js';
+import { buildBatch } from '../../../shared/rfd4p/pipeline/index.js';
 import {
   pairCondFeatures,
   pairFeatures,
   trunkCondFeatures,
   trunkSeqFeatures,
-} from '../../shared/rfd4p/features.js';
+} from '../../../shared/rfd4p/features.js';
 import { compare, loadOracle, readSafetensors, releasedWeightsPath } from './oracle-io.mjs';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
-const ROOT_DIR = resolve(__dirname, '../..');
+const ROOT_DIR = resolve(__dirname, '../../..');
 const ORACLE_DIR = join(ROOT_DIR, 'oracle-dumps');
 const ORACLE_CPU_DIR = join(ORACLE_DIR, 'cpu');
 const RFD4_REPO_DIR = '/home/ubuntu/RFD4-Proteina';
@@ -73,7 +73,7 @@ function resolveInputPath(rawPath, baseDir = RFD4_REPO_DIR) {
   if (isAbsolute(rawPath) && existsSync(rawPath)) return rawPath;
   const candidate = resolve(baseDir, rawPath);
   if (existsSync(candidate)) return candidate;
-  const examplesDir = join(ROOT_DIR, 'web/examples');
+  const examplesDir = join(ROOT_DIR, 'shared/rfd4p/examples');
   const mapped = EXAMPLE_FALLBACKS[rawPath] || rawPath.split('/').pop();
   const fallback = join(examplesDir, mapped);
   if (existsSync(fallback)) return fallback;

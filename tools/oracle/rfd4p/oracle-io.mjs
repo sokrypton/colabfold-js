@@ -46,7 +46,7 @@ export function readSafetensors(path) {
 
 /** Path of the released `model.safetensors` in `weights/` or the Hugging Face cache. */
 export function releasedWeightsPath() {
-  const rootDir = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
+  const rootDir = resolve(dirname(fileURLToPath(import.meta.url)), '../../..');
   const localWeights = join(rootDir, 'weights/model.safetensors');
   if (existsSync(localWeights)) {
     return { weights: localWeights, config: join(rootDir, 'weights/config.json') };

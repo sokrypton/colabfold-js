@@ -6,7 +6,7 @@
  */
 
 import { readFileSync } from 'node:fs';
-import { decodeLatentsCpu, sequenceForDecoder } from '../../cpu/rfd4p/decoder.js';
+import { decodeLatentsCpu, sequenceForDecoder } from '../../../cpu/rfd4p/decoder.js';
 import { compare, loadOracle, readSafetensors, releasedWeightsPath } from './oracle-io.mjs';
 
 const cases = process.argv.slice(2);

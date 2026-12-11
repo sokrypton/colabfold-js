@@ -12,7 +12,7 @@ import { realizeExpandableSegments } from '../shared/rfd4p/pipeline/transforms.j
 import { BOND_TYPE, CHAIN_TYPE, parseCifToAtomArray } from '../shared/rfd4p/pipeline/cif.js';
 import { ensureStereochemistryAnnotations } from '../shared/rfd4p/pipeline/chirality.js';
 
-const EXAMPLES = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../web/examples');
+const EXAMPLES = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../shared/rfd4p/examples');
 const example = (name) => fs.readFileSync(path.join(EXAMPLES, name));
 
 /** `chain+res_id:group` for each residue, in order. */

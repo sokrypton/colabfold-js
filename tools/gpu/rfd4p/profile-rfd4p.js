@@ -16,7 +16,7 @@ import {
   seededRng,
   trunkCondFeatures,
   trunkSeqFeatures,
-} from '../../webgpu/index.js';
+} from '../../../fold/rfd4p/index.js';
 
 export async function main(device, args = []) {
   const opt = Object.fromEntries(args.map((a) => a.replace(/^--/, '').split('=')));
@@ -32,7 +32,7 @@ export async function main(device, args = []) {
 
   async function loadPresetBatch(presetId) {
     const preset = getRfd4pPresetById(presetId);
-    const resp = await fetch(`/${preset.cifUrl}`);
+    const resp = await fetch(preset.cifUrl);
     const bytes = new Uint8Array(await resp.arrayBuffer());
     return buildBatch(bytes, { seed: 42 });
   }

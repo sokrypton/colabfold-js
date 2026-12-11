@@ -10,7 +10,7 @@
  * touching a buffer (AGENTS.md).
  */
 
-import { compilerText } from '../localfold-runtime.js';
+import { compilerText } from '../runtime/wgsl-compat.js';
 
 const MAX_X = 65535;
 const STORAGE = 0x80;

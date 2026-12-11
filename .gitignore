@@ -135,3 +135,7 @@ oracle-dumps-colab/
 
 /model-*
 node_modules
+
+# RFD4-Proteina's weights, which rfd4-proteina-webgpu publishes on its site: link them here for the rfd4p GPU tools,
+# which fetch /weights/config.json, /weights/model.safetensors and /weights/int8/.
+/weights

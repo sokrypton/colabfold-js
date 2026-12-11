@@ -8,7 +8,7 @@
 
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { formatSampleLocalLatents } from '../../cpu/rfd4p/decoder.js';
+import { formatSampleLocalLatents } from '../../../cpu/rfd4p/decoder.js';
 import {
   buildPredictedInsertionMapping,
   linearSumAssignmentMaximize,
@@ -16,7 +16,7 @@ import {
   processSampleToAtoms,
   toCifString,
   toPdbString,
-} from '../../shared/rfd4p/output.js';
+} from '../../../shared/rfd4p/output.js';
 import { compare, loadOracle } from './oracle-io.mjs';
 
 const ALL_CASES = [

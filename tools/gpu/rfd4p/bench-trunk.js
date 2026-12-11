@@ -7,7 +7,7 @@
 import {
   DEFAULT_LOCAL_SHARDED_DIR, Rfd4pTrunkGpu, buildBatch, fetchShardedWeights,
   pairCondFeatures, pairFeatures, seededRng, trunkCondFeatures, trunkSeqFeatures,
-} from '../../webgpu/index.js';
+} from '../../../fold/rfd4p/index.js';
 
 function feats(batch, n, config, weights) {
   const rng = seededRng(42);

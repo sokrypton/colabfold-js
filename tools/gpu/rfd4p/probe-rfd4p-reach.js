@@ -46,7 +46,7 @@ import {
   Rfd4pTrunkGpu,
   fetchShardedWeights,
   pairCondFeatures,
-} from '../../webgpu/index.js';
+} from '../../../fold/rfd4p/index.js';
 
 export async function main(device, args = []) {
   const opt = Object.fromEntries(args.map((a) => a.replace(/^--/, '').split('=')));

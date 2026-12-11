@@ -13,7 +13,7 @@ import {
   multiheadAttnAndTransition,
   pairReprUpdate,
   swiGluTransition,
-} from '../../cpu/rfd4p/reference.js';
+} from '../../../cpu/rfd4p/reference.js';
 import { compare, loadOracle, readSafetensors, releasedWeightsPath } from './oracle-io.mjs';
 
 const caseName = process.argv[2] ?? 'uncond_short';

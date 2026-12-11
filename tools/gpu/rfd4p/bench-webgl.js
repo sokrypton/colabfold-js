@@ -4,7 +4,7 @@
  *   node tools/gpu-chrome.mjs tools/gpu/bench-webgl.js [--rows=43264 --in=384 --out=256 --half=1]
  */
 
-import { Rfd4pModelGL } from '../../webgl/rfd4p/model.js';
+import { Rfd4pModelGL } from '../../../webgl/rfd4p/model.js';
 
 export async function main(_device, args) {
   const opt = Object.fromEntries(args.map((a) => a.replace(/^--/, '').split('=')));

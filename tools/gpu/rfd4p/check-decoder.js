@@ -4,8 +4,8 @@
  *   DISPLAY=:99 node tools/gpu-chrome.mjs tools/gpu/check-decoder.js [--case=all] [--half=0]
  */
 
-import { sequenceForDecoder } from '../../cpu/rfd4p/decoder.js';
-import { Rfd4pDecoderGpu } from '../../webgpu/rfd4p/decoder.js';
+import { sequenceForDecoder } from '../../../cpu/rfd4p/decoder.js';
+import { Rfd4pDecoderGpu } from '../../../webgpu/rfd4p/decoder.js';
 import { loadOracleCase, loadReleased } from './check-trunk.js';
 
 const ALL_CASES = ['uncond_short', 'ppi_pdl1', 'sm_sam', 'dna_7m5w', 'motif_idx_1prw', 'motif_unidx_1prw'];
