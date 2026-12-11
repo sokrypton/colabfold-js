@@ -78,6 +78,12 @@ export {
 } from "./output/fold-archive.js";
 export { looksLikeZip, readZip, writeZip } from "./output/zip.js";
 
+// Checking a design by refolding it (rfd4-proteina's refold panel): fold a designed structure with an AF3-lineage model,
+// keep the chains the design kept as templates, and say how far the refold lands from the design
+export { FOLDERS, refoldDesign } from "./design/validate-design.js";
+export { foldInputFromPdb, keptTemplates, refoldOverlay } from "../cpu/design/refold.js";
+export { describeValidation, selfConsistency } from "../cpu/design/validate.js";
+
 // The registry and chemistry the page reads
 export { planRecycleReuse } from "../shared/af2/model/recycle-convergence.js";
 export { spreadOverAtoms, toDensePositions } from "../shared/esmfold2/featurise.js";
