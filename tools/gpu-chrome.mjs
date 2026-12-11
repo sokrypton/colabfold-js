@@ -174,10 +174,10 @@ if (entry === undefined) {
   process.exit(2);
 }
 
-// 🔴 WHAT IS SERVED IS THE REPOSITORY THAT HOLDS THE ENTRY MODULE, NOT THIS HARNESS'S. colabfold-web is
-// LocalFold's `web/` submodule, and both have GPU tools: colabfold-web's import its modules and fetch weights
+// 🔴 WHAT IS SERVED IS THE REPOSITORY THAT HOLDS THE ENTRY MODULE, NOT THIS HARNESS'S. colabfold-js is
+// LocalFold's `js/` submodule, and both have GPU tools: colabfold-js's import its modules and fetch weights
 // by absolute path from ITS root (`/webgpu/...`, `/model-af3-int5/...`), and LocalFold's import them from
-// `/web/...` beside the page's `/app/...`. So the root is the nearest directory above the entry with a `.git`
+// `/js/...` beside the page's `/app/...`. So the root is the nearest directory above the entry with a `.git`
 // (a directory, or a submodule's file), and an entry in no repository is refused rather than guessed at.
 const ROOT = (() => {
   for (let dir = dirname(resolve(entry)); ; dir = dirname(dir)) {
@@ -186,7 +186,7 @@ const ROOT = (() => {
   }
 })();
 // ...and the runner page below imports THIS repository's runtime (the device request, the tuning), which sits at
-// the served root when the tool is colabfold-web's and under `/web` when it is LocalFold's.
+// the served root when the tool is colabfold-js's and under `/js` when it is LocalFold's.
 const HARNESS_ROOT = resolve(fileURLToPath(new URL("..", import.meta.url)));
 if (relative(ROOT, HARNESS_ROOT).startsWith("..")) {
   throw new Error(`gpu-chrome: ${entry} is in ${ROOT}, which does not contain this harness (${HARNESS_ROOT}), so the runner cannot load its runtime`);

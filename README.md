@@ -1,4 +1,4 @@
-# colabfold-web
+# colabfold-js
 
 Protein structure prediction in the browser: the WebGPU and WebGL2 kernels, CPU references, featurisers and model
 drivers behind [LocalFold](https://localfold.org), as a library. AlphaFold 2 and its multimer, AlphaFold 3 and the
@@ -24,12 +24,12 @@ A page uses three files and nothing deeper (they are `package.json`'s `exports`)
 | `webgpu/index.js` (`./kernels`) | the WebGPU kernels and runtime, for using a kernel on its own |
 | `webgpu/node.js` (`./node`) | a Dawn device in node, with the f16 and subgroup-matrix toggles set |
 
-Behind them, everything reorganises freely; LocalFold's `test/web-entry-points.test.js` fails if its page imports
+Behind them, everything reorganises freely; LocalFold's `test/js-entry-points.test.js` fails if its page imports
 past them. A page that needs another name adds it to `fold/index.js` here.
 
 Used by:
 
-- [sokrypton/localfold](https://github.com/sokrypton/localfold), the web page and its server, as the submodule `web/`;
+- [sokrypton/localfold](https://github.com/sokrypton/localfold), the web page and its server, which mounts this repository as the submodule `js/`;
 - [sokrypton/rfd4-proteina-webgpu](https://github.com/sokrypton/rfd4-proteina-webgpu), the design page, likewise.
 
 The native ports of the same models are [colabfold-cuda](https://github.com/sokrypton/colabfold-cuda) and

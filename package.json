@@ -1,5 +1,5 @@
 {
-  "name": "colabfold-web",
+  "name": "colabfold-js",
   "version": "0.0.0",
   "private": true,
   "description": "Protein structure prediction in the browser: WebGPU and WebGL2 kernels, CPU references, featurisers and the models of LocalFold",

@@ -19,8 +19,8 @@ if (!existsSync(JSC)) {
   process.exit(0);
 }
 const files = [
-  // What a site SHIPS, in whichever repository this is run from: colabfold-web's five code folders, or LocalFold's
-  // page folder (which runs this out of its `web/` submodule; the submodule's own files are checked here).
+  // What a site SHIPS, in whichever repository this is run from: colabfold-js's five code folders, or LocalFold's
+  // page folder (which runs this out of its `js/` submodule; the submodule's own files are checked here).
   ...execFileSync("git", ["ls-files", "--", ...["shared", "cpu", "webgpu", "webgl", "fold", "app"]
     .filter((dir) => existsSync(dir)).flatMap((dir) => [`${dir}/*.js`, `${dir}/*.mjs`])], { encoding: "utf8" })
     .split("\n").filter((f) => f && !/\.test\./.test(f)),

@@ -1,4 +1,4 @@
-# colabfold-web engineering invariants
+# colabfold-js engineering invariants
 
 - Never change reference tensors or tolerances merely to make a failing test pass.
 - Never fall back to the CPU for AlphaFold neural-network operations in production paths.

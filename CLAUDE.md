@@ -1,6 +1,6 @@
-# Working on colabfold-web
+# Working on colabfold-js
 
-colabfold-web is the browser half of LocalFold, in its own repository: `shared/` (input, chemistry, featurisers,
+colabfold-js is the browser half of LocalFold, in its own repository: `shared/` (input, chemistry, featurisers,
 bundles and the model registry, weight loaders, dialects), `cpu/` (the references), `webgpu/` (kernels, runtime,
 models), `webgl/` (the WebGL2 path - WebGL2 only; the folder names the API family as `tfjs-backend-webgl` does) and
 `fold/` (the DOM-free drivers: fold a job with a family, read and write job JSON, write the archive). Layering is
@@ -8,7 +8,7 @@ models), `webgl/` (the WebGL2 path - WebGL2 only; the folder names the API famil
 imports `webgpu/`, the one upward edge, and is meant to.
 
 It was split out of sokrypton/localfold on 2026-12-10 with its history (`git filter-repo`). LocalFold mounts it as
-the submodule `web/`, as does sokrypton/rfd4-proteina-webgpu. Pages are not here: what touches `index.html`, the
+the submodule `js/`, as does sokrypton/rfd4-proteina-webgpu. Pages are not here: what touches `index.html`, the
 Python server and worker, the native ports or the site deploy stays in LocalFold, and so do the gates that need
 two repositories (`test:featurise`, `test:native`, `test:standalone`, `test:bridge`, `test:site`,
 `fold-in-page.py`).

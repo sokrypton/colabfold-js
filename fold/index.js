@@ -1,10 +1,10 @@
 /**
- * colabfold-web's page API: everything a page needs to fold a structure and read the answer, in one place.
+ * colabfold-js's page API: everything a page needs to fold a structure and read the answer, in one place.
  *
- * LocalFold's page (app/) imports colabfold-web through this file and webgpu/index.js (the kernels) only - its
+ * LocalFold's page (app/) imports colabfold-js through this file and webgpu/index.js (the kernels) only - its
  * test/web-entry-points.test.js holds it to that - so anything under shared/, cpu/, webgpu/, webgl/ and fold/ can
  * move without a change on the page's side, as long as this file still exports the same names. A page that needs
- * a name not here adds it here, in colabfold-web, and that is the decision to make it public.
+ * a name not here adds it here, in colabfold-js, and that is the decision to make it public.
  *
  * Every module below is loaded with this one, as the page loaded each of them statically before; nothing here is
  * lazy, and a module a page should load on demand does not belong in this list.

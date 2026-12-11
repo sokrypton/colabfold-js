@@ -41,7 +41,7 @@ import sys
 from pathlib import Path
 
 # The census is of the repository it is run FROM, not the one this file lives in: LocalFold keeps its own tools
-# and docs/TOOLS.md and runs this one out of its `web/` submodule (`python3 web/tools/index-tools.py`).
+# and docs/TOOLS.md and runs this one out of its `js/` submodule (`python3 js/tools/index-tools.py`).
 ROOT = Path(subprocess.run(["git", "rev-parse", "--show-toplevel"], capture_output=True, text=True,
                            check=True).stdout.strip())
 INDEX = ROOT / "docs" / "TOOLS.md"
