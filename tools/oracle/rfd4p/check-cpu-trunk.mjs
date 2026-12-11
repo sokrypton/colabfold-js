@@ -25,7 +25,7 @@ const cfg = JSON.parse(readFileSync(paths.config, 'utf8')).config.nn;
 console.time('load weights');
 const weights = readSafetensors(paths.weights);
 console.timeEnd('load weights');
-const { t } = loadOracle(new URL('../../oracle-dumps/', import.meta.url).pathname, caseName);
+const { t } = loadOracle(new URL('../../../oracle-dumps/', import.meta.url).pathname, caseName);
 
 const n = t['batch.padding_mask'].shape[1];
 const mask = Uint8Array.from(t['batch.padding_mask'].data);

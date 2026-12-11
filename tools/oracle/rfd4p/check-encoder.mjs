@@ -20,7 +20,7 @@ import { compare, loadOracle, readSafetensors, releasedWeightsPath } from './ora
 const paths = releasedWeightsPath();
 const cfg = JSON.parse(readFileSync(paths.config, 'utf8')).config.autoencoder_config.nn_ae.encoder;
 const weights = readSafetensors(paths.weights);
-const dumpDir = new URL('../../oracle-dumps/', import.meta.url).pathname;
+const dumpDir = new URL('../../../oracle-dumps/', import.meta.url).pathname;
 const { t, meta } = loadOracle(dumpDir, 'encoder_oracle');
 
 let failed = false;

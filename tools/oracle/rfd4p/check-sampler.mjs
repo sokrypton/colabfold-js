@@ -17,7 +17,7 @@ import {
 import { compare, loadOracle } from './oracle-io.mjs';
 
 const caseName = process.argv[2] ?? 'uncond_short';
-const { t, meta } = loadOracle(new URL('../../oracle-dumps/', import.meta.url).pathname, caseName);
+const { t, meta } = loadOracle(new URL('../../../oracle-dumps/', import.meta.url).pathname, caseName);
 const n = t['batch.padding_mask'].shape[1];
 let failed = false;
 const ok = (label, cond, extra = '') => {

@@ -15,7 +15,7 @@ const toRun = cases.length === 0 ? ['uncond_short'] : cases[0] === 'all' ? ALL :
 const paths = releasedWeightsPath();
 const cfg = JSON.parse(readFileSync(paths.config, 'utf8')).config.autoencoder_config.nn_ae.decoder;
 const weights = readSafetensors(paths.weights);
-const dumpDir = new URL('../../oracle-dumps/', import.meta.url).pathname;
+const dumpDir = new URL('../../../oracle-dumps/', import.meta.url).pathname;
 
 let failed = false;
 const ok = (label, cond, extra = '') => {

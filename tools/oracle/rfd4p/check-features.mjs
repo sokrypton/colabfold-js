@@ -13,7 +13,7 @@ const caseName = process.argv[2] ?? 'uncond_short';
 const paths = releasedWeightsPath();
 const cfg = JSON.parse(readFileSync(paths.config, 'utf8')).config.nn;
 const weights = readSafetensors(paths.weights);
-const { t, meta } = loadOracle(new URL('../../oracle-dumps/', import.meta.url).pathname, caseName);
+const { t, meta } = loadOracle(new URL('../../../oracle-dumps/', import.meta.url).pathname, caseName);
 
 /** Upstream-layout batch from the oracle's `batch.*` tensors. */
 export function oracleBatch(tensors) {

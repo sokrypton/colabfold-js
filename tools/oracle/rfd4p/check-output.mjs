@@ -30,7 +30,7 @@ const ALL_CASES = [
 
 const args = process.argv.slice(2);
 const toRun = args.length === 0 || args[0] === 'all' ? ALL_CASES : args;
-const dumpDir = new URL('../../oracle-dumps/', import.meta.url).pathname;
+const dumpDir = new URL('../../../oracle-dumps/', import.meta.url).pathname;
 
 let failed = false;
 function ok(label, cond, extra = '') {

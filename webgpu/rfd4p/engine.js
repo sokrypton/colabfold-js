@@ -2681,6 +2681,17 @@ function applySubgroupMode(source, sg) {
       .replace(/(@workgroup_size\([^)]*\))/, '$1 @subgroup_size(32)');
   }
   if (!used.size) return src;
+  // 🔴 WHERE THE SUBGROUP OP IS THE REDUCTION, IT IS WRITTEN IN PLACE AND NOT THROUGH A HELPER. On an A100 (Chrome
+  // 152, Dawn over Vulkan, adapter subgroups exactly 32) `fn r32MaxU(x: u32) -> u32 { return subgroupMax(x); }` in
+  // `pair-to-bias-za` - the kernel that bins each pair's CA distance into z_init - gave wrong bins where the same
+  // `subgroupMax` written in place is exact: z_init relRMS 0.189 against the PyTorch oracle, every trunk output after it
+  // off (check-rfd4p.js), from 619c95a (which added the helpers for 16-lane GPUs) until this. The two compiled texts
+  // differ in nothing else, and the same reduction through the same helper is exact in a small kernel, so it is a
+  // compiler fault that needs this kernel around it, not a semantic difference. Inlining also makes `native` the
+  // kernels that were validated before the helpers existed; the other modes need their helpers and keep them.
+  if (sg.mode === 'native' || sg.mode === 'pin32') {
+    return src.replace(/\br32(Add4?|MaxU|MaxF)\(/g, (_, op) => `subgroup${op.startsWith('Add') ? 'Add' : 'Max'}(`);
+  }
   const wg = /@workgroup_size\(([^)]*)\)/.exec(src)[1].split(',').map((v) => Number.parseInt(v, 10) || 1)
     .reduce((a, b) => a * b, 1);
   const lib = subgroupLib(sg, used, wg);
