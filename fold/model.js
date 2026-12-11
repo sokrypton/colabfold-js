@@ -25,7 +25,6 @@ import { DeltaTensorStore } from "../shared/bundles/delta-tensor-store.js";
 import { requestAlphaFoldDevice } from "../webgpu/runtime/device.js";
 import { settleGridAttendTiling } from "../webgpu/af3/trunk/grid-attend-race.js";
 import { webgl2FoldAvailable, webgl2FoldIsSoftware } from "../webgl/af3/model/fold-batch.js";
-import { devUseDevice } from "./dev-log.js";
 import { withAbort } from "../webgpu/runtime/abort.js";
 
 const stores = new Map();
@@ -168,6 +167,16 @@ export function openStore(onProgress, family = DEFAULT_FAMILY) {
 let devicePromise;
 
 /** The WebGPU device, with the optional features the fast paths look for. */
+let resolved;
+
+/**
+ * The device `getDevice` has already handed out, or undefined - never a request for one. For a reader of the device's
+ * counters (a page's timing panel) that must not be the thing that asks for a device, as on a WebGL2 fold.
+ */
+export function currentDevice() {
+  return resolved;
+}
+
 export function getDevice() {
   if (devicePromise !== undefined) return devicePromise;
   // 🔴 NEITHER A REJECTION NOR A LOST DEVICE MAY STAY MEMOISED (PR #7, lhallee): a failed request left the page saying
@@ -188,15 +197,16 @@ export function getDevice() {
     // too much takes the machine down with it, so this is where the ceiling is
     // set. `null` takes the guess in device-memory.js from navigator.deviceMemory.
     const device = await requestAlphaFoldDevice(adapter, { memoryBudgetBytes: null });
-    // ...so the footer's timing panel can read this device's memory counters.
-    // It reads them; it does not install anything on the device.
-    devUseDevice(device);
+    resolved = device;
     // 🔴 THE DEVICE'S RACES START NOW, NOT AT THE FIRST PAIR TRACK'S COMPILE. An Apple GPU races four kernel forms once
     // a browser (~0.4 s on an M5; webgpu/af3/trunk/grid-attend-race.js) and a stack awaits the answer before it
     // compiles - started here, they run under the weights' download instead of in front of the fold. Not awaited; the
     // promise is the one the stacks await.
     settleGridAttendTiling(device);
-    void device.lost.then(() => { if (devicePromise === request) devicePromise = undefined; });
+    void device.lost.then(() => {
+      if (devicePromise === request) devicePromise = undefined;
+      if (resolved === device) resolved = undefined;
+    });
     return device;
   })();
   devicePromise = request;

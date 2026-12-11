@@ -12,14 +12,10 @@
 
 // Choosing and loading a model, and the device
 export { isAbortError, throwIfAborted } from "../webgpu/runtime/abort.js";
-export { GpuMemoryBudgetError, setMemoryBudget } from "../webgpu/runtime/device-memory.js";
+export { GpuMemoryBudgetError, memorySnapshot, memoryTotals, setMemoryBudget } from "../webgpu/runtime/device-memory.js";
 export { GpuBufferAllocator } from "../webgpu/runtime/allocator.js";
-export { foldBackend, getDevice, loadModel, releaseModel } from "./model.js";
+export { currentDevice, foldBackend, getDevice, loadModel, releaseModel } from "./model.js";
 export { releaseAllWeights } from "../webgpu/runtime/resident.js";
-export {
-  devBeginRun, devEndRun, devHasRows, devNote, devPhase,
-  devReport, devSourceIs, devStatus, devUseDevice,
-} from "./dev-log.js";
 export { RuntimeEstimator } from "../webgpu/runtime/cost-model.js";
 
 // The drivers, one per family

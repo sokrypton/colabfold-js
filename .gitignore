@@ -101,7 +101,7 @@ model-*/
 # shares 265 MB - left every one of them UNTRACKED and visible. It is
 # tools/deploy.py that says so, by refusing to deploy a dirty tree.
 /model
-model-*
+/model-*
 
 # A working copy of a tool, kept on disk and out of the index. `_fold_film.py`
 # is a shorter copy of fold-in-page.py from an earlier session; docs/TOOLS.md
