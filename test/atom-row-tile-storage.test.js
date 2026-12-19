@@ -6,6 +6,7 @@
  * folded something that large. See createAtomBlockShaders.
  */
 import { strict as assert } from "node:assert";
+import { readFileSync } from "node:fs";
 import { describe, it } from "node:test";
 
 import { createAtomBlockShaders, workgroupBytes } from "../webgpu/af3/diffusion/atom-encoder.js";
@@ -34,6 +35,23 @@ describe("the atom block's row tile", () => {
   it("refuses a tile the caller names, rather than changing it", () => {
     assert.throws(() => createAtomBlockShaders("", { ...SHAPE, outputRowTile: 8, workgroupStorageBytes: SPEC_FLOOR }),
       /row tile of 8 takes 20480 bytes of workgroup storage, past this device's 16384/);
+  });
+
+  // 🔴 THE TILE FOLLOWS THE DEVICE'S MEASURED WIDTH, WHICH ARRIVES AFTER THE FIRST FOLD MAY HAVE STARTED (issue #2):
+  // createDevice starts the occupancy probe without awaiting it, so one length gives one tile before it lands and
+  // another after. The pipeline key named `shape.outputRowTile` - set by no caller - and read `rtd` both times, so the
+  // second fold collided ("const ROW_TILE: u32 = 2u;" against "1u"). The key names the tile the sources were BUILT with.
+  it("changes with the workgroup target, so the pipeline key must name the tile built", () => {
+    const narrow = createAtomBlockShaders("", { subsets: 24, queries: 32, keys: 128, channels: 128, heads: 4, dimension: 32 });
+    const wide = createAtomBlockShaders("", { subsets: 24, queries: 32, keys: 128, channels: 128, heads: 4, dimension: 32,
+      workgroupTarget: 4542 });
+    // issue #2's 96 tokens: 24 subsets of 32 queries, a tile of 2 before the probe lands and 1 after.
+    assert.deepEqual([narrow.outputRowTile, wide.outputRowTile], [2, 1]);
+    for (const file of ["webgpu/af3/diffusion/atom-encoder.js", "webgpu/af3/diffusion/atom-decoder.js"]) {
+      const code = readFileSync(file, "utf8");
+      assert.match(code, /`:rt\$\{sources\.outputRowTile\}`/, `${file}: the key does not name the built tile`);
+      assert.doesNotMatch(code, /`:rt\$\{shape\.outputRowTile/, `${file}: the key names a field no caller sets`);
+    }
   });
 
   it("counts every array type the kernels declare", () => {

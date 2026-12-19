@@ -369,7 +369,7 @@ export class Af3AtomDecoderGpu {
     };
     const sources = createAtomDecoderShaders(shape, pairPacked.offsets, blockPacked[0].offsets);
     const base = `af3-atom-dec:${tokens}:${dense}:${subsets}:${queries}:${keys}`
-      + `:rt${shape.outputRowTile ?? "d"}`
+      + `:rt${sources.outputRowTile}`
       + `:${channels}:${pairChannels}:${heads}:${dimension}:${weights.perTokenChannels}`
       // 🔴 AND THE TRUNK PAIR'S WIDTH IS IN THE KEY. It is baked into the
       // generated WGSL and every other dimension here can match while it

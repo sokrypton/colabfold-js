@@ -2100,7 +2100,7 @@ export class Af3AtomEncoderGpu {
     };
     const sources = createAtomEncoderShaders(shape, pairPacked.offsets, blockPacked[0].offsets);
     const base = `af3-atom:${tokens}:${dense}:${subsets}:${queries}:${keys}`
-      + `:rt${shape.outputRowTile ?? "d"}`
+      + `:rt${sources.outputRowTile}`
       + `:${channels}:${pairChannels}:${heads}:${dimension}:${perTokenChannels}`
       + `:${perBlockPair}:${chainedNorm}:${keyMasked}:${preTrunkQuery}:ug${upGate}`
       // ...and rosettafold3's two, both of which shift the block's weight
