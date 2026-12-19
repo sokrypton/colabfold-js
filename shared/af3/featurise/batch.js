@@ -8,7 +8,7 @@
 import { af3MsaFromA3m } from "./msa-features.js";
 import { featuriseProtein } from "./featurise.js";
 import { applyChaiMsa, chaiTables } from "./chai-msa.js";
-import { applyBoltzMsa, applyProtenixMsa, applyRf3Msa, boltzChainMsa, perChainTexts } from "./family-msa.js";
+import { applyBoltzMsa, applyProtenixMsa, applyNucleoMsa, applyRf3Msa, boltzChainMsa, perChainTexts } from "./family-msa.js";
 import { applyConstraints } from "./constraints.js";
 
 /**
@@ -73,6 +73,15 @@ export function af3BatchFromA3m(sequence, alignment, options = {}) {
       throw new Error("openbind0 takes a job's paired alignments as one row-aligned block, as OpenFold3 does, and these are not: "
         + `after its cut at 8,191 rows the chains' pairedMsa are ${list.join(", ")} rows deep (OpenFold3 refuses such a job `
         + "too: give every chain's pairedMsa the same rows, or none and let the search pair them)");
+    }
+  }
+  if (options.msaColumnKinds === undefined && alignment?.perChain !== undefined) {
+    const kinds = sequence.split(":").map((_, c) => options.chainKinds?.[c] ?? "protein");
+    const nonProteinHasAlignment = kinds.some((kind, c) => kind !== "protein"
+      && ((alignment.perChain.unpaired?.[c] ?? "").trim() !== ""
+          || (alignment.perChain.paired?.[c] ?? "").trim() !== ""));
+    if (nonProteinHasAlignment) {
+      throw new Error("MSA for a non-protein chain requires msaColumnKinds");
     }
   }
   const rows = alignment === null || alignment === undefined
@@ -206,6 +215,8 @@ export function af3BatchFromA3m(sequence, alignment, options = {}) {
     }),
     // ...and OpenDDE's and protenix's MSA on a ligand and on a nucleic chain's all-gap rows; see featurise.js
     ...(options.nativeNonproteinMsa === true ? { nativeNonproteinMsa: true } : {}),
+    // ...and Nucleo's C1' representative atom for unknown RNA N / DNA DN; see dialect.js and featurise.js
+    ...(options.nucleicUnknownRepC1 === undefined ? {} : { nucleicUnknownRepC1: options.nucleicUnknownRepC1 }),
     // ...and the featuriser told its columns cover every polymer residue, not the protein ones alone
     ...(options.msaColumnKinds?.some((kind) => kind !== "protein") ? { msaCoversNucleic: true } : {}),
     msa: rows.msa,
@@ -238,12 +249,18 @@ export function af3BatchFromA3m(sequence, alignment, options = {}) {
     const sequences = sequence.split(":");
     const kinds = sequences.map((_, c) => options.chainKinds?.[c] ?? "protein");
     const texts = perChainTexts(alignment, sequences, kinds,
-      options.msaColumnKinds?.some((kind) => kind !== "protein") === true, options.protenixUnpairedMsa === true);
+      options.msaColumnKinds?.some((kind) => kind !== "protein") === true,
+      options.protenixUnpairedMsa === true, familyMsa === "nucleo");
     if (familyMsa === "rosettafold3") applyRf3Msa(batch, sequences, kinds, texts.paired, texts.unpaired);
     // (Protenix-2, Mol-1 and OpenDDE: genuine Protenix's - msa_pair_as_unpair - over ColabFold's paired rows as given)
     else if (familyMsa === "protenix") {
       applyProtenixMsa(batch, sequences.map((one, c) => ({ sequence: one, kind: kinds[c], paired: texts.paired[c],
                                                             unpaired: texts.unpaired[c] })));
+    }
+    // (Nucleo: RNA-only trigger + unpaired-first single-protein paired merge; leaves Protenix-2/Mol-1 untouched)
+    else if (familyMsa === "nucleo") {
+      applyNucleoMsa(batch, sequences.map((one, c) => ({ sequence: one, kind: kinds[c], paired: texts.paired[c],
+                                                          unpaired: texts.unpaired[c] })));
     }
     else {
       const if2 = familyMsa === "intellifold2";

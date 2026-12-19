@@ -71,11 +71,11 @@ export function splitMerged(text, lengths, chainIds, keepGapRows = false) {
       if ((ch >= "A" && ch <= "Z") || ch === "-") {
         while (chain + 1 < lengths.length && column >= lengths[chain]) { chain += 1; column = 0; }
         piece[chain] += pending + ch; pending = ""; column += 1;
-      } else if (ch >= "a" && ch <= "z") pending += ch;
+      } else if ((ch >= "a" && ch <= "z") || ch === ".") pending += ch;
     }
     if (piece.length > 0) piece[piece.length - 1] += pending;
     for (let k = 0; k < lengths.length; k += 1) {
-      const gaps = ![...piece[k]].some((ch) => ch !== "-" && !(ch >= "a" && ch <= "z"));
+      const gaps = ![...piece[k]].some((ch) => ch !== "-" && !(ch >= "a" && ch <= "z") && ch !== ".");
       if (r > 0 && gaps && !keepGapRows) continue;
       out[k] += `>${chainHeader(record.header, chainIds[k])}\n${piece[k]}\n`;
     }
@@ -88,7 +88,7 @@ export function splitMerged(text, lengths, chainIds, keepGapRows = false) {
  * unpairedProfile}` or one string). The unpaired block is read BEFORE deduplication against the paired one
  * (`unpairedProfile`), which is the raw per-chain file a genuine run reads.
  */
-export function perChainTexts(alignment, sequences, kinds, coversNucleic, refusesUnequal = false) {
+export function perChainTexts(alignment, sequences, kinds, coversNucleic, refusesUnequal = false, rawPerChain = false) {
   const lengths = [], ids = [];
   sequences.forEach((one, c) => {
     if (coversNucleic || (kinds[c] ?? "protein") === "protein") { lengths.push(one.length); ids.push(c + 1); }
@@ -102,9 +102,10 @@ export function perChainTexts(alignment, sequences, kinds, coversNucleic, refuse
   // a job's own per-chain texts (mergeJobAlignments), as they are - the native exporter's chainPaired / chainUnpaired
   // (af3_export.h), which every family builder there reads whenever the job carries alignments
   // - and an AF3 pipeline's raw hits, paired by species and written back row-aligned where they were not (af3_export.h,
-  // colabfold-cpp fc7437d: rowAlignBySpecies)
+  // colabfold-cpp fc7437d: rowAlignBySpecies). Nucleo (`rawPerChain`) runs its own species pairing directly on the
+  // raw per-chain texts so unmatched paired rows stay dropped rather than joining unpaired.
   if (alignment.perChain !== undefined) {
-    const aligned = alignment.perChain.bySpecies?.[refusesUnequal ? "equalOnly" : "unequal"] ?? null;
+    const aligned = rawPerChain ? null : (alignment.perChain.bySpecies?.[refusesUnequal ? "equalOnly" : "unequal"] ?? null);
     if (aligned !== null) return { paired: aligned.paired.slice(), unpaired: aligned.unpaired.slice() };
     return { paired: alignment.perChain.paired.slice(), unpaired: alignment.perChain.unpaired.slice() };
   }
@@ -520,52 +521,164 @@ function pxFeaturize(m, kind) {
   return { rows, cols, msa, del };
 }
 
+/** nucleo/data/msa/msa_featurizer.py paired_msa_misfit: true when a protein paired a3m fits `query`. */
+function pxPairedFits(query, a3m) {
+  const { seqs } = pxParse(a3m);
+  if (seqs.length === 0) return false;
+  if (seqs[0].replace(/[a-z]/g, "") !== query) return false;
+  for (const s of seqs) {
+    let cols = 0;
+    for (const c of s) if (pxCode(c, "protein") >= 0) cols += 1;
+    if (cols !== query.length) return false;
+  }
+  return true;
+}
+
+/** nucleo/data/msa/msa_utils.py MSAPairingEngine.get_species_ids: UniProt or UniRef100 species token. */
+const NUCLEO_UNIPROT_RE = /^(?:tr|sp)\|[A-Z0-9]{6,10}(?:_\d+)?\|[A-Z0-9]{1,10}_([A-Z0-9]{1,5})/;
+const NUCLEO_UNIREF_RE = /^UniRef100_[^_]+_([^_/]+)/;
+
+function nucleoSpeciesId(description) {
+  const d = description.trim();
+  const m = NUCLEO_UNIPROT_RE.exec(d) ?? NUCLEO_UNIREF_RE.exec(d);
+  return m ? m[1] : "";
+}
+
 /**
- * Replaces the batch's MSA with Protenix's; `chains` one per fold chain: {sequence, kind, paired, unpaired}. False, the
- * batch untouched, when no protein chain has an alignment.
+ * Upstream nucleo/data/msa/msa_utils.py MSAPairingEngine.pair_chains_by_species:
+ * pair rows sharing a species across >=2 chains (up to maxPerSpecies per species), drop single-chain species,
+ * order blocks by chain count descending then sum(log(|row| + 1e-10)) ascending, cap at maxPaired.
+ * Within a species this keeps file order (JS sort is stable, matching AF3's docstring; upstream's numpy argsort
+ * is unstable on deep per-species blocks and may break float32 rank ties differently).
+ * Returns pairedRows[chain][outRow] = row index in that chain's paired MSA (-1 for gap).
  */
-export function applyProtenixMsa(b, chains) {
+function nucleoPairBySpecies(descsPerChain, maxPaired, maxPerSpecies = 600) {
+  const C = descsPerChain.length;
+  const chainMaps = [];
+  const speciesCounts = new Map();
+  const speciesMinHits = new Map();
+  for (let c = 0; c < C; c += 1) {
+    const ids = descsPerChain[c].map(nucleoSpeciesId);
+    if (ids.length === 0 || (ids.length === 1 && ids[0] === "")) {
+      chainMaps.push(new Map());
+      continue;
+    }
+    const map = new Map();
+    for (let r = 0; r < ids.length; r += 1) {
+      const s = ids[r];
+      if (s === "") continue;
+      if (!map.has(s)) map.set(s, []);
+      map.get(s).push(r);
+    }
+    chainMaps.push(map);
+    for (const s of [...map.keys()].sort()) {
+      speciesCounts.set(s, (speciesCounts.get(s) ?? 0) + 1);
+      speciesMinHits.set(s, Math.min(speciesMinHits.get(s) ?? maxPerSpecies, map.get(s).length));
+    }
+  }
+  const byCount = new Map();
+  for (const [s, count] of speciesCounts) {
+    if (count <= 1) continue;
+    if (!byCount.has(count)) byCount.set(count, []);
+    byCount.get(count).push(s);
+  }
+  const selected = [new Array(C).fill(0)];
+  let total = 0;
+  for (const count of [...byCount.keys()].sort((a, b) => b - a)) {
+    const block = [];
+    for (const s of byCount.get(count)) {
+      const hits = speciesMinHits.get(s);
+      for (let k = 0; k < hits; k += 1) {
+        block.push(chainMaps.map((m) => (m.has(s) ? m.get(s)[k] : -1)));
+      }
+    }
+    const keyed = block.map((row, at) => ({
+      row,
+      at,
+      rank: row.reduce((sum, idx) => sum + Math.log(Math.abs(idx) + 1e-10), 0),
+    }));
+    keyed.sort((a, b) => (a.rank - b.rank) || (a.at - b.at));
+    for (const { row } of keyed) selected.push(row);
+    total += block.length;
+    if (total >= maxPaired) break;
+  }
+  const finalRows = selected.slice(0, maxPaired);
+  return Array.from({ length: C }, (_, c) => finalRows.map((row) => row[c]));
+}
+
+/**
+ * Replaces the batch's MSA with Protenix's (or Nucleo's, when `nucleo` is true); `chains` one per fold chain:
+ * {sequence, kind, paired, unpaired}.
+ *
+ * Protenix (`nucleo === false`): triggers when a protein chain has an alignment and always prepends paired rows into
+ * unpaired (`msa_pair_as_unpair`).
+ * Nucleo (`nucleo === true`): triggers when any protein OR RNA chain has an alignment, never applies
+ * `msa_pair_as_unpair` on heteromers, deduplicates and species-pairs UniProt/UniRef-tagged paired blocks
+ * (`msa_featurizer.py:926-932`, `msa_utils.py:296-380`, falling back to ColabFold row-aligned pairs when no chain
+ * carries species tags), and merges paired rows AFTER unpaired rows (`merge_single_protein_paired_msa`) only when no
+ * protein pairing applies and the paired block passes `pxPairedFits` (msa_featurizer.py:341-363).
+ */
+export function applyProtenixMsa(b, chains, { nucleo = false } = {}) {
   const T = b.tokens, C = chains.length, RESTYPES = b.profile.length / T;
-  if (!chains.some((c) => c.kind === "protein" && (pxParse(c.unpaired).seqs.length > 1 || pxParse(c.paired).seqs.length > 1))) return false;
+  const triggerKind = (c) => (nucleo ? (c.kind === "protein" || c.kind === "rna") : c.kind === "protein");
+  if (!chains.some((c) => triggerKind(c) && (pxParse(c.unpaired).seqs.length > 1 || pxParse(c.paired).seqs.length > 1))) return false;
   const needPairing = new Set(chains.filter((c) => c.kind === "protein").map((c) => c.sequence)).size > 1;
   const MAX = 16384, MAXP = MAX / 2;
-  const up = [], pp = [], prof = [], delMean = [];
-  chains.forEach((ch) => {
+  const parsedPaired = chains.map((ch) => {
+    const skip = !["protein", "rna", "dna"].includes(ch.kind) || ch.sequence.length <= 4;
+    return pxParse(!skip && needPairing && ch.kind === "protein" ? (ch.paired ?? "") : "");
+  });
+  const pairedChains = parsedPaired.filter((m) => m.seqs.length > 1);
+  const nucleoSpeciesPairing = nucleo && needPairing && pairedChains.length > 0
+    && pairedChains.every((m) => m.descs.some((d) => nucleoSpeciesId(d) !== ""));
+  const up = [], pp = [], pmDescs = [], prof = [], delMean = [];
+  chains.forEach((ch, c) => {
     const polymer = ["protein", "rna", "dna"].includes(ch.kind);
     const skip = !polymer || ch.sequence.length <= 4;
     let u = ch.unpaired ?? "";
     const p = ch.paired ?? "";
-    if (ch.kind === "protein" && p !== "") {                          // msa_pair_as_unpair
+    if (!nucleo && ch.kind === "protein" && p !== "") {               // Protenix: msa_pair_as_unpair (paired first)
       const joined = pxDedup(pxParse(p + (p.endsWith("\n") ? "" : "\n") + u));
+      u = joined.seqs.map((s, i) => `>${joined.descs[i]}\n${s}\n`).join("");
+    } else if (nucleo && !needPairing && !skip && ch.kind === "protein" && p !== "" && pxPairedFits(ch.sequence, p)) {
+      // Nucleo: merge_single_protein_paired_msa (unpaired first, then paired, deduped)
+      const prefix = u === "" ? "" : (u.endsWith("\n") ? u : `${u}\n`);
+      const joined = pxDedup(pxParse(prefix + p));
       u = joined.seqs.map((s, i) => `>${joined.descs[i]}\n${s}\n`).join("");
     }
     const withQuery = (m) => (m.seqs.length > 0 ? m : { seqs: [ch.sequence], descs: ["Original query"] });
     const kind = polymer ? ch.kind : "protein";
     const um = withQuery(pxDedup(pxParse(!skip && (ch.kind === "protein" || ch.kind === "rna") ? u : "")));
-    const pm = withQuery(pxParse(!skip && needPairing && ch.kind === "protein" ? p : ""));
+    // Species-tagged Nucleo paired MSAs are deduplicated per chain before species pairing (msa_featurizer.py:926-932);
+    // ColabFold row-aligned blocks are taken as given to preserve cross-chain organism row alignment.
+    const pm = withQuery(nucleoSpeciesPairing ? pxDedup(parsedPaired[c]) : parsedPaired[c]);
     const uf = pxFeaturize(um, kind), pf = pxFeaturize(pm, kind);
-    up.push(uf); pp.push(pf);
+    up.push(uf); pp.push(pf); pmDescs.push(pm.descs);
     const L = uf.cols, pr = new Float64Array(L * 32), dm = new Float64Array(L);
     for (let r = 0; r < uf.rows; r += 1) for (let k = 0; k < L; k += 1) { pr[k * 32 + uf.msa[r * L + k]] += 1; dm[k] += uf.del[r * L + k]; }
     for (let i = 0; i < pr.length; i += 1) pr[i] /= uf.rows;
     for (let k = 0; k < L; k += 1) dm[k] /= uf.rows;
     prof.push(pr); delMean.push(dm);
   });
-  // the paired rows as ColabFold's MMseqs2 pairing aligned them - row k of every chain one organism; then the unpaired
-  // rows a paired row repeats dropped
+  // Pair across chains: species-tagged Nucleo heteromers use MSAPairingEngine.pair_chains_by_species;
+  // Protenix-2 and species-less ColabFold paired blocks stay row-aligned across chains.
   let pairedRows = pp.map((f) => Array.from({ length: f.rows }, (_, r) => r));
   if (needPairing) {
-    let depth = 0;
-    pp.forEach((f, c) => {
-      if (chains[c].kind !== "protein" || f.rows <= 1) return;
-      if (depth && f.rows !== depth) {
-        throw new Error(`the protein chains' paired MSAs are ${depth} and ${f.rows} rows deep: a paired block is `
-          + "row-aligned across the chains (ColabFold's MMseqs2 pairing), each row one organism");
-      }
-      depth = f.rows;
-    });
-    const rows = Math.min(Math.max(depth, 1), MAXP);
-    pairedRows = pp.map((f) => Array.from({ length: rows }, (_, r) => (r < f.rows ? r : -1)));
+    if (nucleoSpeciesPairing) {
+      pairedRows = nucleoPairBySpecies(pmDescs, MAXP);
+    } else {
+      let depth = 0;
+      pp.forEach((f, c) => {
+        if (chains[c].kind !== "protein" || f.rows <= 1) return;
+        if (depth && f.rows !== depth) {
+          throw new Error(`the protein chains' paired MSAs are ${depth} and ${f.rows} rows deep: a paired block is `
+            + "row-aligned across the chains (ColabFold's MMseqs2 pairing), each row one organism");
+        }
+        depth = f.rows;
+      });
+      const rows = Math.min(Math.max(depth, 1), MAXP);
+      pairedRows = pp.map((f) => Array.from({ length: rows }, (_, r) => (r < f.rows ? r : -1)));
+    }
   }
   const pairedCell = (c, i, k, del) => {
     const r = pairedRows[c][i];
@@ -645,4 +758,9 @@ export function applyProtenixMsa(b, chains) {
     b.deletionMean[t] = delMean[c][k];
   }
   return true;
+}
+
+/** Nucleo's MSA featuriser: RNA-only trigger + unpaired-first single-protein paired merge. */
+export function applyNucleoMsa(b, chains) {
+  return applyProtenixMsa(b, chains, { nucleo: true });
 }

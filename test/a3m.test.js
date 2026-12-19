@@ -68,6 +68,18 @@ describe("A3M parser", () => {
     // a nucleic alignment's letters are its caller's to read
     expect(parseA3m(">q\nACGU\n>r\nBCGU\n", { anyLetter: true }).sequences[1]).toEqual("BCGU");
   });
+
+  it("accepts Stockholm/rMSA '.' insertion-gap markers without counting them as aligned residues or insertions", () => {
+    const alignment = parseA3m(">q\nGGCGUACU\n>h_dot\nGG.CG..UACU\n>h_mix\nGG.aCGUACU\n", { anyLetter: true });
+    expect(alignment.sequences).toEqual(["GGCGUACU", "GGCGUACU", "GGCGUACU"]);
+    expect(alignment.deletionMatrix).toEqual([
+      [0, 0, 0, 0, 0, 0, 0, 0],
+      [0, 0, 0, 0, 0, 0, 0, 0],
+      [0, 0, 1, 0, 0, 0, 0, 0],
+    ]);
+    // rawSequences retains '.' verbatim so family-specific parsers (e.g. Nucleo) can match upstream behavior
+    expect(alignment.rawSequences[1]).toEqual("GG.CG..UACU");
+  });
 });
 
 describe("an alignment with one chain's columns blanked", () => {

@@ -23,7 +23,7 @@ import { foldAf3Async, releaseAf3Weights, uploadAf3WeightsSteps } from "./fold.j
 import { drainAsync, laggedPause } from "../../runtime/steps.js";
 import { gatherRows, msaDrawRows, msaNativeRows, nativeMsaCutoff, msaChainIndex, msaChainOccupancy, msaSlotSources, gatherSlotRows, gatherPairedRows }
   from "../../../shared/af3/msa-draw.js";
-import { af3TmScores, chainTmInfo, tmPerBinFor, tmScoreD0, tmTermsFromLogits, tokenFrameMask }
+import { af3TmScores, chainTmInfo, tmPerBinFor, tmScoreD0, tmScoreRnaD0, tmTermsFromLogits, tokenFrameMask }
   from "../../../shared/heads/tm-score.js";
 import { errorBinCentres, MAX_ERROR_BIN, NUM_BINS } from "../confidence/confidence.js";
 import { backboneGeometry } from "../../../webgpu/af3/fold.js";
@@ -259,8 +259,12 @@ export async function releaseWebGl2Weights() {
  *   onStage?: (name: string, detail: object) => void}} options
  */
 export async function foldBatchWebGl2(batch, weights, options) {
-  if (weights.trunk.dialect.structuralTokens === true) {
+  const dialect = weights.trunk.dialect;
+  if (dialect.structuralTokens === true) {
     throw new Error("this model re-tokenises after the trunk (OpenDDE), which the WebGL2 fold has not ported");
+  }
+  if (dialect.noTemplateEmbedder === true && (options.templateSlots?.length ?? 0) > 0) {
+    throw new Error("this model bundle has no template embedder and cannot accept templates");
   }
   for (const key of ["reuse", "steer", "motif", "start"]) {
     if (options[key] !== undefined) throw new Error(`the WebGL2 fold does not take \`${key}\``);
@@ -272,8 +276,10 @@ export async function foldBatchWebGl2(batch, weights, options) {
   execution.storage.poolLimitBytes = af3PoolLimitBytes(tokens, weights.trunk.embedder.pairChannels, execution.gl);
   const fold = await foldAf3Async(execution, {
     batch, weights: uploaded, hostWeights: weights,
-    msa: foldMsa(batch, weights.trunk.dialect, options),
-    recycles: options.recycles ?? 0, steps: options.steps, seed: options.seed ?? 42,
+    msa: foldMsa(batch, dialect, options),
+    recycles: options.recycles ?? dialect.defaultRecycles ?? 0,
+    steps: options.steps ?? dialect.defaultSteps ?? 200,
+    seed: options.seed ?? 42,
     templateSlots: options.templateSlots,
     signal: options.signal,
     onStep: options.onStep,
@@ -284,6 +290,7 @@ export async function foldBatchWebGl2(batch, weights, options) {
   const { seqMask, asymId } = batch;
   let scores;
   let ptm;
+  let ptmRna;
   let iptm;
   let chainPairIptm;
   let chainPtm;
@@ -294,21 +301,27 @@ export async function foldBatchWebGl2(batch, weights, options) {
     // As WebGPU's head computes it: one d0 over every token, the expectation over the PAE bins.
     // ...and AF3's interface term for the chain-level scores (d0 from the pair's own chains), anchored, as pTM is,
     // on the tokens with frames - webgpu/af3/fold.js's reduction (reported by Yeqing Lin). `foldAf3` has already
-    // taken both from these logits with these chains (`tmTermsFromLogits`), so they are reused, not taken again.
-    const { tmAdjusted, tmInterface } = fold.tmAdjusted !== undefined && fold.tmInterface !== undefined
+    // taken these from these logits with these chains (`tmTermsFromLogits`), so they are reused, not taken again.
+    let rnaTokens = 0;
+    if (dialect.rnaPtm === true && batch.isRna !== undefined) {
+      for (let t = 0; t < tokens; t += 1) if (seqMask[t] > 0 && batch.isRna[t] > 0) rnaTokens += 1;
+    }
+    const centres = errorBinCentres(NUM_BINS, MAX_ERROR_BIN);
+    const { tmAdjusted, tmInterface, tmRna } = fold.tmAdjusted !== undefined && fold.tmInterface !== undefined
       ? fold
-      : (({ adjusted, interface: chained }) => ({ tmAdjusted: adjusted, tmInterface: chained }))(
+      : (({ adjusted, interface: chained, rna }) => ({ tmAdjusted: adjusted, tmInterface: chained, tmRna: rna }))(
         tmTermsFromLogits(fold.paeLogits, tokens,
-          tmPerBinFor(errorBinCentres(NUM_BINS, MAX_ERROR_BIN), tmScoreD0(tokens)),
-          chainTmInfo(asymId, seqMask, errorBinCentres(NUM_BINS, MAX_ERROR_BIN))));
-    scores = { plddt: fold.plddt, pae: fold.pae, tmAdjusted, tmInterface };
+          tmPerBinFor(centres, tmScoreD0(tokens)),
+          chainTmInfo(asymId, seqMask, centres),
+          rnaTokens > 0 ? tmPerBinFor(centres, tmScoreRnaD0(rnaTokens)) : null));
+    scores = { plddt: fold.plddt, pae: fold.pae, tmAdjusted, tmInterface, ...(tmRna === undefined ? {} : { tmRna }) };
     const frame = tokenFrameMask({ tokens, dense, isLigand: batch.isLigand, asymId,
       residueIndex: batch.residueIndex, refPos: batch.refPos, refMask: batch.refMask });
     // ...reduced by the one function webgpu/af3/fold.js reduces through, so the
     // two backends cannot drift apart on what the five numbers MEAN - only on
     // the arithmetic that produced the terms.
-    ({ ptm, iptm, chainPairIptm, chainPtm, chainIptm } = af3TmScores({
-      tmAdjusted, tmInterface, tokens, asymId, seqMask, frame,
+    ({ ptm, ptmRna, iptm, chainPairIptm, chainPtm, chainIptm } = af3TmScores({
+      tmAdjusted, tmInterface, tmRna, isRna: batch.isRna, tokens, asymId, seqMask, frame,
     }));
     tokenFrame = frame;
     let total = 0;
@@ -321,7 +334,7 @@ export async function foldBatchWebGl2(batch, weights, options) {
     meanPlddt = total / atoms;
   }
   return {
-    positions, scores, ptm, iptm, chainPairIptm, chainPtm, chainIptm, meanPlddt, tokenFrame,
+    positions, scores, ptm, ...(ptmRna === undefined ? {} : { ptmRna }), iptm, chainPairIptm, chainPtm, chainIptm, meanPlddt, tokenFrame,
     trunk: { contactProbs: fold.contactProbs },
     reusable: undefined,
     geometry: backboneGeometry(batch, positions),

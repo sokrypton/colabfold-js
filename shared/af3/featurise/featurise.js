@@ -538,10 +538,18 @@ export function featuriseProtein(sequence, options = {}) {
   // or DNA and RNA spelt alike, are two entities - "residues" compares the kind and each modification, "kind" the kind
   // (boltz2, intellifold2), "letters" the letters alone (openbind0) (colabfold-cpp f452061)
   const entityKey = options.entityKey ?? "residues";
+  if (!["residues", "kind", "letters", "chain"].includes(entityKey)) {
+    throw new RangeError(`unknown entityKey ${JSON.stringify(entityKey)}; expected "residues", "kind", "letters" or "chain"`);
+  }
   const entityKeys = [];
   {
     let residue = 0;
     chains.forEach((chain, chainIndex) => {
+      if (entityKey === "chain") {
+        entityKeys.push(`#${chainIndex}`);
+        residue += chain.length;
+        return;
+      }
       let key = entityKey === "letters" ? "" : `${chainKinds[chainIndex]}:`;
       for (let at = 0; at < chain.length; at += 1) {
         const { modification } = residues[residue + at];
@@ -670,7 +678,8 @@ export function featuriseProtein(sequence, options = {}) {
       const purine = code === "A" || code === "G";
       const beta = kind === "protein"
         ? (atoms.find((atom) => atom[1] === "CB") ?? atoms.find((atom) => atom[1] === "CA"))
-        : atoms.find((atom) => atom[1] === (purine ? "C4" : "C2"));
+        : (atoms.find((atom) => atom[1] === (purine ? "C4" : "C2"))
+          ?? (options.nucleicUnknownRepC1 === true ? atoms.find((atom) => atom[1] === "C1'") : undefined));
       // (and with none of those - the unknown nucleotide has no base - AF3's first held atom: "does not contain a
       // pseudo-beta atom. Using first valid atom", OP3 at a 5' end and P elsewhere. A family that drops the 5' OP3
       // masks it AFTER that choice, so its 5' unknown nucleotide's gather stays masked - as its reference's does)

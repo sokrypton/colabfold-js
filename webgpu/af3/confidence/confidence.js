@@ -41,7 +41,7 @@ const asFloats = (values) =>
   (values instanceof Float32Array ? values : Float32Array.from(values));
 import { boltz2ContactTable } from "../../../shared/af3/featurise/constraints.js";
 import { boltzBondTypes } from "../../../shared/af3/boltz-bond-type.js";
-import { chainTmInfo, tmPerBinFor, tmScoreD0 } from "../../../shared/heads/tm-score.js";
+import { chainTmInfo, tmPerBinFor, tmScoreD0, tmScoreRnaD0 } from "../../../shared/heads/tm-score.js";
 // 🔴 THE ONE THING THIS FILE SHARES WITH THE CPU REFERENCE, and it is a
 // STATISTIC rather than a kernel: rf3's confidence inputs are normalised on the
 // host before any of this runs. Sharing a kernel would make the differential
@@ -759,6 +759,7 @@ fn main(@builtin(workgroup_id) group: vec3<u32>,
   // not what d0 is.
   const tmPerBin = tmPerBinFor(centres, tmScoreD0(tokens));
   const tmList = Array.from(tmPerBin, (value) => value.toString()).join(", ");
+  const hasRnaTm = shape.hasRnaTm === true;
   // 🔴 IT RECOMPUTED THE LAYERNORM FOR EVERY BIN, 192 TIMES A ROW. `half_logit`
   // took a (row, bin) and derived the row's mean, its variance and its whole
   // normalised activation before projecting ONE bin out of it - and it was
@@ -966,7 +967,15 @@ ${preSymmetrised ? "" : "      half_other += norm_transposed[c] * half_weight;"}
         tm_chain += (exp(aligned[b] - pae_largest) / pae_sum) * chain_info[table + b];
       }
     }
-    tm_adjusted[PAIRS + row] = tm_chain;
+    tm_adjusted[PAIRS + row] = tm_chain;${hasRnaTm ? `
+    let rna_chains = max(u32(chain_info[TOKENS]), 1u);
+    let rna_d0_sq = chain_info[TOKENS + 1u + rna_chains * rna_chains * BINS];
+    var tm_rna = 0.0;
+    for (var b = 0u; b < BINS; b += 1u) {
+      let c = CENTRES[b];
+      tm_rna += (exp(aligned[b] - pae_largest) / pae_sum) / (1.0 + (c * c) / rna_d0_sq);
+    }
+    tm_adjusted[2u * PAIRS + row] = tm_rna;` : ""}
   }
 }`;
 
@@ -1208,7 +1217,8 @@ export class Af3ConfidenceHeadGpu {
       ? pack(weights.reembed, REEMBED_ORDER, "confidence re-embed")
       : pack(weights, embedOrderFor(weights), "confidence embed");
     const headPacked = pack(weights, headOrderFor(weights), "confidence head");
-    const shape = { tokens, pairChannels, singleChannels, targetFeatWidth, dense,
+    const hasRnaTm = dialect?.rnaPtm === true && (input.rnaTokens ?? 0) > 0;
+    const shape = { tokens, pairChannels, singleChannels, targetFeatWidth, dense, hasRnaTm,
                     preSymmetrisedPde: dialect?.preSymmetrisedPde === true,
                     // rf3's 40-bin CA-CA embedding; see caDistogramFeatures.
                     confidenceCaDgram: dialect?.confidenceCaDgram === true,
@@ -1235,7 +1245,8 @@ export class Af3ConfidenceHeadGpu {
     // Compiled together, not one after another: the browser builds them in
     // parallel, and a serial loop put every one of them on a cold fold's path.
     const compiled = Object.fromEntries(await Promise.all(Object.entries(sources).map(
-      async ([name, source]) => [name, await this.pipelines.get(`${base}:${name}`, source)])));
+      async ([name, source]) => [name, await this.pipelines.get(
+        `${base}:${name}${name === "pairHeads" && hasRnaTm ? ":rn" : ""}`, source)])));
 
     const storage = GPUBufferUsage.STORAGE;
     const allocations = [];
@@ -1460,7 +1471,7 @@ export class Af3ConfidenceHeadGpu {
         { ...options, pairBuffer: stackPair.buffer, singleBuffer: stackSingle.buffer,
           deferReadback: true, validation });
       const out = await this.#heads(stackPair, stackSingle, pairMask, input, weights,
-                                    headPacked, compiled, representations, validation);
+                                    headPacked, compiled, representations, validation, hasRnaTm);
       // Everything above was submitted ahead of the heads' readback, which has
       // completed, so these resolve without waiting.
       await validation.settle();
@@ -1473,7 +1484,7 @@ export class Af3ConfidenceHeadGpu {
   }
 
   async #heads(pairAllocation, singleAllocation, pairMask, input, weights, headPacked, compiled,
-                representations, validation) {
+                representations, validation, hasRnaTm) {
     const { tokens, dense } = input;
     const pairs = tokens * tokens;
     const storage = GPUBufferUsage.STORAGE;
@@ -1490,13 +1501,24 @@ export class Af3ConfidenceHeadGpu {
         storage | GPUBufferUsage.COPY_SRC));
       const pae = keep(this.allocator.allocate("af3-conf.pae", pairs * 4,
         storage | GPUBufferUsage.COPY_SRC));
-      const tmAdjusted = keep(this.allocator.allocate("af3-conf.tm", 2 * pairs * 4,
+      const tmSlices = hasRnaTm ? 3 : 2;
+      const tmAdjusted = keep(this.allocator.allocate("af3-conf.tm", tmSlices * pairs * 4,
         storage | GPUBufferUsage.COPY_SRC));
-      // the interface term's chains: the head's asymId (fold.js passes the batch's), live by seqMask
+      // the interface term's chains: the head's asymId (fold.js passes the batch's), live by seqMask.
+      // When hasRnaTm is true, append scalar d0_rna^2 past chainTmInfo so one shader handles any RNA length
+      // without changing chainTmInfo's layout or adding a 9th binding.
       const asymForTm = input.asymId ?? input.features?.asymId;
       if (asymForTm === undefined) throw new Error("the confidence head needs asymId for chain_pair_iptm's interface term");
-      const chainInfo = keep(this.allocator.upload("af3-conf.chain-info",
-        chainTmInfo(Array.from({ length: tokens }, (unused, t) => asymForTm[t]), input.seqMask, errorBinCentres()), storage));
+      const baseChainInfo = chainTmInfo(
+        Array.from({ length: tokens }, (unused, t) => asymForTm[t]), input.seqMask, errorBinCentres());
+      let chainInfoData = baseChainInfo;
+      if (hasRnaTm) {
+        const rnaD0 = tmScoreRnaD0(input.rnaTokens);
+        chainInfoData = new Float32Array(baseChainInfo.length + 1);
+        chainInfoData.set(baseChainInfo);
+        chainInfoData[baseChainInfo.length] = rnaD0 * rnaD0;
+      }
+      const chainInfo = keep(this.allocator.upload("af3-conf.chain-info", chainInfoData, storage));
       const plddt = keep(this.allocator.allocate("af3-conf.plddt", tokens * dense * 4,
         storage | GPUBufferUsage.COPY_SRC));
       const resolved = keep(this.allocator.allocate("af3-conf.resolved", tokens * dense * 2 * 4,
@@ -1504,7 +1526,7 @@ export class Af3ConfidenceHeadGpu {
       const slices = [
         ["pde", pde, pairs * 4],
         ["pae", pae, pairs * 4],
-        ["tmAdjusted", tmAdjusted, 2 * pairs * 4],
+        ["tmAdjusted", tmAdjusted, tmSlices * pairs * 4],
         ["plddt", plddt, tokens * dense * 4],
         ["resolved", resolved, tokens * dense * 2 * 4],
         // ...and the stack's own output, only for the checker that compares it.
@@ -1580,8 +1602,9 @@ export class Af3ConfidenceHeadGpu {
         output[name] = mapped.slice(offset / 4, (offset + bytes) / 4);
       }
       readback.buffer.unmap();
-      // the two TM terms apart: tmAdjusted the global (pTM, ipTM), tmInterface AF3's interface one (the chain scores)
-      output.tmInterface = output.tmAdjusted.slice(pairs);
+      // the TM terms apart: tmAdjusted global (pTM, ipTM), tmInterface AF3's interface one, and optional tmRna (RNA d0)
+      if (hasRnaTm) output.tmRna = output.tmAdjusted.slice(2 * pairs);
+      output.tmInterface = output.tmAdjusted.slice(pairs, 2 * pairs);
       output.tmAdjusted = output.tmAdjusted.slice(0, pairs);
       return output;
     } finally {

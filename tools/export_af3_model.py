@@ -157,6 +157,9 @@ BLOBS = {
     # mol1-port branch, converters/mol1.py).
     #     curl -sSLO https://huggingface.co/sokrypton/af3-any-model/resolve/1b41e3337b861081c321420c3f4a40ff9e2a6044/mol1/mol1.bin.zst
     "mol1": "~/af3_ported/mol1.bin.zst",
+    # Nucleo (Stanford/HHMI/NVIDIA, Apache 2.0, nucleo_post_casp v1.0.3): Protenix v1.0.0 backbone (c_z=128, c_m=64),
+    # converted from nucleo_post_casp.pt via tools/convert_nucleo_blob.py.
+    "nucleo1": "~/af3_ported/nucleo1.bin.zst",
 }
 
 # The trunk: the evoformer stacks, the conditioning that builds their inputs

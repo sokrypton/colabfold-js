@@ -49,17 +49,18 @@ export function residueIndexWithChainBreaks(totalLength, chainLengths) {
 }
 
 /**
- * Join one row's per-chain parts. A trailing lowercase run is an insertion
- * BEFORE the next aligned column, so left on a part that another chain follows
- * it would count as the next chain's first deletion: it is trimmed at each join,
- * and only there (a part's leading insertions and the last part's tail stay).
+ * Join one row's per-chain parts. A trailing lowercase run (or Stockholm '.'
+ * insertion-column pad) is an insertion BEFORE the next aligned column, so left
+ * on a part that another chain follows it would count as the next chain's first
+ * deletion: it is trimmed at each join, and only there (a part's leading
+ * insertions and the last part's tail stay).
  * colabfold-cpp msa.h trimTrailingInsertions, byte for byte.
  *
  * @param {readonly string[]} parts
  * @returns {string}
  */
 function joinChainParts(parts) {
-  return parts.map((part, k) => (k + 1 < parts.length ? part.replace(/[a-z]+$/, "") : part)).join("");
+  return parts.map((part, k) => (k + 1 < parts.length ? part.replace(/[a-z.]+$/, "") : part)).join("");
 }
 
 /**
@@ -98,7 +99,7 @@ export function mergeUnpairedChainA3ms(a3mTexts) {
     // (one chain's own query row IS the joined one, so it is not written twice)
     for (let row = alignments.length > 1 ? 0 : 1; row < alignment.rawSequences.length; row += 1) {
       lines.push(`>chain_${chain + 1}|${alignment.descriptions[row]}`);
-      const raw = right > 0 ? alignment.rawSequences[row].replace(/[a-z]+$/, "") : alignment.rawSequences[row];
+      const raw = right > 0 ? alignment.rawSequences[row].replace(/[a-z.]+$/, "") : alignment.rawSequences[row];
       lines.push(`${"-".repeat(left)}${raw}${"-".repeat(right)}`);
     }
   }
@@ -119,9 +120,9 @@ export function mergeUnpairedChainA3ms(a3mTexts) {
  * @param {string} unpairedA3m the block-diagonal or dense unpaired rows
  * @returns {string}
  */
-export function concatenateA3mBlocks(pairedA3m, unpairedA3m) {
-  const paired = parseA3m(pairedA3m);
-  const unpaired = parseA3m(unpairedA3m);
+export function concatenateA3mBlocks(pairedA3m, unpairedA3m, { anyLetter = false } = {}) {
+  const paired = parseA3m(pairedA3m, { anyLetter });
+  const unpaired = parseA3m(unpairedA3m, { anyLetter });
   if (paired.query !== unpaired.query) {
     throw new Error("the paired and unpaired A3M blocks describe different queries");
   }
@@ -410,10 +411,10 @@ export function splitComplexA3mByChain(a3mText, chainLengths) {
  *
  * @returns {string} the unpaired A3M with duplicated rows removed
  */
-export function deduplicateUnpairedAgainstPaired(unpairedA3m, pairedA3m) {
+export function deduplicateUnpairedAgainstPaired(unpairedA3m, pairedA3m, { anyLetter = false } = {}) {
   if (pairedA3m === null || pairedA3m === undefined || pairedA3m === "") return unpairedA3m;
-  const paired = parseA3m(pairedA3m);
-  const unpaired = parseA3m(unpairedA3m);
+  const paired = parseA3m(pairedA3m, { anyLetter });
+  const unpaired = parseA3m(unpairedA3m, { anyLetter });
   const seen = new Set(paired.sequences);
   const lines = [];
   for (let row = 0; row < unpaired.depth; row += 1) {

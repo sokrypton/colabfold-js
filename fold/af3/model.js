@@ -412,7 +412,10 @@ export function packTemplateSlots(built) {
 }
 
 export async function foldAf3(options) {
-  const { sequence, calls, recycles, seed, signal, device, onStatus, onProgress } = options;
+  const { sequence, seed, signal, device, onStatus, onProgress } = options;
+  const dialect = options.weights?.trunk?.dialect;
+  const calls = options.calls ?? dialect?.defaultSteps ?? undefined;
+  const recycles = options.recycles ?? dialect?.defaultRecycles ?? 0;
   // 🔴 THE SLOTS ARE BUILT HERE, AFTER FEATURISATION, AND NOT BY THE CALLER.
   // They are indexed by TOKEN, and a caller has no way to know the token
   // layout: a modified residue is one token PER ATOM and a ligand is a chain of
@@ -423,6 +426,9 @@ export async function foldAf3(options) {
   // A caller that has already built slots may still pass them - the checkers
   // do - but the page passes `templates`, which is text plus a chain.
   const templateSources = options.templates ?? [];
+  if (dialect?.noTemplateEmbedder === true && (templateSources.length > 0 || (options.templateSlots?.length ?? 0) > 0)) {
+    throw new Error("this model bundle has no template embedder and cannot accept templates");
+  }
   const templateCoverage = [];
   // 🔴 THE MSA IS BUILT BEFORE THE WEIGHTS ARE TOUCHED, because its depth is a
   // shape: the MSA stack's pipelines are keyed on the row count, so a fold that
@@ -915,6 +921,7 @@ export async function foldAf3(options) {
       plddt,
       meanPlddt: result.meanPlddt,
       ptm: result.ptm,
+      ...(result.ptmRna === undefined ? {} : { ptmRna: result.ptmRna }),
       // NaN for a single chain - there is no interface to score - and the card
       // shows a dash for it rather than a number.
       iptm: result.iptm,

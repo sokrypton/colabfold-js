@@ -29,6 +29,7 @@ const RESOLVED = (() => {
 
 const LOWER_A = "a".charCodeAt(0);
 const LOWER_Z = "z".charCodeAt(0);
+const DOT = ".".charCodeAt(0);
 
 /**
  * A string from a code buffer, in chunks.
@@ -98,6 +99,8 @@ export function parseA3m(text, { anyLetter = false } = {}) {
         insertionCount += 1;
         continue;
       }
+      // Stockholm/Infernal/rMSA gap-in-insertion marker: not an aligned residue and not an insertion.
+      if (code === DOT) continue;
       if (!anyLetter && code < 128 && RESOLVED[code] !== 0) {
         code = RESOLVED[code];
         resolved = true;
@@ -223,8 +226,8 @@ export function blankChainColumns(a3mText, chains, off) {
     let column = 0;
     let out = "";
     for (const character of row) {
-      if (character >= "a" && character <= "z") {
-        // an insertion: it belongs to the column it sits before
+      if ((character >= "a" && character <= "z") || character === ".") {
+        // an insertion (or insertion-column pad): it belongs to the column it sits before
         if (!blanked(column)) out += character;
         continue;
       }

@@ -189,18 +189,21 @@ export class Af3TrunkGpu {
    */
   async warm(shape, weights, dialect, options = {}) {
     const { tokens, sequences } = shape;
-    await Promise.all([
+    const tasks = [
       new Af3EmbedderGpu(this.device).run({ tokens, sequences }, weights.embedder,
         { ...options, compileOnly: true }),
-      new Af3TemplateEmbedderGpu(this.device, {
+      new Af3MsaStackGpu(this.device, this.options).run({ tokens, sequences },
+        weights.msaBlocks, dialect, { ...options, compileOnly: true }),
+    ];
+    if (weights.template !== null && weights.template !== undefined) {
+      tasks.push(new Af3TemplateEmbedderGpu(this.device, {
         ...this.options,
         stagedPrecision: "f32", weightPrecision: "f32", accumulatePrecision: "f32",
         pairMatrixKernels: false,
       }).run({ tokens, templates: shape.templates ?? 4 }, weights.template, dialect,
-        { ...options, compileOnly: true }),
-      new Af3MsaStackGpu(this.device, this.options).run({ tokens, sequences },
-        weights.msaBlocks, dialect, { ...options, compileOnly: true }),
-    ]);
+        { ...options, compileOnly: true }));
+    }
+    await Promise.all(tasks);
   }
 
   async run(input, weights, dialect, options = {}) {
@@ -317,29 +320,38 @@ export class Af3TrunkGpu {
       // 🔴 AND `--f16=off` AND `--tune=` CANNOT REACH THEM. The pins go through
       // the CONSTRUCTOR; three `--tune` arms read an identical 5.11e-4 and said
       // only that they had not run. See docs/AF3.md.
-      await stage("template", () => new Af3TemplateEmbedderGpu(this.device, {
-        ...this.options,
-        stagedPrecision: "f32", weightPrecision: "f32", accumulatePrecision: "f32",
-        pairMatrixKernels: false,
-      }).run(
-        { pairMask: input.pairMask, tokens,
-          templates: input.templates ?? 4,
-          // Absent, every slot is empty - which is what a de novo fold has, and
-          // is still a quarter of what enters the MSA stack.
-          slots: input.templateSlots,
-          // 🔴 THE CHAIN IDS, NOT A MASK. AF3 masks the template's geometry
-          // ACROSS chains - two chains' templates were never in one coordinate
-          // frame - and the embedder derives that per slot. Passing nothing used
-          // to mean "assume one chain", which on a two-chain fold scored relRMS
-          // 1.09 against AF3.
-          asymId: input.asymId,
-          multichainMask2d: input.multichainMask2d },
-        // 🔴 THE TEMPLATE TERM IS ADDED INTO THE EMBEDDER'S PAIR, on the device
-        // now: `pairBuffer` is read as z and updated in place as z + term.
-        weights.template, dialect, { ...options, pairBuffer: pair.buffer, validation }));
-      // ...and its working set given back to the driver before the MSA stack
-      // asks for five pair-sized buffers of its own: see settleReleasedMemory.
-      await settleReleasedMemory(this.device);
+      if (weights.template === null || weights.template === undefined) {
+        if (dialect?.noTemplateEmbedder !== true) {
+          throw new Error("weights.template is absent and its dialect does not declare noTemplateEmbedder");
+        }
+        if ((input.templateSlots?.length ?? 0) > 0) {
+          throw new Error("this model bundle has no template embedder and cannot accept template slots");
+        }
+      } else {
+        await stage("template", () => new Af3TemplateEmbedderGpu(this.device, {
+          ...this.options,
+          stagedPrecision: "f32", weightPrecision: "f32", accumulatePrecision: "f32",
+          pairMatrixKernels: false,
+        }).run(
+          { pairMask: input.pairMask, tokens,
+            templates: input.templates ?? 4,
+            // Absent, every slot is empty - which is what a de novo fold has, and
+            // is still a quarter of what enters the MSA stack.
+            slots: input.templateSlots,
+            // 🔴 THE CHAIN IDS, NOT A MASK. AF3 masks the template's geometry
+            // ACROSS chains - two chains' templates were never in one coordinate
+            // frame - and the embedder derives that per slot. Passing nothing used
+            // to mean "assume one chain", which on a two-chain fold scored relRMS
+            // 1.09 against AF3.
+            asymId: input.asymId,
+            multichainMask2d: input.multichainMask2d },
+          // 🔴 THE TEMPLATE TERM IS ADDED INTO THE EMBEDDER'S PAIR, on the device
+          // now: `pairBuffer` is read as z and updated in place as z + term.
+          weights.template, dialect, { ...options, pairBuffer: pair.buffer, validation }));
+        // ...and its working set given back to the driver before the MSA stack
+        // asks for five pair-sized buffers of its own: see settleReleasedMemory.
+        await settleReleasedMemory(this.device);
+      }
       const afterTemplate = await readSeam("tap.z_after_template", pair, pairElements);
       // ...and the template module's OWN output, which is what the reference
       // traces as `evoformer/template_embedding`. `z_after_template` is

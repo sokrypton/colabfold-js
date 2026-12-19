@@ -53,7 +53,7 @@ import { targetFeatures } from "../../../cpu/af3/diffusion/atom-encoder.js";
 // could not see the chain-pTM fix (reported by Yeqing Lin) even after the page's
 // own WebGL2 fold had it. `af3TmScores` is the definition; the terms either side
 // of it are the ones foldBatchWebGl2 and webgpu/af3/fold.js build.
-import { af3TmScores, chainTmInfo, tmPerBinFor, tmScoreD0, tmTermsFromLogits, tokenFrameMask }
+import { af3TmScores, chainTmInfo, tmPerBinFor, tmScoreD0, tmScoreRnaD0, tmTermsFromLogits, tokenFrameMask }
   from "../../../shared/heads/tm-score.js";
 // 🔴 THE SAME DRAWS THE WebGPU FOLD USES, so the two backends' coordinates can
 // be compared at all: "a reproducible normal deviate, so a seed names a
@@ -686,8 +686,12 @@ export async function foldPrograms(execution, call) {
 /** `foldAf3` as a generator (see `foldAf3Async`): yields at each trunk block and denoiser call. */
 export function* foldAf3Steps(execution, call) {
   const { batch, weights, hostWeights, msa } = call;
-  const recycles = call.recycles ?? 0;
-  const steps = call.steps ?? 200;
+  const dialect = weights.dialect;
+  if (dialect?.noTemplateEmbedder === true && (call.templateSlots?.length ?? 0) > 0) {
+    throw new Error("this model bundle has no template embedder and cannot accept templates");
+  }
+  const recycles = call.recycles ?? dialect?.defaultRecycles ?? 0;
+  const steps = call.steps ?? dialect?.defaultSteps ?? 200;
   const seed = call.seed ?? 42;
   const templates = call.templates ?? 4;
   const flags = dialectFlags(weights.dialect);
@@ -799,51 +803,60 @@ export function* foldAf3Steps(execution, call) {
   }
 
   // The template slots, built once: they do not depend on the pass.
-  // (Protenix, Mol-1, OpenDDE: each chain padded with zero slots after its templates - protenixSlotPadding)
-  const templateSlots = weights.dialect?.protenixTemplateSlots === true && call.templateSlots !== undefined
-    ? protenixSlotPadding(call.templateSlots, batch.asymId) : call.templateSlots;
-  const slotInput = (slot) => ({
-    template: templateSlots?.[slot] ?? null,
-    tokens, slot, firstEmpty: call.templateSlots?.length ?? 0,
-    asymId: batch.asymId,
-    emptyTemplateAatype: weights.dialect?.emptyTemplateAatype ?? null,
-    templateGapWhereNoAtoms: weights.dialect?.templateGapWhereNoAtoms === true,
-    templateUncoveredChainGap: weights.dialect?.templateUncoveredChainGap === true,
-    protenixTemplateSlots: weights.dialect?.protenixTemplateSlots === true,
-    policy: templatePolicyFor(weights.dialect),
-  });
-  const hostCodes = Array.from({ length: templates }, (_, slot) => slotCodes(slotInput(slot)));
-  const codes = hostCodes.map((values, slot) => upload(values, `af3.template.codes.${slot}`));
-  const geometry = Array.from({ length: templates }, (_, slot) => {
-    const packed = slotGeometry(slotInput(slot));
-    return packed === undefined
-      ? undefined : upload(packed, `af3.template.geometry.${slot}`);
-  });
-  // 🔴 EMPTY SLOTS WITH THE SAME RESTYPE CODES ARE THE SAME COMPUTATION - AF3 pads to four and a template-free fold
-  // ran the template stack four times over one answer. Each such slot is run once and weighted by how many it stands for
-  // (`templateEmbeddingSteps`'s `repeats`). `--no-template-dedupe` is the arm.
-  const repeatOf = hostCodes.map((values, slot) => {
-    if (execution.noTemplateDedupe || geometry[slot] !== undefined) return -1;
-    for (let earlier = 0; earlier < slot; earlier += 1) {
-      if (geometry[earlier] === undefined && repeatOfSame(hostCodes[earlier], values)) return earlier;
-    }
-    return -1;
-  });
-  const repeats = repeatOf.map((of, slot) => (of >= 0 ? 0 : 1 + repeatOf.filter((other) => other === slot).length));
+  // Skip template slot construction and upload when the bundle has no template embedder (`noTemplateEmbedder`).
+  let codes = [];
+  let geometry = [];
+  let repeats = [];
+  let repeatOf = [];
+  let fusedTemplate;
+  let fusedPasses;
+  if (weights.template !== undefined) {
+    // (Protenix, Mol-1, OpenDDE: each chain padded with zero slots after its templates - protenixSlotPadding)
+    const templateSlots = weights.dialect?.protenixTemplateSlots === true && call.templateSlots !== undefined
+      ? protenixSlotPadding(call.templateSlots, batch.asymId) : call.templateSlots;
+    const slotInput = (slot) => ({
+      template: templateSlots?.[slot] ?? null,
+      tokens, slot, firstEmpty: call.templateSlots?.length ?? 0,
+      asymId: batch.asymId,
+      emptyTemplateAatype: weights.dialect?.emptyTemplateAatype ?? null,
+      templateGapWhereNoAtoms: weights.dialect?.templateGapWhereNoAtoms === true,
+      templateUncoveredChainGap: weights.dialect?.templateUncoveredChainGap === true,
+      protenixTemplateSlots: weights.dialect?.protenixTemplateSlots === true,
+      policy: templatePolicyFor(weights.dialect),
+    });
+    const hostCodes = Array.from({ length: templates }, (_, slot) => slotCodes(slotInput(slot)));
+    codes = hostCodes.map((values, slot) => upload(values, `af3.template.codes.${slot}`));
+    geometry = Array.from({ length: templates }, (_, slot) => {
+      const packed = slotGeometry(slotInput(slot));
+      return packed === undefined
+        ? undefined : upload(packed, `af3.template.geometry.${slot}`);
+    });
+    // 🔴 EMPTY SLOTS WITH THE SAME RESTYPE CODES ARE THE SAME COMPUTATION - AF3 pads to four and a template-free fold
+    // ran the template stack four times over one answer. Each such slot is run once and weighted by how many it stands for
+    // (`templateEmbeddingSteps`'s `repeats`). `--no-template-dedupe` is the arm.
+    repeatOf = hostCodes.map((values, slot) => {
+      if (execution.noTemplateDedupe || geometry[slot] !== undefined) return -1;
+      for (let earlier = 0; earlier < slot; earlier += 1) {
+        if (geometry[earlier] === undefined && repeatOfSame(hostCodes[earlier], values)) return earlier;
+      }
+      return -1;
+    });
+    repeats = repeatOf.map((of, slot) => (of >= 0 ? 0 : 1 + repeatOf.filter((other) => other === slot).length));
 
-  // 🔴 THE FUSED EMBEDDER (boltz2, protenix2, mol1, rosettafold3) READS FEATURE COLUMNS, NOT CODES AND GEOMETRY - and
-  // which passes it runs is the dialect's, decided here as webgpu/af3/trunk/template.js decides it.
-  const fusedTemplate = weights.template?.fused === true
-    ? fusedTemplatePasses(call.templateSlots ?? [], {
-      tokens, templates, dialect: weights.dialect ?? {}, asymId: batch.asymId,
-      width: hostWeights.trunk.template.featureWidth,
-    })
-    : undefined;
-  const fusedPasses = fusedTemplate?.passes.map(({ features, repeat }, index) => ({
-    features: upload(padFeatureRows(features, tokens * tokens, hostWeights.trunk.template.featureWidth),
-      `af3.template.features.${index}`),
-    repeat,
-  }));
+    // 🔴 THE FUSED EMBEDDER (boltz2, protenix2, mol1, rosettafold3) READS FEATURE COLUMNS, NOT CODES AND GEOMETRY - and
+    // which passes it runs is the dialect's, decided here as webgpu/af3/trunk/template.js decides it.
+    fusedTemplate = weights.template?.fused === true
+      ? fusedTemplatePasses(call.templateSlots ?? [], {
+        tokens, templates, dialect: weights.dialect ?? {}, asymId: batch.asymId,
+        width: hostWeights.trunk.template.featureWidth,
+      })
+      : undefined;
+    fusedPasses = fusedTemplate?.passes.map(({ features, repeat }, index) => ({
+      features: upload(padFeatureRows(features, tokens * tokens, hostWeights.trunk.template.featureWidth),
+        `af3.template.features.${index}`),
+      repeat,
+    }));
+  }
 
   // 🔴 THE RECYCLED STATE IS ZEROS ON PASS ONE AND IT STILL CONTRIBUTES, so it
   // is a real tensor rather than an absent one: the embedder LayerNorms it and
@@ -1091,12 +1104,17 @@ export function* foldAf3Steps(execution, call) {
     for (const tensor of Object.values(out)) execution.release(tensor);
     execution.release(pseudoBeta);
     const centres = errorBinCentres(NUM_BINS, MAX_ERROR_BIN);
+    let rnaTokens = 0;
+    if (weights.dialect?.rnaPtm === true && batch.isRna !== undefined) {
+      for (let t = 0; t < tokens; t += 1) if (seqMask[t] > 0 && batch.isRna[t] > 0) rnaTokens += 1;
+    }
+    const rnaTmPerBin = rnaTokens > 0 ? tmPerBinFor(centres, tmScoreRnaD0(rnaTokens)) : null;
     // The global term for pTM and ipTM - one d0 over every token, as AF3's
     // `_compute_ptm` reads for both - and the interface term for the chain
-    // scores, d0 from the pair's own chains.
-    // ...both from one sweep of the softmax (`tmTermsFromLogits`)
-    const { adjusted: tmAdjusted, interface: tmInterface } = tmTermsFromLogits(paeLogits, tokens,
-      tmPerBinFor(centres, tmScoreD0(tokens)), chainTmInfo(batch.asymId, seqMask, centres));
+    // scores, d0 from the pair's own chains (plus optional RNA d0 term for ptm_rna).
+    // ...all from one sweep of the softmax (`tmTermsFromLogits`)
+    const { adjusted: tmAdjusted, interface: tmInterface, rna: tmRna } = tmTermsFromLogits(paeLogits, tokens,
+      tmPerBinFor(centres, tmScoreD0(tokens)), chainTmInfo(batch.asymId, seqMask, centres), rnaTmPerBin);
     // 🔴 AND THE ANCHORS ARE THE TOKENS WITH FRAMES, AF3's pae_single_mask: an
     // ion, a two-atom ligand and a colinear three-atom one align nothing. It
     // moves pTM and ipTM by almost nothing - a framed token wins the maximum
@@ -1105,8 +1123,8 @@ export function* foldAf3Steps(execution, call) {
     const frame = tokenFrameMask({ tokens, dense, isLigand: batch.isLigand,
       asymId: batch.asymId, residueIndex: batch.residueIndex,
       refPos: batch.refPos, refMask: batch.refMask });
-    scores = { ...af3TmScores({ tmAdjusted, tmInterface, tokens,
-      asymId: batch.asymId, seqMask, frame }), tmAdjusted, tmInterface, frame };
+    scores = { ...af3TmScores({ tmAdjusted, tmInterface, tmRna, isRna: batch.isRna, tokens,
+      asymId: batch.asymId, seqMask, frame }), tmAdjusted, tmInterface, tmRna, frame };
     call.onStage?.("confidence", {});
   }
 
@@ -1130,7 +1148,7 @@ export function* foldAf3Steps(execution, call) {
   return {
     positions, plddt, pae, pde, paeLogits, contactProbs, trunkSingle, trunkPair,
     meanPlddt: live === 0 ? NaN : total / live,
-    ptm: scores.ptm, iptm: scores.iptm,
+    ptm: scores.ptm, ...(scores.ptmRna === undefined ? {} : { ptmRna: scores.ptmRna }), iptm: scores.iptm,
     // The chain-level scores beside them, which this path reported as nothing at
     // all: `chainPtm`/`chainIptm` keyed by asym id, `chainPairIptm` by "a|b".
     chainPtm: scores.chainPtm, chainIptm: scores.chainIptm,
@@ -1139,6 +1157,7 @@ export function* foldAf3Steps(execution, call) {
     // caller that wants to reduce them another way (what the frame mask is
     // worth, an interface of its own) or to count the frameless tokens.
     tmAdjusted: scores.tmAdjusted, tmInterface: scores.tmInterface,
+    ...(scores.tmRna === undefined ? {} : { tmRna: scores.tmRna }),
     frame: scores.frame,
     trunkPasses: recycles + 1, steps,
   };

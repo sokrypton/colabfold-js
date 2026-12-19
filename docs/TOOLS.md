@@ -11,7 +11,7 @@ it is organised by the question a tool answers and says which arms are traps,
 which is what you want when you know what you are asking. Come here when you
 do not know whether a tool already exists.
 
-467 tools. `tools/fixtures/` is data and is not listed.
+468 tools. `tools/fixtures/` is data and is not listed.
 
 ## `tools/gpu/` - the WebGPU lane (304)
 
@@ -410,7 +410,7 @@ and turning it into a bundle.
 - **`safetensors_read.py`** - Read a .safetensors file into numpy arrays, without the safetensors package.
 - **`vector-quantise.py`** - Is a codebook worth a new decoder? Scalar codes against vector ones, at 2 bits.
 
-## `tools/` - everything else (88)
+## `tools/` - everything else (89)
 
 CPU checkers, the export and quantisation pipeline, the page drivers that
 go through CDP, and the deploy.
@@ -463,6 +463,7 @@ go through CDP, and the deploy.
 - **`check_remote_bundle.py`** - Is every shard a manifest names actually at the remote, at the right length?
 - **`chem-probe.mjs`** - The page's chemistry over SMILES on stdin, one line each - cuda/cpp/featurise/chem_probe.cpp's twin, for tools/check-native-featuriser.py.
 - **`convert_multimer_params.py`** - Normalise AF2 monomer OR multimer parameters onto one graph.
+- **`convert_nucleo_blob.py`** - Convert a Nucleo PyTorch checkpoint (`nucleo_post_casp.pt`) to an AF3-lineage Haiku blob (`.bin.zst`).
 - **`diff-fold-coords.py`** - Fold twice under two configurations and compare the COORDINATES.
 - **`dump-bioemu2-webgpu.mjs`** - webgpu/bioemu2's stages, written as a cuda/cpp/featurise input directory - what metal/bioemu2 reads with --oracle=.
 - **`export-js-weights.py`** - Re-encode the exported model shards as classic scripts, for file:// pages.
