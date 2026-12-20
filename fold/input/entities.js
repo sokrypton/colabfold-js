@@ -619,9 +619,19 @@ export function entityProblem(entity) {
   // 🔴 THE SAME LETTERS MEAN DIFFERENT THINGS PER ROW. `ACGT` is a valid
   // protein and a valid DNA chain, and nothing about the text says which - the
   // row's type does, so the check follows it rather than sniffing the letters.
+  // A modified position's letter is not read: its modification's CCD code is the residue (AlphaFold 3's rule). AF3's
+  // own from_mmcif writes the component's one-letter code there - I for 2'-deoxyinosine (DI) - so only the letters
+  // of unmodified positions must be bases or amino acids (FoldBench 8t9u, 8ski; colabfold-cpp job.h).
+  const letters = cleaned.split("");
+  for (const modification of entity.modifications ?? []) {
+    const at = modification.position;
+    if (Number.isInteger(at) && at >= 1 && at <= letters.length) {
+      letters[at - 1] = NUCLEIC_TYPES.includes(entity.type) ? "N" : "X";
+    }
+  }
   const sequenceFault = NUCLEIC_TYPES.includes(entity.type)
-    ? nucleicProblem(cleaned, entity.type)
-    : sequenceProblem(cleaned);
+    ? nucleicProblem(letters.join(""), entity.type)
+    : sequenceProblem(letters.join(""));
   if (sequenceFault !== null) return sequenceFault;
   // A modified BASE is taken as AF3 takes it: the featuriser resolves its parent
   // through its chain's own alphabet and the component's CCD parent (5CM on a
@@ -692,6 +702,29 @@ export function entitiesProblem(entities) {
  *   instance - or, for a `smiles` row, `{smiles, code}` objects, which are NOT
  *   upper-cased because case is meaning in a SMILES.
  */
+/**
+ * The chains' ids in asym order: the job's own, and for a chain it names none the first of A, B, ..., Z, AA, ... no
+ * other chain holds - what AlphaFold 3 writes, so an output's chains are the input's. colabfold-cpp job.h's
+ * chainIdsByAsym, rule for rule; a crosslinker's ligand (added after these) has none, and the writers name it by
+ * position as before.
+ */
+export function chainIdsByAsym(polymerIds, ligandIds) {
+  const ids = [...polymerIds, ...ligandIds];
+  const label = (index) => {
+    let text = "";
+    for (let at = index; at >= 0; at = Math.floor(at / 26) - 1) text = String.fromCharCode(65 + (at % 26)) + text;
+    return text;
+  };
+  let next = 0;
+  for (let i = 0; i < ids.length; i += 1) {
+    if (ids[i] !== "") continue;
+    let candidate;
+    do { candidate = label(next); next += 1; } while (ids.includes(candidate));
+    ids[i] = candidate;
+  }
+  return ids;
+}
+
 export function expandEntities(entities) {
   const problem = entitiesProblem(entities);
   if (problem !== null) throw new Error(problem);
@@ -712,12 +745,17 @@ export function expandEntities(entities) {
   const templates = [];
   /** Which name each distinct SMILES was given; see `ligandName`. */
   const smilesCodes = new Map();
+  // every chain's id as the job names it, in asym order: the polymers, then the ligands (chainIdsByAsym)
+  const polymerIds = [];
+  const ligandIds = [];
   for (const entity of entities) {
     // 🔴 A CONTACT IS NOT A CHAIN, and the `else` below would make it a LIGAND.
     // Handled after the loop, once the chains it names exist. Nor is a constraint.
     if (entity.type === "bond" || entity.type === "crosslink" || entity.type === "modification"
         || CONSTRAINT_TYPES.includes(entity.type)) continue;
     for (let copy = 0; copy < entity.copies; copy += 1) {
+      // the chain's id as the job names it (job-json.js keeps them as `chainIds`), "" where it names none
+      (POLYMER_TYPES.includes(entity.type) ? polymerIds : ligandIds).push(entity.chainIds?.[copy] ?? "");
       if (POLYMER_TYPES.includes(entity.type)) {
         for (const modification of entity.modifications ?? []) {
           modifications.push({
@@ -749,7 +787,19 @@ export function expandEntities(entities) {
           templates.push({ chain: chains.length, ...entity.template,
                            origin: entity.template });
         }
-        chains.push(cleanSequence(entity.value));
+        // a modified nucleotide whose one-letter code is not a base (DI's I) is the unknown nucleotide as AlphaFold 3
+        // types it (fix_non_standard_polymer_res: DN / N), its modification's CCD code still its atoms
+        let sequence = cleanSequence(entity.value);
+        if (entity.type !== "protein") {
+          const bases = entity.type === "dna" ? "ACGTN" : "ACGUN";
+          const letters = sequence.split("");
+          for (const modification of entity.modifications ?? []) {
+            const at = modification.position - 1;
+            if (at >= 0 && at < letters.length && !bases.includes(letters[at])) letters[at] = "N";
+          }
+          sequence = letters.join("");
+        }
+        chains.push(sequence);
       } else if (entity.type === "smiles") {
         // 🔴 NOT UPPER-CASED, AND CARRIED AS AN OBJECT SO THE LAYER BELOW
         // CANNOT MISTAKE IT FOR A CODE. Case is meaning in a SMILES: the
@@ -850,6 +900,7 @@ export function expandEntities(entities) {
   }
   return {
     chains, chainKinds, chainMsa, ligandCodes, modifications, templates,
+    chainIds: chainIdsByAsym(polymerIds, ligandIds),
     ...(bonds.length === 0 ? {} : { bonds }),
     ...(constraints.length === 0 ? {} : { constraints }),
     sequence: chains.join(":"),

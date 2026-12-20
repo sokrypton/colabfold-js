@@ -8,8 +8,9 @@
  */
 import { describe, expect, it } from "./harness.js";
 import {
-  entitiesFromText, entitiesProblem, entityProblem, expandEntities, newEntity, parseBond, templateAsked, templateKind, templateProblem,
+  chainIdsByAsym, entitiesFromText, entitiesProblem, entityProblem, expandEntities, newEntity, parseBond, templateAsked, templateKind, templateProblem,
 } from "../fold/input/entities.js";
+import { jobFromJson } from "../fold/input/job-json.js";
 
 const protein = (value, copies = 1) => ({ type: "protein", value, copies });
 const ligand = (value, copies = 1) => ({ type: "ligand", value, copies });
@@ -58,6 +59,8 @@ describe("entity validation", () => {
       // ...a ligand takes no template: AF3's own Template is one protein
       // chain, and a ligand has no residues to map onto.
       templates: [],
+      // ...and named A, the first letter no other chain holds (chainIdsByAsym)
+      chainIds: ["A"],
       sequence: "",
     });
   });
@@ -430,5 +433,24 @@ describe("a bond row", () => {
       from: { asym: 0, residue: 3, atom: "SG" },
       to: { asym: 1, residue: 1, atom: "C1" },
     }]);
+  });
+});
+
+describe("chain ids (colabfold-cpp job.h chainIdsByAsym)", () => {
+  it("keeps a job's ids and fills the gaps with the first free letters", () => {
+    expect(chainIdsByAsym(["E", "", "A"], ["", "AA"])).toEqual(["E", "B", "A", "C", "AA"]);
+    expect(chainIdsByAsym(["", ""], [])).toEqual(["A", "B"]);
+  });
+  it("carries a loaded job's ids through expandEntities, copy by copy", () => {
+    const job = jobFromJson(JSON.stringify({ dialect: "alphafold3", version: 2, name: "t", modelSeeds: [1], sequences: [
+      { protein: { id: ["A", "E"], sequence: "ACDEFGHIK" } }, { protein: { id: "B", sequence: "KLMNPQRST" } },
+      { ligand: { id: "Z", ccdCodes: ["ATP"] } }] }));
+    expect(job.entities.some((entity) => "ids" in entity)).toBe(false);
+    expect(expandEntities(job.entities).chainIds).toEqual(["A", "E", "B", "Z"]);
+  });
+  it("reads no letter at a modified base, as AlphaFold 3 writes DI's I", () => {
+    const dna = { type: "dna", value: "ACIGT", copies: 1, modifications: [{ position: 3, code: "DI" }] };
+    expect(entitiesProblem([dna])).toBe(null);
+    expect(expandEntities([dna]).chains).toEqual(["ACNGT"]);
   });
 });

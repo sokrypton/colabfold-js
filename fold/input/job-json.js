@@ -954,8 +954,13 @@ export function jobFromJson(text) {
         + ` crosslinked (${dropped.join(", ")})`);
     }
   }
-  // ...and the letters go no further.
-  for (const entity of entities) delete entity.ids;
+  // ...and the letters go no further - as an ADDRESS. A bond, contact or crosslink above names its chains by page
+  // position; the file's ids survive only as `chainIds`, which name the output's chains as AlphaFold 3 names them
+  // (expandEntities' chainIds, colabfold-cpp job.h chainIdsByAsym: FoldBench pairs chains by id).
+  for (const entity of entities) {
+    if ((entity.ids ?? []).length > 0) entity.chainIds = entity.ids;
+    delete entity.ids;
+  }
   return { name: typeof job.name === "string" ? job.name : undefined,
            seed, entities, dialect, singleSequence: state.singleSequence, notes,
            ...(alignments === undefined ? {} : { alignments }),

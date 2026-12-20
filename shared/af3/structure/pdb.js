@@ -79,7 +79,7 @@ export function toPdb(batch, positions, plddt, options = {}) {
   // serial, name, residue, chain, element, TER, CONECT - is fixed by the batch,
   // and it was rebuilt for every frame: 26 PDBs after each AF3 fold, ~100 ms at
   // 255 residues on the critical path, doubled on a Colab runtime's CPU.
-  const { records, conect } = pdbTemplate(batch);
+  const { records, conect } = pdbTemplate(batch, options.chainIds);
   const lines = [];
   // ...first, before any coordinate record: a reader that stops at the first
   // ATOM never sees anything written after one, and most readers do.
@@ -166,8 +166,14 @@ export function pdbLinkRecords(records, bonds) {
 }
 
 /** The position-free part of `toPdb`'s output for a batch, built once. */
-function pdbTemplate(batch) {
-  const cached = PDB_TEMPLATES.get(batch);
+// `chainIds`: the job's chain ids in asym order (expandEntities' chainIds). A record holds one character of chain, so
+// they name the chains only when every one is a single letter; otherwise, and with none, the positional letters
+// (colabfold-cpp pdb.h pdbText, rule for rule). The cache is per batch AND per id list.
+function pdbTemplate(batch, chainIds) {
+  const own = Array.isArray(chainIds) && chainIds.length > 0 && chainIds.every((id) => id.length === 1);
+  const key = own ? chainIds.join("") : "";
+  const byIds = PDB_TEMPLATES.get(batch);
+  const cached = byIds?.get(key);
   if (cached !== undefined) return cached;
   const { tokens, dense, sequence } = batch;
   const records = [];
@@ -184,6 +190,7 @@ function pdbTemplate(batch) {
   const CHAIN_CHARACTERS = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
   const chainLetter = (token) => {
     const asym = outputChains(batch) === undefined ? 1 : outputChains(batch)[token];
+    if (own && asym >= 1 && asym <= chainIds.length) return chainIds[asym - 1];
     return CHAIN_CHARACTERS[(asym - 1) % CHAIN_CHARACTERS.length];
   };
   // 🔴 A LIGAND IS HETATM, AND IT HAS A NAME. `sequence` covers the polymers,
@@ -313,7 +320,8 @@ function pdbTemplate(batch) {
     }
   }
   const template = { records, conect };
-  PDB_TEMPLATES.set(batch, template);
+  if (byIds === undefined) PDB_TEMPLATES.set(batch, new Map([[key, template]]));
+  else byIds.set(key, template);
   return template;
 }
 
