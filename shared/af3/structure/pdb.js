@@ -153,7 +153,8 @@ export function pdbLinkRecords(records, bonds) {
   const byAtom = new Map();
   for (const record of records) {
     if (!record.startsWith("ATOM") && !record.startsWith("HETATM")) continue;
-    const key = `${record[21]}:${Number(record.slice(22, 26))}:${record.slice(12, 16).trim()}`;
+    // (five columns, as colabfold-cpp pdb.h reads them: a five-digit residue number runs into the insertion-code column)
+    const key = `${record[21]}:${parseInt(record.slice(22, 27), 10)}:${record.slice(12, 16).trim()}`;
     if (!byAtom.has(key)) byAtom.set(key, record);
   }
   const lines = [];
