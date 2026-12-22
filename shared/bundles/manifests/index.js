@@ -253,7 +253,7 @@ export const MODEL_BUNDLES = {
     // 🔴 PINNED TO A COMMIT, NOT A BRANCH. A shard fetched from a moving branch
     // can change under a manifest that did not, and the failure names neither
     // half - see docs/HOSTING.md, where three hours went into exactly that.
-    remote: "https://huggingface.co/sokrypton/localfold/resolve/068c905dfb0f8cf9b9432eef80d2220ef3ff697f/opendde-int5/",
+    remote: "https://huggingface.co/sokrypton/localfold/resolve/22c74431379e69d639fd3440b7deeebef9b9f4ef/opendde-int5/",
     release: "opendde-int5",
     variable: "LOCALFOLD_INCLUDE_OPENDDE_MODEL",
     load: () => import("./opendde.js"),
@@ -292,11 +292,11 @@ export const MODEL_BUNDLES = {
   // is read from the bundle rather than typed in - see
   // `webgpu/af3/trunk/template.js`.
   //
-  // 404 tensors at int5 in eight shards, 334 MiB.
+  // 404 tensors at int5 in 24 shards, 334 MiB.
   protenix2: {
     model: "protenix2",
     directory: "./model-protenix2-int5/",
-    remote: "https://huggingface.co/sokrypton/localfold/resolve/068c905dfb0f8cf9b9432eef80d2220ef3ff697f/protenix2-int5/",
+    remote: "https://huggingface.co/sokrypton/localfold/resolve/22c74431379e69d639fd3440b7deeebef9b9f4ef/protenix2-int5/",
     release: "protenix2-int5",
     variable: "LOCALFOLD_INCLUDE_PROTENIX2_MODEL",
     load: () => import("./protenix2.js"),
@@ -309,7 +309,7 @@ export const MODEL_BUNDLES = {
   mol1: {
     model: "mol1",
     directory: "./model-mol1-int5/",
-    remote: "https://huggingface.co/sokrypton/localfold/resolve/32ffc3c1e4fb31f3ff25fc97390a58ca500ea666/mol1-int5/",
+    remote: "https://huggingface.co/sokrypton/localfold/resolve/22c74431379e69d639fd3440b7deeebef9b9f4ef/mol1-int5/",
     release: "mol1-int5",
     variable: "LOCALFOLD_INCLUDE_MOL1_MODEL",
     load: () => import("./mol1.js"),

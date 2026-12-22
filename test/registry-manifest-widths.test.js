@@ -64,10 +64,14 @@ describe("the pinned registry manifests", () => {
       const scale = tensors[`${HEAD}/single_cond_initial_norm/scale`].shape[0];
       // The same three terms `diffusionConditioning` adds up, from the same
       // tensors: the trunk single, target_feat, and the padding the dialect
-      // asks for. `single_activations` is [target_feat, trunk single].
+      // asks for. `single_activations` is [target_feat, trunk single]. Under
+      // targetDnClass target_feat is 449 and carries the DNA unknown's two
+      // columns itself, which FILL those two padded slots - no further width.
       const [targetFeat, trunkSingle] =
         tensors["diffuser/evoformer/single_activations/weights"].shape;
-      const pad = dialect.padSingleCondUnknownDna ? 2 : 0;
+      if (dialect.targetDnClass) assert.equal(targetFeat, 449,
+        `${name}: a DNA-unknown dialect reads a 449-wide target_feat and this bundle's is ${targetFeat}`);
+      const pad = dialect.padSingleCondUnknownDna && !dialect.targetDnClass ? 2 : 0;
       assert.equal(scale, trunkSingle + targetFeat + pad,
         `${name}: the published bundle's single_cond_initial_norm is ${scale} wide `
         + `and this loader builds ${trunkSingle} + ${targetFeat} + ${pad} = `

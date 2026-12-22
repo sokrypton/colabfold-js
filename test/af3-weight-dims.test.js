@@ -156,9 +156,9 @@ describe("AF3 weight widths, derived (opendde)", () => {
     assert.equal(w.pairChannels, 384);
     assert.equal(w.msaChannels, 128);
     assert.equal(w.singleChannels, 384);
-    // Unchanged from AF3: the feature widths are the FEATURISER's, and OpenDDE
-    // rides AlphaFold 3's featurisation here.
-    assert.equal(w.targetFeatWidth, 447);
+    // 449: AlphaFold 3's 447 and the DNA unknown's restype and profile
+    // columns, which OpenDDE keeps apart from RNA's (targetDnClass).
+    assert.equal(w.targetFeatWidth, 449);
     assert.equal(w.relativeWidth, 139);
   });
 
