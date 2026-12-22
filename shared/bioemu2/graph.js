@@ -75,10 +75,9 @@ export class BioEmu2Graph {
     }
     for (const [a, b] of topology.bondIndex) add(a, b);
     const nucleicChains = new Set(residues.filter(([lo]) => mol[lo] === DNA || mol[lo] === RNA).map(([lo]) => chain[lo]));
-    const pos = topology.modelResidueIdx ?? res;
     let prev = null;
     for (const [lo, hi] of residues) {
-      if (prev !== null && chain[prev[0]] === chain[lo] && pos[lo] === pos[prev[0]] + 1) {
+      if (prev !== null && chain[prev[0]] === chain[lo]) {
         const pa = new Map();
         for (let i = prev[0]; i < prev[1]; i += 1) pa.set(names[i], i);
         const ca = new Map();

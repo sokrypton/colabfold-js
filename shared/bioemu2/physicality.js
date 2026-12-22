@@ -97,9 +97,7 @@ class Protein {
     const where = new Map(this.idx.map((o, k) => [o, k]));
     this.names = this.idx.map((i) => names[i]);
     this.resName = this.idx.map((i) => labels[i]);
-    const modelRes = topology.modelResidueIdx ?? res;
     this.res = this.idx.map((i) => res[i]);
-    this.modelRes = this.idx.map((i) => modelRes[i]);
     this.chain = this.idx.map((i) => chain[i]);
     this.element = this.idx.map((i) => symbol(topology.element[i]));
     const seen = new Map();
@@ -162,10 +160,9 @@ function checkTopology(p, extra) {
   const tag = (k, lo, n) => `${p.resName[lo]}${k}-${n}`;
   for (const c of [...new Set(p.chain)].sort((a, b) => a - b)) {
     let prevC = null;
-    let prevPos = null;
     p.residues.forEach(([lo, hi], k) => {
       if (p.chain[lo] !== c) return;
-      if (lig.has(k)) { prevC = null; prevPos = null; return; }
+      if (lig.has(k)) { prevC = null; return; }
       const names = p.names.slice(lo, hi);
       dup += names.length !== new Set(names).size ? 1 : 0;
       const std = p.resName[lo] in SIDECHAIN_BONDS;
@@ -177,13 +174,10 @@ function checkTopology(p, extra) {
       if (bb.has(k)) {
         const bonds = [["N", "CA"], ["CA", "C"], ["C", "O"], ...(std ? SIDECHAIN_BONDS[p.resName[lo]] : [])];
         for (const [a, b] of bonds) expected.add(key(tag(k, lo, a), tag(k, lo, b)));
-        const pos = p.modelRes[lo];
-        if (prevC !== null && pos === prevPos + 1) expected.add(key(prevC, tag(k, lo, "N")));
+        if (prevC !== null) expected.add(key(prevC, tag(k, lo, "N")));
         prevC = tag(k, lo, "C");
-        prevPos = pos;
       } else {
         prevC = null;
-        prevPos = null;
       }
     });
   }
@@ -214,10 +208,9 @@ function geometry(p) {
   const degen = [];
   for (const c of [...new Set(p.chain)].sort((a, b) => a - b)) {
     let prevC = null;
-    let prevPos = null;
     p.residues.forEach(([lo, hi], k) => {
       if (p.chain[lo] !== c) return;
-      if (lig.has(k)) { prevC = null; prevPos = null; return; }
+      if (lig.has(k)) { prevC = null; return; }
       const ri = staticBad.length;
       ridxOf.set(k, ri);
       const by = new Map();
@@ -227,13 +220,10 @@ function geometry(p) {
       staticBad.push(expected !== null && (expected.some((n) => !by.has(n)) || by.size !== hi - lo));
       if (bb.has(k)) {
         for (const [[a, b], w] of MAINCHAIN_BOND_WINDOWS) if (by.has(a) && by.has(b)) main.push([by.get(a), by.get(b), w]);
-        const pos = p.modelRes[lo];
-        if (prevC !== null && pos === prevPos + 1 && by.has("N")) main.push([prevC, by.get("N"), PEPTIDE_BOND_WINDOW]);
+        if (prevC !== null && by.has("N")) main.push([prevC, by.get("N"), PEPTIDE_BOND_WINDOW]);
         prevC = by.get("C") ?? null;
-        prevPos = pos;
       } else {
         prevC = null;
-        prevPos = null;
       }
       if (expected === null) return;
       for (const [a, b] of SIDECHAIN_BONDS[p.resName[lo]]) {
