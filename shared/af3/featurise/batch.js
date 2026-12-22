@@ -145,6 +145,7 @@ export function af3BatchFromA3m(sequence, alignment, options = {}) {
     ...(options.modifiedProteinLetter === undefined ? {} : { modifiedProteinLetter: options.modifiedProteinLetter }),
     ...(options.unresolvedLeavingAtoms === undefined ? {} : { unresolvedLeavingAtoms: options.unresolvedLeavingAtoms }),
     ...(options.ligandMsaUnk === undefined ? {} : { ligandMsaUnk: options.ligandMsaUnk }),
+    ...(options.ligandResidueRestype === undefined ? {} : { ligandResidueRestype: options.ligandResidueRestype }),
     ...(options.proteinOnlyMsa === undefined ? {} : { proteinOnlyMsa: options.proteinOnlyMsa }),
     ...(options.zeroDeletions === undefined ? {} : { zeroDeletions: options.zeroDeletions }),
     ...(options.profileOverAllRows === undefined ? {} : { profileOverAllRows: options.profileOverAllRows }),
@@ -274,7 +275,7 @@ export function af3BatchFromA3m(sequence, alignment, options = {}) {
   if (options.dnaUnknownMsaSlot === true) {
     const depth = batch.msa.length / batch.tokens;
     for (let token = 0; token < batch.tokens; token += 1) {
-      if (!batch.isDna[token]) continue;
+      if (!batch.isDna[token] || batch.residueOfToken[token] < 0) continue;   // (a DNA column: not a free DN ligand, OpenDDE 1.1.0)
       for (let row = 0; row < depth; row += 1) if (batch.msa[row * batch.tokens + token] === 30) batch.msa[row * batch.tokens + token] = 31;
     }
   }

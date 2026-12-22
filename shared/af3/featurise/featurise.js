@@ -264,10 +264,14 @@ function proteinLetterAatype(letter) {
 // names it by its own CCD type and one-letter code, not its typed parent - PCA is Q despite its GLU parent
 // (protenix/data/core/parser.py:2789-2830, mol_type from _chem_comp.type: protenix/data/ccd.py get_mol_type;
 // colabfold-cpp 1798678, dcaf5ec)
-function ccdRestype(component) {
+function ccdKind(component) {   // "" for a ligand
   const type = component.type ?? "";
-  if (type.includes("PEPTIDE") && type !== "PEPTIDE-LIKE") return proteinLetterAatype(component.oneLetter);
-  const kind = type.includes("DNA") ? "dna" : type.includes("RNA") ? "rna" : "";
+  if (type.includes("PEPTIDE") && type !== "PEPTIDE-LIKE") return "protein";
+  return type.includes("DNA") ? "dna" : type.includes("RNA") ? "rna" : "";
+}
+function ccdRestype(component) {
+  const kind = ccdKind(component);
+  if (kind === "protein") return proteinLetterAatype(component.oneLetter);
   if (kind === "") return UNK_AATYPE;
   const aatype = component.oneLetter?.length === 1 ? nucleicAatypeFor(kind, component.oneLetter) : null;
   return aatype === null || aatype === undefined || aatype < 0 ? 30 : aatype;
@@ -306,6 +310,19 @@ export function chiralKeysOf(atoms, bonds, from = 0, count = atoms.length) {
   return keys;
 }
 
+// atomworks' sequence encoding of a residue name (rosettafold3's ligandResidueRestype), in this port's restypes - the
+// ones a polymer residue of that name takes: the twenty amino acids, the RNA and DNA nucleotides with their unknowns N
+// and DN, anything else unknown (20)
+function residueNameRestype(code) {
+  const protein = parentLetter(code, "protein");
+  if (protein) return aatypeFor(protein);
+  for (const kind of ["rna", "dna"]) {
+    const letter = parentLetter(code, kind);
+    if (letter) return nucleicAatypeFor(kind, letter);
+  }
+  return code === "N" ? nucleicAatypeFor("rna", "N") : code === "DN" ? nucleicAatypeFor("dna", "N") : UNK_AATYPE;
+}
+
 export function featuriseProtein(sequence, options = {}) {
   const chains = sequence.split(":").filter((chain) => chain.length > 0);
   const joined = chains.join("");
@@ -325,7 +342,24 @@ export function featuriseProtein(sequence, options = {}) {
   // (and AF3's own rule after it: a glycan residue's O1 goes unless it is bonded - glycanO1Leaving)
   const ligands = options.keepLigandLeavingAtoms === true ? leaving?.ligands ?? options.ligands ?? []
     : glycanO1Leaving(chains.length, leaving?.ligands ?? options.ligands ?? [], options.bonds);
-  const ligandTokens = ligands.reduce((sum, ligand) => sum + ligand.atoms.length, 0);
+  // 🔴 THE PROTENIX FAMILY MAKES A FREE STANDARD RESIDUE ONE TOKEN (`ccdRestype`): a ligand whose code is in Protenix's
+  // STD_RESIDUES - the twenty amino acids and UNK, A G C U N, DA DG DC DT DN - and whose CCD type is a polymer's is
+  // tokenised as that residue (protenix tokenizer.py; OpenDDE 1.1.0 and Mol-1 the same): a free DA and A and ALA beside a
+  // protein are three tokens, not 46. A bonded one stays atomised here: one token cannot say which atom the bond is on,
+  // and the bond comes apart (colabfold-cpp b671ae4, the amino acids)
+  const freeResidue = (k) => {
+    const ligand = ligands[k];
+    if (options.ccdRestype !== true || ligand.residues !== undefined || typeof ligand.smiles === "string"
+        || ligand.atoms.length > DENSE) return false;
+    if ((options.bonds ?? []).some((bond) => bond.from.asym === chains.length + k || bond.to.asym === chains.length + k)) {
+      return false;
+    }
+    const code = ligand.code;
+    const standard = ["protein", "rna", "dna"].some((kind) => parentLetter(code, kind))
+      || code === "UNK" || code === "N" || code === "DN";
+    return standard && ccdKind(ligand) !== "";
+  };
+  const ligandTokens = ligands.reduce((sum, ligand, k) => sum + (freeResidue(k) ? 1 : ligand.atoms.length), 0);
 
   // 🔴 A MODIFIED RESIDUE IS ONE TOKEN PER HEAVY ATOM, LIKE A LIGAND, BUT IT
   // LIVES IN THE CHAIN. Measured against AF3: a ten-residue chain with a
@@ -859,7 +893,9 @@ export function featuriseProtein(sequence, options = {}) {
     // scanning L^2 cells per trajectory frame to recover them is the wrong way
     // round when the list is right here.
     // (a span per COMPONENT, each with its own bonds: a writer names and numbers residues by them)
+    const oneToken = freeResidue(index);
     for (const part of partsOf(ligand)) {
+      if (oneToken) { ligandSpans.push({ from: ligandToken, count: 1, code: part.code, bonds: [] }); break; }
       ligandSpans.push({ from: ligandToken + part.from, count: part.count, code: part.code,
                          bonds: ligand.bonds
                            .filter((b) => b.from >= part.from && b.from < part.from + part.count)
@@ -893,6 +929,36 @@ export function featuriseProtein(sequence, options = {}) {
     // chain of several components takes one space EACH, as AF3 gives them.
     const parts = partsOf(ligand);
     const uidOfPart = parts.map(() => space++);
+    if (oneToken) {
+      const token = ligandToken;
+      ligandToken += 1;
+      aatype[token] = ccdRestype(ligand);
+      residueIndex[token] = 1;
+      tokenIndex[token] = token + 1;
+      asymId[token] = asym;
+      entityId[token] = polymerEntities + entity + 1;
+      symId[token] = copy;
+      seqMask[token] = 1;
+      // (its centre a polymer residue's: CB, CA for a glycine, C4 for a purine and C2 for a pyrimidine, else its first
+      // atom)
+      const kind = ccdKind(ligand);
+      const purine = ["A", "G", "DA", "DG"].includes(ligand.code);
+      const centre = kind === "protein" ? (ligand.code === "GLY" ? "CA" : "CB") : purine ? "C4" : "C2";
+      ligand.atoms.forEach((source, k) => {
+        const flat = token * DENSE + k;
+        refMask[flat] = 1;
+        refElement[flat] = source.element;
+        refCharge[flat] = source.charge;
+        refPos[flat * 3] = source.x;
+        refPos[flat * 3 + 1] = source.y;
+        refPos[flat * 3 + 2] = source.z;
+        writeAtomName(refAtomNameChars, flat, source.name, source.element, false);
+        realAtoms.push(flat);
+        if (k === 0 || source.name === centre) pseudoBetaSlot[token] = k;
+      });
+      for (let slot = 0; slot < DENSE; slot += 1) refSpaceUid[token * DENSE + slot] = uidOfPart[0];
+      continue;
+    }
     for (let atom = 0; atom < ligand.atoms.length; atom += 1) {
       const token = ligandToken + atom;
       const source = ligand.atoms[atom];
@@ -906,6 +972,12 @@ export function featuriseProtein(sequence, options = {}) {
           const letter = parentLetter(parts[part].code, kind);
           if (letter) aatype[token] = parentAatype(kind, letter);
         }
+      }
+      // (rosettafold3, `ligandResidueRestype`: atomworks encodes every token's residue NAME through its sequence
+      // encoding, so a free GLU's atoms are GLU, an A's and a DA's their nucleotides' - and the alignment's query row and
+      // profile follow. A SMILES ligand has no residue name: unknown)
+      if (options.ligandResidueRestype === true && typeof ligand.smiles !== "string") {
+        aatype[token] = residueNameRestype(parts[part].code);
       }
       // Every atom of a component is the same residue, so they share its
       // number - AF3 writes 1 for a single-residue ligand, k for a chain's k-th.
@@ -969,9 +1041,9 @@ export function featuriseProtein(sequence, options = {}) {
     ...modifiedSpans.filter((span) => span.oneToken !== true)
       .map((span) => ({ base: span.from, bonds: span.bonds })),
     ...ligands.map((ligand, index) => ({
-      base: polymerTokens + ligands.slice(0, index)
-        .reduce((sum, earlier) => sum + earlier.atoms.length, 0),
-      bonds: ligand.bonds,
+      base: ligandStart[index],
+      // (a one-token free residue's bonds are inside its token)
+      bonds: freeResidue(index) ? [] : ligand.bonds,
     })),
   ];
   // 🔴 AND THE BOND ORDER IS A SECOND PLANE, WHICH NOTHING HERE BUILT. boltz2's
@@ -1424,29 +1496,47 @@ export function featuriseProtein(sequence, options = {}) {
     let chainStart = 0;
     const residueStart = chains.map((chain) => { const at = chainStart; chainStart += chain.length; return at; });
     const atomised = new Set(ligandBonded.map(({ chain, position }) => `${chain}:${position}`));
-    const moves = [];
+    // 🔴 ONE MOVE A RESIDUE, TO THE UNIT OF ITS LAST DECLARED BOND: atomworks' flag_and_reassign_covalent_modifications
+    // walks the bonds in the job's order and each one reassigns the residue's pn_unit, so a cysteine bonded to two
+    // ligands ends in the second's (genuine RoseTTAFold3, CYS bonded at CB and SG, both bond orders) - and is ONE copy
+    // of its entity, where a move per bond counted it twice
+    const target = new Map();
     for (const bond of options.bonds ?? []) {
       const [poly, other] = atomised.has(`${bond.from.asym}:${bond.from.residue}`) ? [bond.from, bond.to] : [bond.to, bond.from];
       if (!atomised.has(`${poly.asym}:${poly.residue}`)) continue;
-      moves.push({ chain: poly.asym, position: poly.residue, ligand: other.asym });
+      const key = `${poly.asym}:${poly.residue}`;
+      target.delete(key);   // (re-inserted: the map's order is each residue's last bond's)
+      target.set(key, { chain: poly.asym, position: poly.residue, ligand: other.asym });
     }
-    // (in chain order: genuine RoseTTAFold3 numbers the moved residues' copies by position, 9yrb's four Asn E72 E108 F72 F108)
-    moves.sort((a, b) => a.chain - b.chain || a.position - b.position);
-    for (const { chain, position, ligand } of moves) {
+    const unitAsym = (ligand) => {   // (the unit it joins: its ligand's asym_id, merged above or not)
+      const ligandAt = ligand - chains.length;
+      return ligandAt >= 0 && ligandAt < ligandStart.length ? asymId[ligandStart[ligandAt]] : ligand + 1;
+    };
+    const moves = [...target.values()].map((move) => ({ ...move, unit: unitAsym(move.ligand) }));
+    // (a moved residue's copy is its unit's rank within its entity, as atomworks ranks pn_unit_iid: by the unit, then in
+    // chain order - genuine RoseTTAFold3 numbers 9yrb's four Asn E72 E108 F72 F108, each in its own unit)
+    moves.sort((a, b) => a.unit - b.unit || a.chain - b.chain || a.position - b.position);
+    for (const { chain, position, unit } of moves) {
       const residue = residueStart[chain] + position - 1;
       const span = modifiedSpans.find((one) => one.residue === residue);
       if (span === undefined) continue;
       const entity = entityId[span.from];
-      const key = `${entity}:${ligand}`;
+      const key = `${entity}:${unit}`;
       if (!newSym.has(key)) {
         let most = 0;
         for (let token = 0; token < tokens; token += 1) if (entityId[token] === entity) most = Math.max(most, symId[token]);
         newSym.set(key, most + 1);
       }
-      const ligandAt = ligand - chains.length;   // (the unit it joins: its ligand's asym_id, merged above or not)
-      asymId.fill(ligandAt >= 0 && ligandAt < ligandStart.length ? asymId[ligandStart[ligandAt]] : ligand + 1, span.from, span.from + span.count);
+      asymId.fill(unit, span.from, span.from + span.count);
       symId.fill(newSym.get(key), span.from, span.from + span.count);
     }
+  }
+  // (rf3's asym_ids are DENSE: atomworks ranks the pn_unit_iids, so a ligand chain merged into another's unit leaves no
+  // hole - the units after it move down one)
+  if (options.atomizeLigandBonded === true) {
+    const ranks = [...new Set(asymId)].sort((a, b) => a - b);
+    const rankOf = new Map(ranks.map((value, at) => [value, at + 1]));
+    for (let token = 0; token < tokens; token += 1) asymId[token] = rankOf.get(asymId[token]);
   }
   const queryRow = Int32Array.from(aatype);
   // 🔴 boltz2 MOVES `aatype` TO UNKNOWN AND LEAVES THE ALIGNMENT ALONE, WHERE
@@ -1477,7 +1567,10 @@ export function featuriseProtein(sequence, options = {}) {
     }
   }
   // (boltz2's query row on a ligand token is its res_type, protein UNK, where AF3 writes the gap: `ligandMsaUnk`)
-  for (let token = polymerTokens; token < tokens; token += 1) queryRow[token] = options.ligandMsaUnk === true ? UNK_AATYPE : MSA_GAP;
+  for (let token = polymerTokens; token < tokens; token += 1) {
+    queryRow[token] = options.ligandResidueRestype === true ? aatype[token]
+      : options.ligandMsaUnk === true ? UNK_AATYPE : MSA_GAP;
+  }
   msa.set(queryRow, 0);
   // ...and again, for the families whose two blocks each contribute it.
   if (duplicateQuery) msa.set(queryRow, tokens);
@@ -1657,11 +1750,12 @@ export function featuriseProtein(sequence, options = {}) {
   for (let token = 0; token < tokens; token += 1) {
     if (ownProfile(token)) profile[token * RESTYPES + queryRow[token]] = 1;
   }
-  // (a ligand token whose query row is UNK has no other row: atomworks pads it, so its profile is UNK's one-hot)
+  // (a ligand token whose query row is UNK has no other row: atomworks pads it, so its profile is UNK's one-hot - or,
+  // under ligandResidueRestype, its query row's one-hot)
   if (options.ligandMsaUnk === true) {
     for (let token = polymerTokens; token < tokens; token += 1) {
       profile.fill(0, token * RESTYPES, (token + 1) * RESTYPES);
-      profile[token * RESTYPES + UNK_AATYPE] = 1;
+      profile[token * RESTYPES + (options.ligandResidueRestype === true ? queryRow[token] : UNK_AATYPE)] = 1;
     }
   }
 
@@ -2052,6 +2146,7 @@ export function featuriseProtein(sequence, options = {}) {
   // (`ccdRestype`; colabfold-cpp dcaf5ec)
   if (options.ccdRestype === true) {
     for (const [k, ligand] of ligands.entries()) {
+      if (freeResidue(k)) continue;   // (one token, typed already)
       for (const part of partsOf(ligand)) {
         if (STANDARD_COMPONENTS[part.code] !== undefined) continue;
         aatype.fill(ccdRestype(ligand.residues === undefined ? ligand : part),
@@ -2075,6 +2170,12 @@ export function featuriseProtein(sequence, options = {}) {
     isRna[token] = kind === "rna" ? 1 : 0;
   }
   for (const span of ligandSpans) isLigand.fill(1, span.from, span.from + span.count);
+  ligands.forEach((ligand, k) => {   // (a free residue has a residue's frame, and its kind's flag)
+    if (!freeResidue(k)) return;
+    isLigand[ligandStart[k]] = 0;
+    isDna[ligandStart[k]] = ccdKind(ligand) === "dna" ? 1 : 0;
+    isRna[ligandStart[k]] = ccdKind(ligand) === "rna" ? 1 : 0;
+  });
   for (const span of modifiedSpans) isModified.fill(1, span.from, span.from + span.count);
 
   function unresolvedMask() {
@@ -2130,6 +2231,7 @@ export function featuriseProtein(sequence, options = {}) {
       for (const key of CHIRAL_KEYS[code] ?? []) emit(key, where);
     });
     ligands.forEach((ligand, k) => {
+      if (freeResidue(k)) return;
       const whole = (options.ligands ?? [])[k] ?? ligand;
       const placedParts = partsOf(ligand), wholeParts = partsOf(whole);
       wholeParts.forEach((part, p) => {
