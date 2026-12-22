@@ -255,6 +255,29 @@ export function af3BatchFromA3m(sequence, alignment, options = {}) {
   // 🔴 THE JOB'S POCKET AND CONTACT CONSTRAINTS, built on the finished batch as the family's own featuriser builds them,
   // or refused by a family trained on neither (constraints.js). `constraints` are resolved: asym numbers, not letters.
   applyConstraints(batch, options.constraints, options.constraintFamily ?? null, options.modelName);
+  // 🔴 OpenDDE WITH NO ALIGNMENT (make_dummy_feature, both releases): the query row is argmax(restype) and the profile
+  // the restype one-hot - a CCD-typed ligand's class included (A3P's atoms read RNA A, 22), where the featuriser's
+  // query row keeps the chain's letter and a ligand UNK. Measured against OpenDDE 1.1.0 and 2.0.0 (colabfold-cpp #52,
+  // af3_export.h). An alignment takes the MSA pool as before.
+  if (options.restypeQueryWithoutMsa === true && (alignment === null || alignment === undefined)) {
+    const width = batch.profile.length / batch.tokens;
+    for (let token = 0; token < batch.tokens; token += 1) {
+      batch.msa[token] = batch.aatype[token];
+      batch.profile.fill(0, token * width, (token + 1) * width);
+      batch.profile[token * width + batch.aatype[token]] = 1;
+    }
+  }
+  // 🔴 AND UNKNOWN DNA IN THE MSA IS SLOT 31, NOT 30 (Protenix-2, Mol-1, OpenDDE): their alphabet keeps DN (30) apart
+  // from RNA's N (25), and the converted one-hot puts DN at 31 - an unused slot of AF3's 32 - where AF3 folds both
+  // into 30. The profile and the restype stay at 30 (31 classes; both unknowns still share it there). After the fill
+  // above, as protenix_pool.h protenixMsaDnaUnknown runs after it.
+  if (options.dnaUnknownMsaSlot === true) {
+    const depth = batch.msa.length / batch.tokens;
+    for (let token = 0; token < batch.tokens; token += 1) {
+      if (!batch.isDna[token]) continue;
+      for (let row = 0; row < depth; row += 1) if (batch.msa[row * batch.tokens + token] === 30) batch.msa[row * batch.tokens + token] = 31;
+    }
+  }
   // 🔴 HOW MANY ROWS A TRUNK PASS READS (AF3's num_msa), drawn afresh each pass from the pool above by the trunk
   // (shared/af3/msa-draw.js). The pool no longer depends on the seed or on this number; the trunk's draw does.
   batch.numMsa = options.maxSequences ?? options.msaDepth ?? 1024;   // (OpenDDE: its dialect's msaDepth, 1280)

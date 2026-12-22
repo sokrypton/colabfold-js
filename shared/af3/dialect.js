@@ -866,7 +866,12 @@ export const PROTENIX2 = Object.freeze({
   confidenceGlobalNorm: false,
   chiralCentres: false,
   confidenceCaDgram: false,
-  dedupeSelfMsa: true,
+  // 🔴 BUT GENUINE PROTENIX (v2.0.0) AND MOL-1 KEEP THE QUERY TWICE with no alignment: RawMsa puts the query in the
+  // empty paired AND the empty unpaired block, and only cleanup_unpaired_features - run when there are distinct
+  // proteins to pair - drops the copy, as stock AlphaFold 3 does (af3QueryOnlyPairing below). Measured 2026-12-22
+  // through protenix's own InferenceMSAFeaturizer: a monomer and a homodimer 2 rows, a heterodimer 1 (colabfold-cpp #52).
+  // The "ONE" counted above was af3-any-model's port of it, not Protenix.
+  dedupeSelfMsa: false,
   dropTerminalAtoms: false,
   atomizedElementNames: false,
   atomizedUnknownRestype: false,
@@ -1956,8 +1961,13 @@ export function featuriserDialect(dialect) {
     dropTerminalAtoms: dialect.dropTerminalAtoms,
     dedupeSelfMsa: dialect.dedupeSelfMsa,
     ccdRestype: dialect.ccdRestype,
-    // (stock AlphaFold 3's query-only alignment: a heteromer pairs and drops the unpaired copy - batch.js)
-    af3QueryOnlyPairing: dialect === ALPHAFOLD3,
+    // (stock AlphaFold 3's query-only alignment: a heteromer pairs and drops the unpaired copy - batch.js; Protenix and
+    // Mol-1 the same, cleanup_unpaired_features - colabfold-cpp #52)
+    af3QueryOnlyPairing: dialect === ALPHAFOLD3 || dialect === PROTENIX2 || dialect === MOL1,
+    // (the Protenix lineage's MSA alphabet keeps unknown DNA (DN) apart from unknown RNA: its one-hot slot 31 - batch.js)
+    dnaUnknownMsaSlot: dialect === PROTENIX2 || dialect === MOL1 || dialect === OPENDDE,
+    // (OpenDDE with no alignment: make_dummy_feature's query row and profile are the restype itself - batch.js)
+    restypeQueryWithoutMsa: dialect === OPENDDE,
     nativeNonproteinMsa: dialect.nativeNonproteinMsa,
     atomizedElementNames: dialect.atomizedElementNames,
     atomizedUnknownRestype: dialect.atomizedUnknownRestype,
