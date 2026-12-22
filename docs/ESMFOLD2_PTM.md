@@ -45,13 +45,17 @@ vendor's own atomised branch is explicit -
 `TokenInfo(res_type=PROTEIN_UNK_RES_TYPE, input_id=DNA_RNA_LIGAND_INPUT_ID)` -
 so **22 and 24**, where this port wrote 17 (SER) and its ESM id.
 
-🔴 **AND 24 IS NOT WHAT THE RESTYPE TABLE GIVES, WHICH IS THE SUBTLE HALF.**
-`AATYPE_TO_ESM_ID` maps the unknown restype to `<unk>` (3) *deliberately*: an
-`X` written in a sequence is a residue nobody has identified and the tower was
-trained to see `<unk>` there. An atomised residue is not that - it is a row of
-single ATOMS, and the tower sees what it sees for a ligand. Two unknowns, two
-tokens; the fix cannot be one lookup, and the note on that table stays true of
-its own case.
+🔴 **AND AN `X` IN A SEQUENCE IS 24 TOO - THIS SECTION ONCE SAID 3, AND THAT WAS
+WRONG.** It claimed `AATYPE_TO_ESM_ID` maps the unknown restype to `<unk>` (3)
+*deliberately*, because an `X` is a residue nobody identified. Stock disagrees
+on both paths (2026-12-22, esm 3.4.1): the tokenizer encodes `ACXDE` as
+`[0, 5, 23, 24, 13, 9, 2]` - `X` IS token 24 in the ESM vocabulary, and 3 is
+`<unk>` - and `prepare_input.py:177-184` sends any residue absent from
+`PROTEIN_3TO1` (UNK included) to `DNA_RNA_LIGAND_INPUT_ID`, also 24. FastPLMs'
+`esmfold2_prepare_input.py:249-257` does the same. So an unknown residue and an
+atomised one share an id after all; what still differs is the RESTYPE (an
+atomised residue's tokens are `PROTEIN_UNK_RES_TYPE`, 22). Fixed in
+colabfold-cpp #62 and colabfold-js #8 (Kieran Didi's #58/#8).
 
 🔴 **AND THE SECOND HALF OF SOKRYPTON'S BOND FIX APPLIED AFTER ALL.** This port
 already symmetrised, so the block counts matched - but the peptide bonds tying
