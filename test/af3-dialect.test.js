@@ -77,6 +77,8 @@ describe("the dialect table", () => {
       // (its chains one entity on their letters alone, whatever their kind or modifications - colabfold-cpp f452061)
       "entityKey",
       "keepLigandLeavingAtoms", "keysUidFromQueriesLayout", "mainMsaCap", "maskPaddedKeys", "modifiedLeavingAtEnds",
+      // ...and selenomethionine atomised as any modified residue (its tokeniser)
+      "mseResidue",
       "padSingleCondUnknownDna", "perAtomHeadsByRank", "symmetriseBonds", "templateGapWhereNoAtoms", "templateModified",
       // (this port's template reading for every family but stock AF3, until each is held to its own featuriser)
       "templateResolvedOnly", "templateUncoveredChainGap",
@@ -150,6 +152,7 @@ describe("the dialect table", () => {
       // 🔴 1,280 MSA ROWS A PASS (its msa_depth, config/data.py), not AF3's 1,024 (2026-12-04)
       "msaDepth",
       "msaUpdateBeforeOuterProduct",
+      "mseResidue",   // (selenomethionine read as methionine: protenix's mse_to_met)
       "nativeNonproteinMsa",
       "padSingleCondUnknownDna",
       // 🔴 WHERE THE ATOM KEY WINDOW SITS, WHICH IS NOT WHETHER ITS PADDED

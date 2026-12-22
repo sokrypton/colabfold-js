@@ -1355,8 +1355,10 @@ async function foldHolding(device, batch, weights, options, held) {
     }
     return new Af3ConfidenceHeadGpu(device, options.confidencePrecision ?? {}).run({
       tokens, dense, seqMask, pair: trunk.pair, single: trunk.single, targetFeat, pseudoBeta,
-      // (the chains AF3's interface TM term is keyed on: chain_pair_iptm, chain_ptm)
-      asymId: batch.asymId,
+      // (the chains AF3's interface TM term is keyed on: chain_pair_iptm, chain_ptm - the JOB's chains, in job order:
+      // rf3's model asym merges bonded ligand chains into one unit, so a per-chain row is read off outputAsymId, as
+      // cuda/af3's confidence head does)
+      asymId: batch.outputAsymId ?? batch.asymId,
       // ...the trunk's own pair, copied on the device rather than uploaded
       // again. Not on OpenDDE's path: its expander has already released it.
       ...(finalPair === undefined || structural !== undefined ? {} : {
@@ -1575,10 +1577,10 @@ async function foldHolding(device, batch, weights, options, held) {
     // away. They are reduced to a tm term in the readout now (see
     // `tmTokens` above), and the only head left without one is a model with
     // no confidence head at all - where `scores` itself is absent.
-    const asymId = batch.asymId;
+    const asymId = batch.outputAsymId ?? batch.asymId;   // (the job's chains: see the confidence head's call)
     // 🔴 THE ANCHORS ARE THE TOKENS WITH FRAMES, AlphaFold 3's pae_single_mask:
-    // an ion's row aligns nothing (tokenFrameMask).
-    const frame = tokenFrameMask({ tokens, dense, isLigand: batch.isLigand, asymId,
+    // an ion's row aligns nothing (tokenFrameMask) - over the model's units, as cuda/af3/src/frames.cuh.
+    const frame = tokenFrameMask({ tokens, dense, isLigand: batch.isLigand, asymId: batch.asymId,
       residueIndex: batch.residueIndex, refPos: batch.refPos, refMask: batch.refMask });
     tokenFrame = frame;
     if (scores.tmAdjusted !== undefined) {

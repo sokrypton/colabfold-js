@@ -324,6 +324,22 @@ function residueNameRestype(code) {
 }
 
 export function featuriseProtein(sequence, options = {}) {
+  // 🔴 SELENOMETHIONINE AS EACH FAMILY'S OWN FEATURISER READS IT (`mseResidue`): Boltz-2, IntelliFold-2, Protenix-2,
+  // Mol-1 and OpenDDE rename it MET on reading (protenix parser.py mse_to_met, boltz's parser) - an unmodified
+  // methionine; RoseTTAFold3, Chai-1 and OpenFold3 atomise it as any modified residue; AlphaFold 3 folds it as one
+  // methionine token with its selenium in SD's place (null), which is not written yet and refused rather than approximated
+  const mse = (options.modifications ?? []).some((mod) => mod.code === "MSE");
+  if (mse && options.mseResidue === null) {
+    throw new Error("MSE is not supported yet for AlphaFold 3, which folds it as one methionine token with its "
+      + "selenium in SD's place");
+  }
+  if (mse && options.mseResidue === "met") {
+    const renamed = options.modifications.filter((mod) => mod.code === "MSE");
+    const sd = (end) => (end.atom === "SE" && renamed.some((mod) => mod.chain === end.asym && mod.position === end.residue)
+      ? { ...end, atom: "SD" } : end);   // (a declared bond to its selenium is to methionine's SD)
+    options = { ...options, modifications: options.modifications.filter((mod) => mod.code !== "MSE"),
+                bonds: (options.bonds ?? []).map((bond) => ({ ...bond, from: sd(bond.from), to: sd(bond.to) })) };
+  }
   const chains = sequence.split(":").filter((chain) => chain.length > 0);
   const joined = chains.join("");
   // How many RESIDUES the polymers hold. It used to be the token count too,
@@ -337,7 +353,7 @@ export function featuriseProtein(sequence, options = {}) {
   // (protenix and OpenDDE: the leaving group at each declared bond goes before tokenising - declared-leaving.js)
   const leaving = options.declaredBondLeavingAtoms === true
     ? declaredBondLeaving(chains, chains.map((_, k) => options.chainKinds?.[k] ?? "protein"), options.modifications,
-      options.ligands ?? [], options.bonds)
+      options.ligands ?? [], options.bonds, options.bondedLigandLeavingAll === true)
     : null;
   // (and AF3's own rule after it: a glycan residue's O1 goes unless it is bonded - glycanO1Leaving)
   const ligands = options.keepLigandLeavingAtoms === true ? leaving?.ligands ?? options.ligands ?? []

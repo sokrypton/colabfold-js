@@ -146,6 +146,7 @@ export function af3BatchFromA3m(sequence, alignment, options = {}) {
     ...(options.unresolvedLeavingAtoms === undefined ? {} : { unresolvedLeavingAtoms: options.unresolvedLeavingAtoms }),
     ...(options.ligandMsaUnk === undefined ? {} : { ligandMsaUnk: options.ligandMsaUnk }),
     ...(options.ligandResidueRestype === undefined ? {} : { ligandResidueRestype: options.ligandResidueRestype }),
+    ...(options.mseResidue === undefined ? {} : { mseResidue: options.mseResidue }),
     ...(options.proteinOnlyMsa === undefined ? {} : { proteinOnlyMsa: options.proteinOnlyMsa }),
     ...(options.zeroDeletions === undefined ? {} : { zeroDeletions: options.zeroDeletions }),
     ...(options.profileOverAllRows === undefined ? {} : { profileOverAllRows: options.profileOverAllRows }),

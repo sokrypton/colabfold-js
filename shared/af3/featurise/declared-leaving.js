@@ -68,10 +68,11 @@ function withoutAtoms(ligand, drop) {
  * @param modifications featuriseProtein's `modifications` ({chain, position, ...component})
  * @param ligands featuriseProtein's `ligands`
  * @param bonds the declared bonds ({from, to}: {asym, residue, atom})
+ * @param allOfBondedLigand a ligand any bond names loses every leaving atom (esmfold2)
  * @returns {{ligands: object[], terminalDropped: Set<string>}} the ligands without their leaving groups, and the
  *   "chain:index" (index from 0) of each chain-end residue whose terminal atom goes
  */
-export function declaredBondLeaving(chains, chainKinds, modifications, ligands, bonds) {
+export function declaredBondLeaving(chains, chainKinds, modifications, ligands, bonds, allOfBondedLigand = false) {
   const count = new Map();
   for (const bond of bonds ?? []) {
     for (const end of [bond.from, bond.to]) {
@@ -88,6 +89,12 @@ export function declaredBondLeaving(chains, chainKinds, modifications, ligands, 
     if (asym >= chains.length) {
       const ligand = ligands[asym - chains.length];
       if (ligand === undefined) continue;
+      // (esmfold2, `bondedLigandLeavingAll`: esm's tokenize_ligand_ccd drops every CCD leaving atom of a ligand chain any
+      // covalent bond names - CAC bonded at AS keeps AS C1 C2, both oxygens gone)
+      if (allOfBondedLigand) {
+        ligand.atoms.forEach((one, k) => { if (one.leaving === true) dropOf[asym - chains.length].add(k); });
+        continue;
+      }
       const parts = ligand.residues ?? [{ from: 0, count: ligand.atoms.length }];
       const part = parts.length === 1 ? parts[0] : parts[residue - 1];
       if (part === undefined) continue;

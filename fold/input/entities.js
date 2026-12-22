@@ -495,11 +495,6 @@ export function modificationProblem(modification, sequence) {
   if (!/^[A-Z0-9]{1,5}$/.test(code)) {
     return "A CCD code is 1-5 letters or digits, like SEP or PTR";
   }
-  if (code === "MSE") {
-    // Better said here than discovered as a wrong token count later.
-    return "MSE is not supported yet: AF3 treats it as methionine rather than "
-      + "as a modified residue";
-  }
   if (!Number.isInteger(modification.position) || modification.position < 1) {
     return "A position is a whole number, counting from 1";
   }
