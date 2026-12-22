@@ -46,7 +46,7 @@ import { ONE_TARGET, PRELUDE, sized, memoSource } from "../../runtime/execution.
 import { conditionedTransition } from "./transformer.js";
 import { layerNorm } from "../../kernels/layer-norm.js";
 import { linear } from "../../kernels/linear.js";
-import { singleCondPadding, singleCondSource } from "../../../shared/af3/dialect.js";
+import { singleCondPadding, singleCondSource, singleCondTail } from "../../../shared/af3/dialect.js";
 import { sumSource } from "./atom-attention.js";
 
 /** @typedef {import("../../runtime/storage.js").Tensor} Tensor */
@@ -100,8 +100,10 @@ export function noiseEmbedding(scaledNoiseLevel, weight, bias) {
  * `singleCondPadding` rather than arithmetic so that the CPU reference and the
  * generated WGSL below cannot express it differently".
  */
-const singleConcatSourceUncached = (rows, leftWidth, rightWidth, padding) => {
-  const width = leftWidth + rightWidth + padding.length;
+const singleConcatSourceUncached = (rows, leftWidth, rightWidth, padding, tail = 0) => {
+  // (tail: the right tensor's last columns fill the padded ones rather than zeros - singleCondTail)
+  const width = leftWidth + rightWidth + padding.length - tail;
+  const fill = tail === 0 ? null : leftWidth + rightWidth - tail;
   // The per-channel source, resolved on the host from `singleCondSource` and
   // written out as one branch per RUN of channels that read the same tensor at
   // the same offset, so nothing here can disagree with it.
@@ -110,7 +112,7 @@ const singleConcatSourceUncached = (rows, leftWidth, rightWidth, padding) => {
   // it - the first diffusion step of every fold hung the tab.
   const runs = [];
   for (let channel = 0; channel < width; channel += 1) {
-    const source = singleCondSource(padding, channel);
+    const source = singleCondSource(padding, channel, fill);
     const tex = source < 0 ? null : source < leftWidth ? "left" : "right";
     const offset = tex === null ? 0 : (tex === "left" ? source : source - leftWidth) - channel;
     const last = runs[runs.length - 1];
@@ -361,9 +363,10 @@ export function diffusionConditioning(execution, call) {
   // ...and the trunk single with target_feat.
   const trunkSingleChannels = w.trunkSingleChannels ?? seqChannels;
   const targetFeatWidth = w.targetFeatWidth;
-  const padding = singleCondPadding({ padSingleCondUnknownDna: call.padUnknownDna },
-    trunkSingleChannels);
-  const singleWidth = trunkSingleChannels + targetFeatWidth + padding.length;
+  const flags = { padSingleCondUnknownDna: call.padUnknownDna, targetDnClass: call.targetDnClass === true };
+  const padding = singleCondPadding(flags, trunkSingleChannels);
+  const tail = singleCondTail(flags);
+  const singleWidth = trunkSingleChannels + targetFeatWidth + padding.length - tail;
   if (w.singleCondInitialNormScale.elements !== singleWidth) {
     throw new Error(
       `af3 diffusion conditioning: the single concatenation is ${singleWidth} channels`
@@ -371,7 +374,7 @@ export function diffusionConditioning(execution, call) {
   }
   const features1d = execution.allocate(tokens * singleWidth, "af3.diffcond.features1d");
   execution.dispatch({
-    source: singleConcatSource(tokens, trunkSingleChannels, targetFeatWidth, padding),
+    source: singleConcatSource(tokens, trunkSingleChannels, targetFeatWidth, padding, tail),
     output: features1d,
     inputs: { leftTex: trunkSingle, rightTex: targetFeat },
     label: `af3.diffcond.concat1d:${tokens}x${singleWidth}`,

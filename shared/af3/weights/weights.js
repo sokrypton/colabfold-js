@@ -1112,6 +1112,19 @@ export async function trunkWeights(store, pairformerBlocks, msaBlocks, options =
     throw new Error(`this bundle ${bundle.pairMixerBlocks > 0 ? "carries" : "does not carry"} a PairMixer stack`
       + " (trunk_pairmixer) and its dialect says otherwise");
   }
+  // 🔴 Protenix-2, Mol-1 and OpenDDE read a 449-wide target_feat (dialect.targetDnClass: the DNA unknown's restype
+  // and profile at 447 and 448), from projections tools/export_af3_model.py joins two rows onto. A bundle exported
+  // before those rows existed reads 447 and would fold every DNA unknown as RNA's: refused, as the native ports refuse
+  // the blob it came from.
+  const [targetFeatWidth] = dims(store, `${EVO}/extra_msa_target_feat/weights`);
+  if (dialect.targetDnClass === true && targetFeatWidth !== 449) {
+    throw new Error(`${store.manifest.model.name} reads a 449-wide target_feat and this bundle's projections`
+      + ` are ${targetFeatWidth} wide: it predates the DNA-unknown rows. Re-export it from the current blob`
+      + " (tools/export_af3_model.py)");
+  }
+  if (dialect.targetDnClass !== true && targetFeatWidth === 449) {
+    throw new Error("this bundle's target_feat projections are 449 wide (the DNA-unknown rows) and its dialect reads 447");
+  }
   const pairformer = [];
   for (let index = 0; index < pairformerBlocks; index += 1) {
     pairformer.push(await pairformerBlockWeights(store, index,

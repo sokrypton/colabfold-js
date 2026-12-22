@@ -377,9 +377,54 @@ def stock_fourier_constants():
             np.asarray(noise_level_embeddings._BIAS, dtype=np.float32))
 
 
+# 🔴 THE DNA UNKNOWN'S TWO ROWS. Protenix-2, Mol-1 and OpenDDE keep a DNA unknown (DN) apart from the nucleic unknown
+# AlphaFold 3 shares between RNA and DNA (30), so their target_feat is 449 wide (shared/af3/dialect.js targetDnClass;
+# cpu/af3/diffusion/atom-encoder.js targetFeatures). af3-any-model's converters keep each target_feat projection's 447
+# rows as `weights` and the DN rows beside them as `protenix_dn` / `opendde_dn`, and its params.py joins them at load
+# (_restore_protenix_dn_rows, _restore_opendde_dn_rows) - as this does, so the bundle's projections are 449 rows (and
+# OpenDDE's role embedding 449 columns) and every width the page reads off them says so. A blob from before those
+# records is refused, as the native ports and af3-any-model refuse it: no stand-in rows.
+EVO = "diffuser/evoformer"
+CONFIDENCE = "diffuser/confidence_head"
+EXPANDER = "diffuser/structural_token_expander"
+DN_ROWS = {
+    "protenix_dn": [f"{EVO}/{k}" for k in ("single_activations", "left_single", "right_single", "extra_msa_target_feat")]
+                   + [f"{CONFIDENCE}/~_embed_features/{side}_target_feat_project" for side in ("left", "right")],
+    "opendde_dn": [f"{EVO}/single_activations", f"{EVO}/extra_msa_target_feat",
+                   f"{CONFIDENCE}/linear_no_bias_s1", f"{CONFIDENCE}/linear_no_bias_s2"],
+}
+DN_RECORD = {"protenix2": "protenix_dn", "mol1": "protenix_dn", "opendde": "opendde_dn"}
+
+
+def join_dn_rows(records, model: str):
+    record = DN_RECORD.get(model)
+    if record is None:
+        return records
+    by = {(scope, name): array for scope, name, array in records}
+    scopes = DN_ROWS[record] + ([EXPANDER] if record == "opendde_dn" else [])
+    present = [(scope, record) in by for scope in scopes]
+    if not any(present):
+        raise SystemExit(f"{model} reads a 449-wide target_feat and this blob has no DNA-unknown rows ({record}):"
+                         f" it predates them. Fetch the current {model} blob from af3-any-model")
+    if not all(present):
+        raise SystemExit(f"this {model} blob has DNA-unknown rows ({record}) for {sum(present)} of its"
+                         f" {len(scopes)} target_feat projections: an incomplete conversion")
+    for scope in DN_ROWS[record]:
+        weights, dn = by[(scope, "weights")], by.pop((scope, record))
+        if weights.shape[0] != 447 or dn.shape != (2, weights.shape[1]):
+            raise SystemExit(f"{scope}: {weights.shape} and {record} {dn.shape} are not a 447-row projection and its two rows")
+        by[(scope, "weights")] = np.concatenate([weights, dn], axis=0).astype(weights.dtype)
+    if record == "opendde_dn":
+        roles, dn = by[(EXPANDER, "single_input_role_embedding")], by.pop((EXPANDER, record))
+        if roles.shape[1] != 447 or dn.shape != (roles.shape[0], 2):
+            raise SystemExit(f"{EXPANDER}: {roles.shape} and {record} {dn.shape} are not a 447-column embedding and its two")
+        by[(EXPANDER, "single_input_role_embedding")] = np.concatenate([roles, dn], axis=1).astype(roles.dtype)
+    return [(scope, name, by[(scope, name)]) for scope, name, _ in records if (scope, name) in by]
+
+
 def export(blob_path: str, out_dir: Path, include: tuple[str, ...],
            model: str) -> int:
-    records = read_blob(blob_path)
+    records = join_dn_rows(read_blob(blob_path), model)
     # ...synthesised only when the checkpoint has none, so a trained embedding
     # is never overwritten by the constants.
     if not any(scope == FOURIER_SCOPE and name in FOURIER_LEAVES

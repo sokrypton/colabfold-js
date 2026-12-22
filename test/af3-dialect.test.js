@@ -161,11 +161,15 @@ describe("the dialect table", () => {
       "pairInitFromSingle",
       "perBlockAtomPairLayerNorm",
       // (each chain padded with zero template slots after its own: protenixSlotPadding, colabfold-cpp 90d6a17)
-      "perBlockPairLayerNorm", "protenixConformers", "protenixTemplateSlots", "protenixUnpairedMsa", "sampler",
+      "perBlockPairLayerNorm", "protenixConformers",
+      // 🔴 A DNA UNKNOWN KEPT APART FROM RNA's: MSA slot 31, and target_feat 449 wide (af3-any-model's
+      // PROTENIX_DN_CLASS and TARGET_DN_CLASS, weights-dn-quant)
+      "protenixDnClass",
+      "protenixTemplateSlots", "protenixUnpairedMsa", "sampler",
       "splitPairConditioning",
       "structuralTokens",
       "swapTransposedBias",
-      "symmetriseBonds", "templateModified", "templateResolvedOnly", "templateUncoveredChainGap",
+      "symmetriseBonds", "targetDnClass", "templateModified", "templateResolvedOnly", "templateUncoveredChainGap",
       // 🔴 EACH CENTRED CONFORMER MOVED BY U(-1, 1) PER AXIS, protenix's inference augmentation (af3-any-model 345cb11)
       "translateConformers",
     ]);

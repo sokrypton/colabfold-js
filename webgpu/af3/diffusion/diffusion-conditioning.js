@@ -48,7 +48,7 @@ const CONDITIONING_STEP_WORK = 4e9;
 const STATIC_UPLOADS = new WeakMap();
 import { residentWeightBuffer } from "../../runtime/resident.js";
 import { deviceTuning, shapedKnob } from "../../runtime/device-profile.js";
-import { singleCondPadding, singleCondPaddingWgsl } from "../../../shared/af3/dialect.js";
+import { singleCondPadding, singleCondPaddingWgsl, singleCondTail } from "../../../shared/af3/dialect.js";
 import { createTransitionShader, packTransitionWeights, transitionRowTile, transitionWidth }
   from "../trunk/transition.js";
 
@@ -182,11 +182,11 @@ export function relativeColumnSums(scale, projection, pairChannels, outChannels)
 
 export function createConditioningShaders(shape, offsets) {
   const { tokens, pairChannels, seqChannels, trunkSingleChannels, targetFeatWidth, noiseChannels,
-          padding, split = false, projectedRelpos = false, singleBias = false,
+          padding, tail = 0, split = false, projectedRelpos = false, singleBias = false,
           trunkPairChannels = pairChannels } = shape;
   const pairs = tokens * tokens;
   const pairWidth = pairChannels + RELATIVE_WIDTH;
-  const singleWidth = trunkSingleChannels + targetFeatWidth + padding.length;
+  const singleWidth = trunkSingleChannels + targetFeatWidth + padding.length - tail;
 
   const pairInitial = `
 const TOKENS: u32 = ${tokens}u;
@@ -353,7 +353,7 @@ fn reduce_sum(local: u32, value: f32) -> f32 {
 fn feature(token: u32, index: u32) -> f32 {
   if (index < C_TRUNK_SEQ) { return trunk_single[token * C_TRUNK_SEQ + index]; }
   var source = index;
-${singleCondPaddingWgsl(padding)}  return target_feat[token * TARGET_WIDTH + source - C_TRUNK_SEQ];
+${singleCondPaddingWgsl(padding, tail === 0 ? null : targetFeatWidth - tail)}  return target_feat[token * TARGET_WIDTH + source - C_TRUNK_SEQ];
 }
 
 @compute @workgroup_size(64)
@@ -761,6 +761,7 @@ export class Af3DiffusionConditioningGpu {
     const prepared = prepareWeights(weights);
     const noisePacked = prepared.noisePacked;
     const padding = singleCondPadding(dialect, trunkSingleChannels);
+    const tail = singleCondTail(dialect);
     // 🔴 THE TRUNK PAIR'S WIDTH IS NOT THE CONDITIONING'S under the split
     // dialect - OpenDDE hands 384 channels to a 128-channel conditioning - so
     // the two are separate here and the cache key carries both.
@@ -776,14 +777,14 @@ export class Af3DiffusionConditioningGpu {
     const singleBias = weights.singleCondInitialProjectionBias != null;
     const shape = { tokens, pairChannels, seqChannels, trunkSingleChannels,
                     targetFeatWidth, noiseChannels, singleBias,
-                    padding, split, projectedRelpos, trunkPairChannels };
+                    padding, tail, split, projectedRelpos, trunkPairChannels };
     const sources = createConditioningShaders(shape, noisePacked.offsets);
     const base = `af3-diffcond:${tokens}:${pairChannels}:${seqChannels}:${targetFeatWidth}`
       // 🔴 THE MODE IS IN THE KEY. Two of the three shapes can produce the same
       // dimensions with different kernels, and a cache indexed on dimensions
       // alone would hand one caller the other's - the collision this repository
       // has now paid for four times.
-      + `:${noiseChannels}:${padding.join(",")}:${split ? trunkPairChannels : 0}`
+      + `:${noiseChannels}:${padding.join(",")}${tail ? `t${tail}` : ""}:${split ? trunkPairChannels : 0}`
       + `:${projectedRelpos ? `pr${trunkPairChannels}` : ""}`
       + `:ts${trunkSingleChannels}${singleBias ? ":sb" : ""}`;
     // Every pipeline here is ASKED FOR before any is awaited, so the browser
@@ -865,7 +866,7 @@ export class Af3DiffusionConditioningGpu {
     // `feature()` body while every dimension in the key stays put - the one
     // shape a shader cache cannot see.
     const padding = singleCondPadding(input.dialect, trunkSingleChannels);
-    const singleWidth = trunkSingleChannels + targetFeatWidth + padding.length;
+    const singleWidth = trunkSingleChannels + targetFeatWidth + padding.length - singleCondTail(input.dialect);
     if (weights.singleCondInitialNormScale.length !== singleWidth) {
       throw new Error(`single conditioning is ${singleWidth} channels but its `
         + `LayerNorm scale is ${weights.singleCondInitialNormScale.length}; `

@@ -92,6 +92,12 @@ export const ALPHAFOLD3 = Object.freeze({
   // (the Protenix family's restype from a component's own CCD type and one-letter code, its query row the letter
   // typed, a CCD non-polymer cap's links kept, a ligand typed by its letter: featurise.js ccdRestype)
   ccdRestype: false,
+  // (target_feat 449 wide - Protenix-2, Mol-1 and OpenDDE keep a DNA unknown apart from AF3's shared nucleic unknown
+  // (30): on a DNA token its restype and profile entries MOVE to columns 447 and 448, which the bundle's joined DN rows
+  // read and which fill the diffusion's two padded columns - atom-encoder.js targetFeatures, af3-any-model's
+  // TARGET_DN_CLASS; and the same DNA unknown is MSA slot 31, not 30 - batch.js, its PROTENIX_DN_CLASS)
+  targetDnClass: false,
+  protenixDnClass: false,
   intellifold2Conformers: false,   // (intellifold2-conformers.js: its CCD cache's Computed conformer a residue type)
   canonicalSmilesNames: false,   // (canon-rank.js: a SMILES ligand's atoms named element + RDKit canonical rank, boltz's rule)
   // OpenDDE's and protenix's inference augmentation: each centred conformer moved by U(-1, 1) per axis (featurise.js)
@@ -419,6 +425,8 @@ export const OPENBIND0 = Object.freeze({
   boltz2ConformerSets: false,   // (boltz2-conformer-sets.js: one of its ten stored a residue, from the seed)
   rdkitCcdBonds: false,
   ccdRestype: false,
+  targetDnClass: false,
+  protenixDnClass: false,
   intellifold2Conformers: false,   // (intellifold2-conformers.js: its CCD cache's Computed conformer a residue type)
   canonicalSmilesNames: false,   // (canon-rank.js: a SMILES ligand's atoms named element + RDKit canonical rank, boltz's rule)
   translateConformers: "normal",   // (AF3's random_augmentation, atomworks' and OpenFold3's: each conformer centred, uniformly rotated, N(0, 1) per axis)
@@ -616,6 +624,8 @@ export const OPENDDE = Object.freeze({
   boltz2ConformerSets: false,   // (boltz2-conformer-sets.js: one of its ten stored a residue, from the seed)
   rdkitCcdBonds: false,
   ccdRestype: true,
+  targetDnClass: true,
+  protenixDnClass: true,
   intellifold2Conformers: false,   // (intellifold2-conformers.js: its CCD cache's Computed conformer a residue type)
   canonicalSmilesNames: false,   // (canon-rank.js: a SMILES ligand's atoms named element + RDKit canonical rank, boltz's rule)
   translateConformers: true,
@@ -942,6 +952,8 @@ export const PROTENIX2 = Object.freeze({
   boltz2ConformerSets: false,   // (boltz2-conformer-sets.js: one of its ten stored a residue, from the seed)
   rdkitCcdBonds: false,
   ccdRestype: true,
+  targetDnClass: true,
+  protenixDnClass: true,
   intellifold2Conformers: false,   // (intellifold2-conformers.js: its CCD cache's Computed conformer a residue type)
   canonicalSmilesNames: false,   // (canon-rank.js: a SMILES ligand's atoms named element + RDKit canonical rank, boltz's rule)
   translateConformers: true,
@@ -1200,6 +1212,8 @@ export const BOLTZ2 = Object.freeze({
   // c2b9fb3, boltz 2.2.1 schema.py:766)
   rdkitCcdBonds: true,
   ccdRestype: false,
+  targetDnClass: false,
+  protenixDnClass: false,
   intellifold2Conformers: false,   // (intellifold2-conformers.js: its CCD cache's Computed conformer a residue type)
   canonicalSmilesNames: true,   // (canon-rank.js: a SMILES ligand's atoms named element + RDKit canonical rank, boltz's rule)
   translateConformers: false,
@@ -1334,6 +1348,8 @@ export const INTELLIFOLD2 = Object.freeze({
   boltz2ConformerSets: false,   // (boltz2-conformer-sets.js: one of its ten stored a residue, from the seed)
   rdkitCcdBonds: false,
   ccdRestype: false,
+  targetDnClass: false,
+  protenixDnClass: false,
   intellifold2Conformers: true,   // (intellifold2-conformers.js: its CCD cache's Computed conformer a residue type)
   canonicalSmilesNames: true,   // (canon-rank.js: a SMILES ligand's atoms named element + RDKit canonical rank, boltz's rule)
   translateConformers: "global",   // (its featurizer: ONE uniform rotation and N(0, 1) shift for the whole ref_pos, uncentred - center_random_augmentation(centering=False))
@@ -1563,6 +1579,8 @@ export const ROSETTAFOLD3 = Object.freeze({
   boltz2ConformerSets: false,   // (boltz2-conformer-sets.js: one of its ten stored a residue, from the seed)
   rdkitCcdBonds: false,
   ccdRestype: false,
+  targetDnClass: false,
+  protenixDnClass: false,
   intellifold2Conformers: false,   // (intellifold2-conformers.js: its CCD cache's Computed conformer a residue type)
   canonicalSmilesNames: false,   // (canon-rank.js: a SMILES ligand's atoms named element + RDKit canonical rank, boltz's rule)
   translateConformers: "normal",   // (AF3's random_augmentation, atomworks' and OpenFold3's: each conformer centred, uniformly rotated, N(0, 1) per axis)
@@ -1723,6 +1741,8 @@ export const CHAI1 = Object.freeze({
   boltz2ConformerSets: false,   // (boltz2-conformer-sets.js: one of its ten stored a residue, from the seed)
   rdkitCcdBonds: false,
   ccdRestype: false,
+  targetDnClass: false,
+  protenixDnClass: false,
   intellifold2Conformers: false,   // (intellifold2-conformers.js: its CCD cache's Computed conformer a residue type)
   canonicalSmilesNames: false,   // (canon-rank.js: a SMILES ligand's atoms named element + RDKit canonical rank, boltz's rule)
   translateConformers: false,
@@ -1965,7 +1985,7 @@ export function featuriserDialect(dialect) {
     // Mol-1 the same, cleanup_unpaired_features - colabfold-cpp #52)
     af3QueryOnlyPairing: dialect === ALPHAFOLD3 || dialect === PROTENIX2 || dialect === MOL1,
     // (the Protenix lineage's MSA alphabet keeps unknown DNA (DN) apart from unknown RNA: its one-hot slot 31 - batch.js)
-    dnaUnknownMsaSlot: dialect === PROTENIX2 || dialect === MOL1 || dialect === OPENDDE,
+    dnaUnknownMsaSlot: dialect.protenixDnClass === true,
     // (OpenDDE with no alignment: make_dummy_feature's query row and profile are the restype itself - batch.js)
     restypeQueryWithoutMsa: dialect === OPENDDE,
     nativeNonproteinMsa: dialect.nativeNonproteinMsa,
@@ -2048,28 +2068,50 @@ export function singleCondPadding(dialect, seqChannels) {
 }
 
 /**
+ * How many of target_feat's LAST columns fill the padded ones rather than zeros: 2 under `targetDnClass`, whose
+ * target_feat carries the DNA unknown's restype and profile entries itself at 447 and 448 (atom-encoder.js
+ * targetFeatures) - af3-any-model's diffusion head takes `features_1d[..., -2:]` into its pads for TARGET_DN_CLASS.
+ * Those two columns then take no place of their own: the concatenation stays `trunk + 449` wide.
+ *
+ * @param {{padSingleCondUnknownDna: boolean, targetDnClass?: boolean}} dialect
+ * @returns {number} 0 or the padding's length
+ */
+export function singleCondTail(dialect) {
+  if (dialect?.targetDnClass !== true) return 0;
+  if (dialect.padSingleCondUnknownDna !== true) {
+    throw new Error("a DNA-unknown target_feat fills the diffusion's two padded columns, and this dialect pads none");
+  }
+  return 2;
+}
+
+/**
  * The source index a padded column reads, or -1 for one of the zero columns.
+ * With `fill` (the source index of target_feat's first tail column, see
+ * `singleCondTail`), the k-th padded column reads `fill + k` instead of zero.
  *
  * Written as a loop over `singleCondPadding` rather than arithmetic so that the
  * CPU reference and the generated WGSL below cannot express it differently.
  */
-export function singleCondSource(padding, index) {
+export function singleCondSource(padding, index, fill = null) {
   let source = index;
-  for (const at of padding) {
-    if (index === at) return -1;
+  for (const [k, at] of padding.entries()) {
+    if (index === at) return fill === null ? -1 : fill + k;
     if (index > at) source -= 1;
   }
   return source;
 }
 
 /**
- * `singleCondSource` as WGSL, over the concatenation's reader.
+ * `singleCondSource` as WGSL, over the concatenation's reader: `fill`, if
+ * given, is target_feat's column the first padded one reads.
  *
  * @param {number[]} padding from `singleCondPadding`
+ * @param {number | null} fill
  */
-export function singleCondPaddingWgsl(padding) {
+export function singleCondPaddingWgsl(padding, fill = null) {
   if (padding.length === 0) return "";
-  return padding.map((at) => `  if (index == ${at}u) { return 0.0; }`).join("\n")
+  return padding.map((at, k) => (fill === null ? `  if (index == ${at}u) { return 0.0; }`
+    : `  if (index == ${at}u) { return target_feat[token * TARGET_WIDTH + ${fill + k}u]; }`)).join("\n")
     + "\n"
     + padding.map((at) => `  if (index > ${at}u) { source -= 1u; }`).join("\n")
     + "\n";

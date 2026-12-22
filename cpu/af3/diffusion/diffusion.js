@@ -30,7 +30,7 @@ import { adaptiveLayerNorm, adaptiveZeroInit, atomPairLogits, convert,
          crossAttentionBlock, layerNormSlow } from "./atom-encoder.js";
 import { linear } from "../trunk/pairformer.js";
 import { relativeEncoding } from "../trunk/embedder.js";
-import { singleCondPadding, singleCondSource } from "../../../shared/af3/dialect.js";
+import { singleCondPadding, singleCondSource, singleCondTail } from "../../../shared/af3/dialect.js";
 
 /** AF3's assumed data scale, in angstroms. Every noise level is relative to it. */
 export const SIGMA_DATA = 16.0;
@@ -343,7 +343,10 @@ export function diffusionConditioning(input, weights, onStage) {
   // same reason: the concatenation is [trunkSingle, targetFeat].
   const trunkSingleChannels = weights.trunkSingleChannels ?? seqChannels;
   const padding = singleCondPadding(input.dialect, trunkSingleChannels);
-  const singleWidth = trunkSingleChannels + weights.targetFeatWidth + padding.length;
+  // (under targetDnClass target_feat's last two columns fill the two padded ones - singleCondTail)
+  const tail = singleCondTail(input.dialect);
+  const fill = tail === 0 ? null : trunkSingleChannels + weights.targetFeatWidth - tail;
+  const singleWidth = trunkSingleChannels + weights.targetFeatWidth + padding.length - tail;
   if (weights.singleCondInitialNormScale.length !== singleWidth) {
     throw new Error(`single conditioning is ${singleWidth} channels but its `
       + `LayerNorm scale is ${weights.singleCondInitialNormScale.length}; `
@@ -356,7 +359,7 @@ export function diffusionConditioning(input, weights, onStage) {
         trunkSingle[token * trunkSingleChannels + c];
     }
     for (let c = trunkSingleChannels; c < singleWidth; c += 1) {
-      const source = singleCondSource(padding, c);
+      const source = singleCondSource(padding, c, fill);
       if (source < 0) continue;
       features1d[token * singleWidth + c] =
         targetFeat[token * weights.targetFeatWidth + source - trunkSingleChannels];

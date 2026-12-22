@@ -335,7 +335,7 @@ export function* diffusionHeadSteps(execution, call) {
   const cond = diffusionConditioning(execution, {
     trunkSingle, trunkPair, targetFeat, identity, noiseLevel, tokens,
     weights: w.conditioning, relativeWidth, fourierWeight, fourierBias,
-    padUnknownDna: call.padUnknownDna, epsilon,
+    padUnknownDna: call.padUnknownDna, targetDnClass: call.targetDnClass === true, epsilon,
     ...(call.conditioningPair === undefined ? {} : { reusePair: call.conditioningPair }),
     onStage: call.onStage,
   });

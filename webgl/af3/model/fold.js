@@ -481,6 +481,8 @@ export function dialectFlags(dialect = {}) {
     preTrunkQuery: dialect.preTrunkQuery === true,
     rawRefCharge: dialect.rawRefCharge === true,
     padUnknownDna: dialect.padSingleCondUnknownDna === true,
+    // (Protenix-2, Mol-1, OpenDDE: target_feat's DNA-unknown columns 447 and 448 fill those pads - singleCondTail)
+    targetDnClass: dialect.targetDnClass === true,
     // The confidence head
     confidenceGlobalNorm: dialect.confidenceGlobalNorm === true,
     confidenceCaDgram: dialect.confidenceCaDgram === true,
@@ -996,6 +998,7 @@ export function* foldAf3Steps(execution, call) {
     fourierWeight: weights.hostFourier.weight,
     fourierBias: weights.hostFourier.bias,
     padUnknownDna: flags.padUnknownDna,
+    targetDnClass: flags.targetDnClass,
     maskPaddedKeys: flags.maskPaddedKeys,
     keysUidFromQueriesLayout: flags.keysUidFromQueriesLayout,
     keyMaskedAtomAttention: flags.keyMaskedAtomAttention,

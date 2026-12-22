@@ -720,7 +720,14 @@ export function targetFeatures(input, tokens, dialect) {
     add(sum.modified, 2, (token, k) => ((input.isModified?.[token] ? 1 : 0) === k ? 1 : 0));
     return output;
   }
-  const width = restypes * 2 + 1 + 384;
+  // 🔴 AND 449 UNDER targetDnClass (Protenix-2, Mol-1, OpenDDE): those checkpoints keep a DNA unknown (DN) apart from
+  // the nucleic unknown AF3 shares (30), so on a DNA token the class-30 restype and profile entries MOVE to two trailing
+  // columns, 447 and 448 - the rows the bundle joins onto each target_feat projection, and the two the diffusion's
+  // padded single conditioning reads (dialect.js singleCondPadding). af3-any-model's model.hf3_dn_columns; colabfold-
+  // cuda's af3/atom.cuh targetFeatK.
+  const dn = dialect?.targetDnClass === true;
+  if (dn && input.isDna == null) throw new Error("a 449-wide target_feat reads isDna, and this batch has none");
+  const width = restypes * 2 + 1 + 384 + (dn ? 2 : 0);
   const output = new Float32Array(tokens * width);
   for (let token = 0; token < tokens; token += 1) {
     const base = token * width;
@@ -732,6 +739,13 @@ export function targetFeatures(input, tokens, dialect) {
     output[base + restypes * 2] = input.deletionMean[token];
     for (let c = 0; c < 384; c += 1) {
       output[base + restypes * 2 + 1 + c] = input.atomFeatures[token * 384 + c];
+    }
+    if (dn && input.isDna[token]) {
+      const unknown = restypes - 1;
+      output[base + width - 2] = output[base + unknown];
+      output[base + width - 1] = output[base + restypes + unknown];
+      output[base + unknown] = 0;
+      output[base + restypes + unknown] = 0;
     }
   }
   return output;
