@@ -383,11 +383,20 @@ function rf3JoinByTaxId(msas) {
   });
 }
 
+/** Each fold chain's modifications as an entity key: (position, code) pairs in position order (rf3_pool.h). */
+export function rf3ModificationKeys(modifications, chains) {
+  const per = Array.from({ length: chains }, () => []);
+  for (const m of modifications ?? []) if (m.chain >= 0 && m.chain < chains) per[m.chain].push([m.position, m.code]);
+  return per.map((list) => list.sort((x, y) => x[0] - y[0] || (x[1] < y[1] ? -1 : x[1] > y[1] ? 1 : 0))
+    .map(([position, code]) => `${position}:${code};`).join(""));
+}
+
 /**
  * Replaces the batch's MSA with RoseTTAFold3's (`batch.msaPaired` a cell); `paired`/`unpaired` one a3m per fold chain.
- * False, the batch untouched, when no protein chain has an alignment.
+ * False, the batch untouched, when no protein chain has an alignment. `modified` is each fold chain's modifications,
+ * written as a key (rf3ModificationKeys).
  */
-export function applyRf3Msa(b, sequences, kinds, paired, unpaired) {
+export function applyRf3Msa(b, sequences, kinds, paired, unpaired, modified = []) {
   const T = b.tokens, RESTYPES = b.profile.length / T;
   const keys = [], chainEntity = new Map();
   let entities = [];
@@ -397,7 +406,9 @@ export function applyRf3Msa(b, sequences, kinds, paired, unpaired) {
     if (kind !== "protein" && kind !== "rna") return;
     const pp = paired[c] ?? "", up = unpaired[c] ?? "";
     if (fastaRecords(pp).length < 2 && fastaRecords(up).length < 2) return;
-    const key = `${sequence}\u0000${pp}\u0000${up}`;
+    // (atomworks' entity is the chain's residue NAMES: a copy carrying a modified residue is an entity of its own,
+    // which pairs with its unmodified copies, and a protein never shares one with an RNA chain of the same letters)
+    const key = `${kind}\u0000${sequence}\u0000${modified[c] ?? ""}\u0000${pp}\u0000${up}`;
     let at = keys.indexOf(key);
     if (at < 0) { keys.push(key); entities.push(rf3EntityMsa(pp, up, sequence, kind === "rna")); at = keys.length - 1; }
     chainEntity.set(c, at);

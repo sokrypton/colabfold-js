@@ -160,6 +160,13 @@ export function userCcdCodes(text) {
     .filter((code) => code !== undefined).map((code) => code.toUpperCase());
 }
 
+// Python's int(float(text)) for a CCD charge, 0 where float() refuses it (strtod's grammar: a decimal or exponent number)
+function ccdCharge(text) {
+  if (!/^[+-]?(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?$/.test(text)) return 0;
+  const value = Number(text);
+  return Number.isFinite(value) ? Math.trunc(value) : 0;
+}
+
 export function parseCcdComponent(text) {
   const code = text.match(/_chem_comp\.id\s+(\S+)/)?.[1]?.replace(/['"]/g, "");
   if (code === undefined) throw new Error("this mmCIF has no _chem_comp.id");
@@ -281,8 +288,14 @@ export function parseCcdComponent(text) {
     names: atomLoop.rows.map((row) => at(row, "atom_id") ?? ""),
     elements: atomLoop.rows.map((row) => at(row, "type_symbol") ?? ""),
     leaving: atomLoop.rows.map((row) => (at(row, "pdbx_leaving_atom_flag") ?? "N").toUpperCase() === "Y"),
+    // (each atom's formal charge as atomworks' parse_ccd_cif reads it: Python's int(float(c)), and 0 where that
+    // fails - rf3's link chemistry, link-chemistry.js)
+    charges: atomLoop.rows.map((row) => ccdCharge(at(row, "charge") ?? "0")),
     bonds: bondLoop.rows.map((row) => [bondAt(row, "atom_id_1"), bondAt(row, "atom_id_2"),
                                        (bondAt(row, "value_order") ?? "SING").toUpperCase()]),
+    aromatic: bondLoop.rows.map((row) => (bondAt(row, "pdbx_aromatic_flag") ?? "N").toUpperCase() === "Y"),
+    // (the atom loop has a pdbx_stereo_config column - featurise.js unstatedStereoCentres when it has not)
+    stereoStated: atomLoop.columns.includes("pdbx_stereo_config"),
   };
   // (its _chem_comp.type as cifValue reads it - the first word, unquoted, upper-cased - for the Protenix family's
   // restype: ccdRestype in featurise.js)
@@ -379,25 +392,8 @@ export function polymerResidue(component, isTerminal, terminalAtom = "OXT") {
   };
 }
 
-/**
- * AF3's element numbering: the atomic number, so carbon is 6.
- *
- * 🔴 ONE-BASED BY POSITION IN THIS LIST, which is the same thing only because
- * the list starts at hydrogen and omits nothing. It is written out rather than
- * computed so that a gap would be visible.
- */
-export const ELEMENT_SYMBOLS = [
-  "H", "HE", "LI", "BE", "B", "C", "N", "O", "F", "NE",
-  "NA", "MG", "AL", "SI", "P", "S", "CL", "AR", "K", "CA",
-  "SC", "TI", "V", "CR", "MN", "FE", "CO", "NI", "CU", "ZN",
-  "GA", "GE", "AS", "SE", "BR", "KR", "RB", "SR", "Y", "ZR",
-  "NB", "MO", "TC", "RU", "RH", "PD", "AG", "CD", "IN", "SN",
-  "SB", "TE", "I", "XE", "CS", "BA", "LA", "CE", "PR", "ND",
-  "PM", "SM", "EU", "GD", "TB", "DY", "HO", "ER", "TM", "YB",
-  "LU", "HF", "TA", "W", "RE", "OS", "IR", "PT", "AU", "HG",
-  "TL", "PB", "BI", "PO", "AT", "RN", "FR", "RA", "AC", "TH",
-  "PA", "U", "NP", "PU", "AM", "CM", "BK", "CF", "ES", "FM",
-  "MD", "NO", "LR",
-];
+// (the element list lives in shared/chem, which reads it too: af3 imports chem, never the other way)
+export { ELEMENT_SYMBOLS } from "../../chem/elements.js";
+import { ELEMENT_SYMBOLS } from "../../chem/elements.js";
 
 const BOND_ORDERS = { SING: 1, DOUB: 2, TRIP: 3, QUAD: 4, AROM: 1 };

@@ -19,7 +19,7 @@
 import { inchiInput, restoreParsed, rdkitMoleculeOf, bioemu2Names, tagsFor, stereoOfParsed } from "./inchi-order.js";
 import { inchiNormalize } from "./inchi-norm.js";
 import { canonicalNumbering, orderComponents } from "./inchi-canon.js";
-import { ELEMENT_SYMBOLS } from "../af3/featurise/ccd-component.js";
+import { ELEMENT_SYMBOLS } from "./elements.js";
 
 const symbolOf = (z) => {
   const s = ELEMENT_SYMBOLS[z - 1];

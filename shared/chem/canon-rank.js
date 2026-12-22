@@ -30,7 +30,7 @@
 
 import { rdkitView, AROMATIC, STEREONONE, STEREOE, STEREOZ, CHI_UNSPECIFIED, CHI_CW,
   CHI_CCW, countSwaps } from "./rdkit-view.js";
-import { ELEMENT_SYMBOLS } from "../af3/featurise/ccd-component.js";
+import { ELEMENT_SYMBOLS } from "./elements.js";
 
 const STEREOANY = 1;
 

@@ -20,6 +20,8 @@ import { strict as assert } from "node:assert";
 import { describe, it } from "node:test";
 
 import { featuriseProtein } from "../shared/af3/featurise/featurise.js";
+import { parseCcdComponent } from "../shared/af3/featurise/ccd-component.js";
+import { OPENDDE, featuriserDialect } from "../shared/af3/dialect.js";
 import {
   structuralLayout, structuralBatch, structuralToResidue, atomNameAt,
   ROLE_ATOM, ROLE_PROTEIN_BB, ROLE_PROTEIN_SC,
@@ -367,5 +369,65 @@ describe("a modified residue atomises like a ligand and stays in its chain", () 
       assert.notEqual(layout.nextParent[token], -1, "and a next");
     }
     assert.equal(counted, span.count);
+  });
+});
+
+// MSE's CCD entry, heavy atoms (the dictionary's order: OXT after O) and their bonds
+const MSE_CIF = `data_MSE
+_chem_comp.id MSE
+_chem_comp.type "L-PEPTIDE LINKING"
+_chem_comp.mon_nstd_parent_comp_id MET
+_chem_comp.one_letter_code M
+loop_
+_chem_comp_atom.comp_id
+_chem_comp_atom.atom_id
+_chem_comp_atom.type_symbol
+_chem_comp_atom.charge
+_chem_comp_atom.pdbx_leaving_atom_flag
+_chem_comp_atom.pdbx_model_Cartn_x_ideal
+_chem_comp_atom.pdbx_model_Cartn_y_ideal
+_chem_comp_atom.pdbx_model_Cartn_z_ideal
+MSE N N 0 N 1.869 0.121 -1.981
+MSE CA C 0 N 0.520 -0.459 -1.960
+MSE C C 0 N -0.232 -0.028 -3.192
+MSE O O 0 N 0.011 1.037 -3.706
+MSE OXT O 0 Y -1.173 -0.828 -3.717
+MSE CB C 0 N -0.222 0.023 -0.713
+MSE CG C 0 N 0.541 -0.414 0.538
+MSE SE SE 0 N -0.410 0.204 2.135
+MSE CE C 0 N 0.876 -0.552 3.405
+loop_
+_chem_comp_bond.comp_id
+_chem_comp_bond.atom_id_1
+_chem_comp_bond.atom_id_2
+_chem_comp_bond.value_order
+MSE N CA SING
+MSE CA C SING
+MSE CA CB SING
+MSE C O DOUB
+MSE C OXT SING
+MSE CB CG SING
+MSE CG SE SING
+MSE SE CE SING
+`;
+
+// 🔴 A FREE MSE IS ONE MET TOKEN IN MSE'S ATOM ORDER (OXT after O), and the structural tokens must regroup those
+// slots, not MET's: af3-any-model's first port built the structural layout in MET's order and mapped OXT->CB, CB->CG,
+// CG->SD, SD->CE, CE->OXT. Stock OpenDDE 1.1.0 on MKTAYIAKQR + free MSE: residue atoms N CA C O OXT CB CG SD CE, the
+// first five its backbone token's slots 0-4, the last four its side-chain token's slots 0-3 (colabfold-cpp checks the
+// same through the native featuriser).
+describe("a free MSE read as MET", () => {
+  const batch = featuriseProtein("MKTAYIAKQR", { ...featuriserDialect(OPENDDE), ligands: [parseCcdComponent(MSE_CIF)] });
+  it("keeps MSE's order on its one token, and the structural tokens keep it slot for slot", () => {
+    const { layout } = assertConserved("free MSE", batch);
+    const token = batch.tokens - 1, dense = batch.refMask.length / batch.tokens;
+    const names = [];
+    for (let slot = 0; slot < dense; slot += 1) if (batch.refMask[token * dense + slot]) names.push(atomNameAt(batch, token, slot));
+    assert.deepEqual(names, ["N", "CA", "C", "O", "OXT", "CB", "CG", "SD", "CE"]);
+    const backbone = layout.tokens - 2, side = layout.tokens - 1;
+    assert.equal(layout.role[backbone], ROLE_PROTEIN_BB);
+    assert.equal(layout.role[side], ROLE_PROTEIN_SC);
+    const at = names.map((_, slot) => layout.residueAtomGather[token * dense + slot]);
+    assert.deepEqual(at, [0, 1, 2, 3, 4].map((s) => backbone * dense + s).concat([0, 1, 2, 3].map((s) => side * dense + s)));
   });
 });

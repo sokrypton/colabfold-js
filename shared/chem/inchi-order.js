@@ -34,7 +34,7 @@ import { inchiCleanUp } from "./inchi-rdkit.js";
 import { rdkitViewOfGraph } from "./rdkit-view.js";
 import { rankMolAtoms } from "./canon-rank.js";
 import { rdkitCleanUp, parseSmiles, rdkitBondOrder } from "./smiles.js";
-import { ELEMENT_SYMBOLS } from "../af3/featurise/ccd-component.js";
+import { ELEMENT_SYMBOLS } from "./elements.js";
 
 /**
  * The InChI library's GetStructFromINCHI for a standard InChI: atoms in

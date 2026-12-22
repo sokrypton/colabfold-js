@@ -73,6 +73,9 @@ export const isChainEntity = (entity) => CHAIN_TYPES.includes(entity.type);
  *
  *     A12:SG - B1:C25      a covalent bond between two named atoms
  *     A12 - B30            the same, letting each side default its atom
+ *     A6:NZ = C1:PG        a double bond (`#` a triple, `~` an order left to infer - the job's `?` - and `*`
+ *                          aromatic): the job's `bondedAtomOrders`, which only RoseTTAFold3's link chemistry
+ *                          reads - every model's bond features keep their own encoding
  *
  * 🔴 CHAINS ARE LETTERS, AS THEY ARE EVERYWHERE THE READER LOOKS - the viewer,
  * the PDB, and AlphaFold 3's own `bondedAtomPairs`. They are resolved against
@@ -84,8 +87,9 @@ export const isChainEntity = (entity) => CHAIN_TYPES.includes(entity.type);
 export function parseBond(value) {
   const text = String(value ?? "").trim();
   if (text === "") return null;
-  const sides = text.split("-");
-  if (sides.length !== 2) return null;
+  const separators = text.match(/[-=#~*]/g) ?? [];
+  if (separators.length !== 1) return null;
+  const sides = text.split(separators[0]);
   const end = (side) => {
     const match = /^\s*([A-Za-z]+)\s*(\d+)\s*(?::\s*([A-Za-z0-9']+)\s*)?$/.exec(side);
     if (match === null) return null;
@@ -95,7 +99,9 @@ export function parseBond(value) {
   const from = end(sides[0]);
   const to = end(sides[1]);
   if (from === null || to === null) return null;
-  return { from, to };
+  // (the job's bondedAtomOrders: 0 its "?", -1 its "arom")
+  const order = { "=": 2, "#": 3, "~": 0, "*": -1 }[separators[0]];
+  return order === undefined ? { from, to } : { from, to, order };   // (no order: a single bond)
 }
 
 /** One end of a constraint: `A12`, or a ligand atom `B1:PG`. */
@@ -838,7 +844,7 @@ export function expandEntities(entities) {
       // atomised residue, and featuriseProtein refuses by NAME when it does.
       ...(side.atom === null ? {} : { atom: side.atom }),
     });
-    bonds.push({ from: end(parsed.from), to: end(parsed.to) });
+    bonds.push({ from: end(parsed.from), to: end(parsed.to), ...(parsed.order === undefined ? {} : { linkOrder: parsed.order }) });
   }
   const letterAsym = (letter) => letter.split("").reduce(
     (total, character) => total * 26 + (character.charCodeAt(0) - 64), 0) - 1;

@@ -24,7 +24,7 @@
  * implement.
  */
 
-import { ELEMENT_SYMBOLS } from "../af3/featurise/ccd-component.js";
+import { ELEMENT_SYMBOLS } from "./elements.js";
 import { delocalizeCharges, kekulize } from "./kekulize.js";
 
 /**

@@ -26,7 +26,7 @@ import {
   distanceBounds, smoothBounds, embedBounds, refineCoordinates, planarQuadruples,
   linearTriples,
 } from "./conformer.js";
-import { ELEMENT_SYMBOLS } from "../af3/featurise/ccd-component.js";
+import { ELEMENT_SYMBOLS } from "./elements.js";
 
 /**
  * Build a component from a SMILES string.

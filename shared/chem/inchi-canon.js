@@ -49,7 +49,7 @@
  * cpp/featurise/inchi_order.h.
  */
 
-import { ELEMENT_SYMBOLS } from "../af3/featurise/ccd-component.js";
+import { ELEMENT_SYMBOLS } from "./elements.js";
 
 // ichican2.c / mode.h constants
 const INFINITY = 0x7fff; // INCHI_CANON_INFINITY

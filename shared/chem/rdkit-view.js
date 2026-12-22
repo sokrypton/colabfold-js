@@ -260,6 +260,18 @@ export function rdkitViewOfGraph(graph, presetTags = null) {
   return { atoms: all, bonds, atomBonds, heavyCount: n, rdOf };
 }
 
+/**
+ * Each heavy atom of `graph` (its hydrogens as counts) that RDKit's legacy stereo perception calls a possible
+ * tetrahedral centre - legal, its neighbours' CIP ranks all distinct (canon_rank.h possibleStereoCentres). rf3's
+ * stereocentres of a CCD component written with no pdbx_stereo_config (featurise.js unstatedStereoCentres).
+ */
+export function possibleStereoCentres(graph) {
+  const molecule = rdkitMolecule(graph);
+  const flagPossible = new Array(graph.atoms.length).fill(false);
+  legacyStereoPerception({ graph, ...molecule, flagPossible });
+  return flagPossible;
+}
+
 // ------------------------------------------------------------ Aromaticity.cpp
 
 const VACANT = 0;
@@ -834,6 +846,16 @@ function legacyStereoPerception(context) {
         return value;
       });
       iterateCIPRanks(context, invars, ranks, true);
+    }
+  }
+
+  // (flagPossible, when asked: each atom RDKit's legacy perception would mark _ChiralityPossible - a legal centre
+  // whose neighbours' CIP ranks all differ; FindMolChiralCenters(includeUnassigned=True) - possibleStereoCentres)
+  if (context.flagPossible !== undefined) {
+    getRanks();
+    for (let i = 0; i < atoms.length; i += 1) {
+      const { legal, dupes } = potentialCentre(i, ranks);
+      context.flagPossible[i] = legal && !dupes;
     }
   }
 

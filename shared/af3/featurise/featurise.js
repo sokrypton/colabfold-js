@@ -52,7 +52,9 @@ import { BOLTZ2_CONFORMER_SETS } from "./boltz2-conformer-sets.js";
 import { uniformFrom } from "../random.js";
 import { declaredBondLeaving, declaredLigandLeavingAtoms, glycanO1Leaving, leavingGroups } from "./declared-leaving.js";
 import { polymerResidue, parentLetter, parseCcdComponent, ELEMENT_SYMBOLS } from "./ccd-component.js";
+import { possibleStereoCentres } from "../../chem/rdkit-view.js";
 import { STANDARD_COMPONENTS } from "./standard-components.js";
+import { inferLinkOrder, linkProductCharges } from "./link-chemistry.js";
 import { nucleicAatypeFor, nucleicConformerFor }
   from "./reference-conformers-nucleic.js";
 import { chainIdentity, residueIndexPerChain } from "../../input/chains.js";
@@ -284,7 +286,52 @@ function ccdRestype(component) {
  * each tetrahedral side (i, j, k) of them and each pair in it, (c, pair..., the third), all keys sorted.
  * `from`/`count` restrict it to one component of a ligand chain (a glycan's residue).
  */
-export function chiralKeysOf(atoms, bonds, from = 0, count = atoms.length) {
+export function unstatedStereoCentres(graph, atoms, from, count) {
+  const out = atoms.map(() => false);
+  const isH = (e) => ["H", "D"].includes(e.toUpperCase());
+  const heavyOnly = !graph.elements.some(isH);
+  const heavyOf = [];
+  const molecule = { atoms: [], bonds: [] };
+  graph.names.forEach((_, k) => {
+    if (isH(graph.elements[k])) { heavyOf.push(-1); return; }
+    heavyOf.push(molecule.atoms.length);
+    const symbol = graph.elements[k].toUpperCase();
+    molecule.atoms.push({ symbol, element: ELEMENT_SYMBOLS.indexOf(symbol) + 1, charge: graph.charges?.[k] ?? 0, isotope: 0,
+                          mapClass: 0, hydrogens: 0, bracket: false, aromatic: false, chirality: null });
+  });
+  const valence = molecule.atoms.map(() => 0);
+  for (const [x, y, order] of graph.bonds) {
+    const fx = graph.names.indexOf(x), fy = graph.names.indexOf(y);
+    if (fx < 0 || fy < 0) continue;
+    const hx = heavyOf[fx], hy = heavyOf[fy];
+    const o = { DOUB: 2, TRIP: 3, QUAD: 4 }[order] ?? 1;
+    if (hx >= 0 && hy >= 0) {
+      molecule.bonds.push({ from: hx, to: hy, order: o, ring: false, fromOpener: false, direction: null, label: 0 });
+      valence[hx] += o; valence[hy] += o;
+    } else if (hx >= 0) molecule.atoms[hx].hydrogens += 1;
+    else if (hy >= 0) molecule.atoms[hy].hydrogens += 1;
+  }
+  if (heavyOnly) {   // (RDKit's implicit hydrogens: the first allowed valence the bonds and the charge reach)
+    const VALENCES = { B: [3], C: [4], N: [3], O: [2], P: [3, 5], S: [2, 4, 6], SE: [2, 4, 6], F: [1], CL: [1], BR: [1], I: [1] };
+    molecule.atoms.forEach((atom, i) => {
+      const allowed = VALENCES[atom.symbol];
+      if (allowed === undefined) return;
+      const shift = atom.symbol === "B" ? -atom.charge : atom.charge;
+      const v = allowed.find((one) => one + shift >= valence[i]);
+      if (v !== undefined) atom.hydrogens = v + shift - valence[i];
+    });
+  }
+  molecule.writtenNeighbours = molecule.atoms.map(() => []);
+  molecule.bonds.forEach((bond, k) => { molecule.writtenNeighbours[bond.from].push(k); molecule.writtenNeighbours[bond.to].push(k); });
+  const possible = possibleStereoCentres(molecule);
+  for (let i = from; i < from + count; i += 1) {
+    const f = graph.names.indexOf(atoms[i].name);
+    if (f >= 0 && heavyOf[f] >= 0) out[i] = possible[heavyOf[f]];
+  }
+  return out;
+}
+
+export function chiralKeysOf(atoms, bonds, from = 0, count = atoms.length, stereo = null) {
   const neighbours = new Map();
   for (const { from: a, to: b } of bonds) {
     if (a < from || a >= from + count || b < from || b >= from + count) continue;
@@ -293,7 +340,7 @@ export function chiralKeysOf(atoms, bonds, from = 0, count = atoms.length) {
   }
   const keys = [];
   for (let c = from; c < from + count; c += 1) {
-    if (atoms[c].stereo !== true) continue;
+    if (!(stereo !== null ? stereo[c] === true : atoms[c].stereo === true)) continue;
     const bonded = [...(neighbours.get(c) ?? [])].sort((x, y) => x - y);
     if (bonded.length !== 3 && bonded.length !== 4) continue;
     // (not a P or S bonded to two oxygens, R or S in the CCD as ATP's PA and PB are: atomworks 2.2.1
@@ -1241,116 +1288,134 @@ export function featuriseProtein(sequence, options = {}) {
     }
   }
 
-  // 🔴 rf3's CHARGE ON AN ATOM A DECLARED BOND FORMS ON (`declaredBondCharge`, atomworks'
-  // correct_formal_charges_for_specified_atoms, af3-any-model's _declared_bond_charge): the sum of the bond orders it
-  // still has - hydrogens included, its leaving group gone - plus the declared bonds, minus its default valence. The
-  // amide N of a glycosylated Asn keeps both hydrogens and gains the C1 bond: +1 where the CCD says 0.
+  // 🔴 rf3's CHARGES AT A DECLARED BOND (`declaredBondCharge`): atomworks 3.0.4's link chemistry (link-chemistry.js;
+  // af3-any-model's _declared_bond_charge). Every residue a declared covalent bond touches enters with its whole CCD
+  // graph - hydrogens and leaving atoms included - with the declared bonds at their stated orders and the polymer links
+  // of each polymer residue among them; the charges the product leaves are written to every live slot of that atom.
+  // A Lys NZ on ATP's PG: NZ +1 and O1G -1. A pair given twice is one bond, a bond within one residue is none, a ligand
+  // with no CCD graph (SMILES) takes no part, and an impossible product (NZ=PG) is refused as atomworks refuses it.
   if (options.declaredBondCharge === true && (options.bonds ?? []).length > 0) {
     const ORDER = { SING: 1, DOUB: 2, TRIP: 3, QUAD: 4 };
-    const counted = new Map();
-    for (const bond of options.bonds) {
-      for (const end of [bond.from, bond.to]) {
-        if (end.atom === undefined || end.atom === null || end.atom === "") continue;
-        const key = `${end.asym}\u0000${end.residue}\u0000${end.atom}`;
-        if (!counted.has(key)) counted.set(key, { end, n: 0 });
-        counted.get(key).n += 1;
-      }
-    }
+    const label = (asym) => {
+      let text = "";
+      for (let at = asym; at >= 0; at = Math.floor(at / 26) - 1) text = String.fromCharCode(65 + (at % 26)) + text;
+      return text;
+    };
     const standardGraphs = new Map();
-    const located = (end) => {
-      if (end.asym >= chainLengths.length) {
-        const k = end.asym - chainLengths.length, ligand = ligands[k];
+    // (a residue of the batch: its code, CCD graph, polymer kind and the live dense slots of each atom name - null when
+    // it is not in the batch or has no CCD graph)
+    const describe = (asym, number) => {
+      if (asym >= chainLengths.length) {
+        const k = asym - chainLengths.length, ligand = ligands[k];
         if (ligand === undefined) return null;
         const parts = partsOf(ligand);
-        const part = parts.length === 1 ? parts[0] : parts[end.residue - 1];
+        const part = parts.length === 1 ? parts[0] : parts[number - 1];
         if (part === undefined) return null;
-        const at = ligand.atoms.slice(part.from, part.from + part.count).findIndex((one) => one.name === end.atom);
-        // (the component's graph as the job gave it: the leaving atoms this bond removes are still in it)
+        // (the component's graph as the job gave it: the leaving atoms a bond removes are still in it)
         const whole = (options.ligands ?? [])[k] ?? ligand;
-        const wholePart = partsOf(whole).length === 1 ? partsOf(whole)[0] : partsOf(whole)[end.residue - 1];
-        return at < 0 ? null
-          : { flat: (ligandStart[k] + part.from + at) * DENSE, graph: wholePart?.graph ?? whole.graph };
+        const wholeParts = partsOf(whole);
+        const graph = (wholeParts.length === 1 ? wholeParts[0] : wholeParts[number - 1])?.graph ?? whole.graph;
+        if (graph === undefined || graph.names.length === 0) return null;
+        const slots = new Map();
+        ligand.atoms.slice(part.from, part.from + part.count).forEach((one, at) => {
+          slots.set(one.name, [...(slots.get(one.name) ?? []), (ligandStart[k] + part.from + at) * DENSE]);
+        });
+        return { code: part.code ?? ligand.code, graph, kind: "ligand", length: 0, slots };
       }
-      let global = end.residue - 1;
-      for (let before = 0; before < end.asym; before += 1) global += chainLengths[before];
+      if (number < 1 || number > chainLengths[asym]) return null;
+      let global = number - 1;
+      for (let before = 0; before < asym; before += 1) global += chainLengths[before];
+      const kind = residues[global].kind, length = chainLengths[asym];
       const span = modifiedSpans.find((one) => one.residue === global);
       if (span !== undefined) {
-        const at = span.atoms.findIndex((one) => one.name === end.atom);
-        return at < 0 || span.oneToken === true ? null
-          : { flat: (span.from + at) * DENSE, graph: residues[global].modification.graph };
+        if (span.oneToken === true || residues[global].modification.graph.names.length === 0) return null;
+        const slots = new Map();
+        span.atoms.forEach((one, at) => slots.set(one.name, [...(slots.get(one.name) ?? []), (span.from + at) * DENSE]));
+        return { code: residues[global].modification.code ?? span.code, graph: residues[global].modification.graph, kind, length, slots };
       }
-      const token = residueOfToken.indexOf(global);
-      const standard = token < 0 ? null : standardCode(residues[global].kind, residues[global].code);
-      if (standard === null) return null;
+      const standard = standardCode(residues[global].kind, residues[global].code);
+      if (standard === null || STANDARD_COMPONENTS[standard] === undefined) return null;
       if (!standardGraphs.has(standard)) standardGraphs.set(standard, parseCcdComponent(STANDARD_COMPONENTS[standard]).graph);
-      for (let slot = 0; slot < DENSE; slot += 1) {
-        const flat = token * DENSE + slot;
-        if (refMask[flat] === 0) continue;
-        let name = "";
-        for (let c = 0; c < 4; c += 1) {
-          const v = refAtomNameChars[flat * 4 + c];
-          if (v >= 0 && v < 64) name += String.fromCharCode(v + 32);
+      const slots = new Map();
+      for (let token = 0; token < tokens; token += 1) {
+        if (residueOfToken[token] !== global) continue;
+        for (let slot = 0; slot < DENSE; slot += 1) {
+          const flat = token * DENSE + slot;
+          if (refMask[flat] === 0) continue;
+          let name = "";
+          for (let c = 0; c < 4; c += 1) {
+            const v = refAtomNameChars[flat * 4 + c];
+            if (v >= 0 && v < 64) name += String.fromCharCode(v + 32);
+          }
+          name = name.trim();
+          slots.set(name, [...(slots.get(name) ?? []), flat]);
         }
-        if (name.trim() === end.atom) return { flat, graph: standardGraphs.get(standard) };
       }
-      return null;
+      return { code: standard, graph: standardGraphs.get(standard), kind, length, slots };
     };
-    for (const { end, n } of counted.values()) {
-      const where = located(end);
-      if (where === null || where.graph === undefined) continue;
-      const { names, elements, leaving, bonds: edges } = where.graph;
-      const atom = names.indexOf(end.atom);
-      if (atom < 0) continue;   // (any element: the rule below counts bonds and hydrogens, not a valence table - arsenic too)
-      const neighbours = names.map(() => []);
-      for (const [x, y, order] of edges) {
-        const a = names.indexOf(x), b = names.indexOf(y);
-        if (a < 0 || b < 0) continue;
-        neighbours[a].push([b, order]);
-        neighbours[b].push([a, order]);
-      }
-      // (the leaving groups the bond removes: one a unit of bond order, in the CCD's atom order - atomworks'
-      // _remove_ccd_leaving_atoms over _leaving_groups_from_topology; a cacodylate's AS has two, O1 and O2, and loses O1)
-      const groups = [];
-      for (const [first] of neighbours[atom]) {
-        if (!leaving[first] || groups.some((g) => g.has(first))) continue;
-        const group = new Set(), todo = [first];
-        while (todo.length > 0) {
-          const m = todo.pop();
-          if (group.has(m)) continue;
-          group.add(m);
-          for (const [next] of neighbours[m]) if (leaving[next] && next !== atom) todo.push(next);
+    const linkResidues = [], described = [], index = new Map();
+    const residueOf = (asym, number) => {
+      const key = `${asym},${number}`;
+      if (!index.has(key)) {
+        const found = describe(asym, number);
+        if (found === null) {
+          index.set(key, null);
+        } else {
+          const { graph } = found, at = new Map(graph.names.map((name, k) => [name, k]));
+          const bonds = [];
+          graph.bonds.forEach(([x, y, order], k) => {
+            if (at.has(x) && at.has(y)) bonds.push({ i: at.get(x), j: at.get(y), order: ORDER[order] ?? 1, aromatic: graph.aromatic?.[k] === true });
+          });
+          index.set(key, linkResidues.length);
+          linkResidues.push({ code: found.code, names: graph.names, elements: graph.elements.map((e) => e.toUpperCase()),
+                              charges: graph.charges ?? graph.names.map(() => 0), leaving: graph.leaving, bonds,
+                              finite: found.kind === "ligand" });
+          described.push({ asym, number, ...found });
         }
-        groups.push(group);
       }
-      groups.sort((a, b) => Math.min(...a) - Math.min(...b));
-      const gone = new Set(groups.slice(0, n).flatMap((g) => [...g]));
-      // 🔴 AS atomworks' LINK CHEMISTRY DOES IT (io/utils/link_chemistry.py), NOT BY VALENCE ARITHMETIC: each new bond is
-      // paid for by a leaving group removed at it, else by a hydrogen it displaces (_displace_hydrogens), and only an
-      // atom with neither is neutralised from -1. Counting the CCD's hydrogens as kept made a glycosylated Asn's ND2 +1
-      // (9yrb's eight) where genuine RoseTTAFold3 leaves it 0, and kept a bonded cacodylate's O2 at -1 (9sql) where it reads 0.
-      let need = n;
-      for (const [m, order] of neighbours[atom]) if (gone.has(m)) need -= ORDER[order] ?? 1;
-      if (need > 0) need -= Math.min(need, neighbours[atom].filter(([m]) => elements[m] === "H" && !gone.has(m)).length);
-      if (need > 0 && refCharge[where.flat] === -1) refCharge[where.flat] = 0;
-      // (and a leaving group heavier than the new bond - a C=O's O leaving for one single bond: its order comes back on
-      // a single-bonded O/S/N neighbour of the atom's own, which gives up a hydrogen or its -1 - link_chemistry.py
-      // _restore_leaving_bond_orders_or_raise; 9sql's bonded cacodylate keeps O2 and it reads 0, not -1)
-      const raised = new Set();
-      for (let deficit = -need; deficit > 0; deficit -= 1) {
-        let pick = null;
-        for (const [m, order] of neighbours[atom]) {
-          if (gone.has(m) || raised.has(m) || order !== "SING" || !["O", "S", "N"].includes(elements[m])) continue;
-          const onlyHere = neighbours[m].every(([k]) => k === atom || elements[k] === "H");
-          const hasH = neighbours[m].some(([k]) => elements[k] === "H");
-          if (!onlyHere) continue;
-          const other = located({ ...end, atom: names[m] });
-          if (other === null) continue;
-          if (!hasH && refCharge[other.flat] !== -1) continue;
-          if (pick === null || (pick.hasH && !hasH)) pick = { m, hasH, flat: other.flat };   // (min over has_h: a charged one first)
+      return index.get(key);
+    };
+    const atomOf = (r, name) => { const k = linkResidues[r].names.indexOf(name); return k < 0 ? null : k; };
+    const links = [];
+    for (const bond of options.bonds) {
+      const { from, to } = bond;
+      if (from.atom === undefined || from.atom === null || from.atom === "" || to.atom === undefined || to.atom === null
+          || to.atom === "") continue;
+      if (from.asym === to.asym && from.residue === to.residue) continue;   // (within one residue: no link)
+      const ra = residueOf(from.asym, from.residue), rb = residueOf(to.asym, to.residue);
+      if (ra === null || rb === null) continue;   // (not in the batch, or a ligand with no CCD graph)
+      const xa = atomOf(ra, from.atom), xb = atomOf(rb, to.atom);
+      if (xa === null || xb === null) {
+        throw new Error(`rosettafold3: a declared bond names ${label(from.asym)}/${from.residue}/${from.atom} - `
+          + `${label(to.asym)}/${to.residue}/${to.atom}, an atom its component does not have`);
+      }
+      // (the job's bondedAtomOrders: "?" inferred, "arom" refused - atomworks' bonds.py, colabfold-jax _declared_bond_charge)
+      const linkOrder = bond.linkOrder ?? 1;
+      if (linkOrder < 0) {
+        throw new Error(`rosettafold3: bond order 'arom' on ${label(from.asym)}/${from.residue}/${from.atom} - `
+          + `${label(to.asym)}/${to.residue}/${to.atom} is not one atomworks takes (sing, doub, trip, quad, or ? / . to infer it)`);
+      }
+      const order = linkOrder === 0 ? inferLinkOrder(linkResidues[ra], from.atom, linkResidues[rb], to.atom) : linkOrder;
+      links.push({ ra, a: xa, rb, b: xb, order });
+    }
+    if (links.length > 0) {
+      // (the polymer links of every linked polymer residue: the leaving groups they take - H2, OXT - are in the product)
+      for (const r of [...index.values()]) {
+        if (r === null) continue;
+        const { asym, number, kind, length } = described[r];
+        if (kind === "ligand") continue;
+        const nucleic = kind === "dna" || kind === "rna";
+        const first = nucleic ? "P" : "N", last = nucleic ? "O3'" : "C";
+        for (const [other, mine, theirs] of [[number - 1, first, last], [number + 1, last, first]]) {
+          if (other < 1 || other > length) continue;
+          const q = residueOf(asym, other);
+          if (q === null) continue;
+          const x = atomOf(r, mine), y = atomOf(q, theirs);
+          if (x !== null && y !== null) links.push({ ra: r, a: x, rb: q, b: y, order: 1 });
         }
-        if (pick === null) break;
-        raised.add(pick.m);
-        if (!pick.hasH) refCharge[pick.flat] = 0;
+      }
+      for (const [r, name, charge] of linkProductCharges(linkResidues, links)) {
+        for (const flat of described[r].slots.get(name) ?? []) refCharge[flat] = charge;
       }
     }
   }
@@ -2262,7 +2327,11 @@ export function featuriseProtein(sequence, options = {}) {
         // stereo column - a glycosylated Asn's CA)
         // (by the component's own code, which an atomised unknown amino acid's UNK is too - colabfold-cpp eba2149)
         if (whole.standard === true) { for (const key of CHIRAL_KEYS[whole.code] ?? []) emit(key, where); return; }
-        for (const key of chiralKeysOf(whole.atoms, whole.bonds)) emit(key.map((k) => whole.atoms[k].name), where);
+        const unstated = whole.graph?.stereoStated === false
+          ? unstatedStereoCentres(whole.graph, whole.atoms, 0, whole.atoms.length) : null;
+        for (const key of chiralKeysOf(whole.atoms, whole.bonds, 0, whole.atoms.length, unstated)) {
+          emit(key.map((k) => whole.atoms[k].name), where);
+        }
         return;
       }
       const token = residueOfToken.indexOf(r);
@@ -2281,7 +2350,11 @@ export function featuriseProtein(sequence, options = {}) {
         if (placed === undefined) return;
         const where = new Map();
         for (let i = placed.from; i < placed.from + placed.count; i += 1) where.set(ligand.atoms[i].name, (ligandStart[k] + i) * DENSE);
-        for (const key of chiralKeysOf(whole.atoms, whole.bonds, part.from, part.count)) emit(key.map((i) => whole.atoms[i].name), where);
+        const graph = whole.residues === undefined ? whole.graph : part.graph;
+        const unstated = graph?.stereoStated === false ? unstatedStereoCentres(graph, whole.atoms, part.from, part.count) : null;
+        for (const key of chiralKeysOf(whole.atoms, whole.bonds, part.from, part.count, unstated)) {
+          emit(key.map((i) => whole.atoms[i].name), where);
+        }
       });
     });
   }
