@@ -77,7 +77,20 @@ export function batchFromDump(dump) {
         }
         residueOfToken[token] = residue;
       }
-      return { residueOfToken, chainOfResidue };
+      // ...and each chain's kind, from the dump's own mol-type flags when it carries them (structural-tokens.js
+      // refuses a token whose kind it cannot read rather than calling it protein)
+      const dna = dump.inputs.is_dna === undefined ? null : ints(raw("is_dna"));
+      const rna = dump.inputs.is_rna === undefined ? null : ints(raw("is_rna"));
+      const lig = dump.inputs.is_ligand === undefined ? null : ints(raw("is_ligand"));
+      if (dna === null || rna === null) return { residueOfToken, chainOfResidue };
+      const chainKinds = [];
+      for (let token = 0; token < tokens; token += 1) {
+        const chain = chainOfResidue[residueOfToken[token]];
+        if (chainKinds[chain] === undefined) {
+          chainKinds[chain] = lig !== null && lig[token] ? "ligand" : dna[token] ? "dna" : rna[token] ? "rna" : "protein";
+        }
+      }
+      return { residueOfToken, chainOfResidue, chainKinds };
     })(),
     // chai1's tokens read ESM2 3B's last hidden state ([tokens, 2560], zeros on non-protein tokens): a batch
     // field only for that family, which a batch dumped for it carries

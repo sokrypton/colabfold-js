@@ -81,11 +81,22 @@ export function atomNameAt(batch, token, slot) {
   return name;
 }
 
-/** The molecule kind a token belongs to: "protein", "dna", "rna" or "ligand". */
+/**
+ * The molecule kind a token belongs to: "protein", "dna", "rna" or "ligand". A polymer residue's is its chain's; a
+ * token of no residue is a ligand's - or a FREE standard residue's, one token the featuriser typed by its CCD kind
+ * (isLigand 0): stock OpenDDE splits a free DA into DNA backbone and base, an A into RNA's, an ALA into protein's.
+ * Anything else is refused: a default kind here re-tokenises a molecule as something it is not.
+ */
 function kindOfToken(batch, token) {
   const residue = batch.residueOfToken[token];
-  const chain = batch.chainOfResidue?.[residue];
-  return batch.chainKinds?.[chain] ?? "protein";
+  if (residue >= 0) {
+    const kind = batch.chainKinds?.[batch.chainOfResidue?.[residue]];
+    if (kind === undefined) throw new Error(`structural tokens: no chain kind for token ${token}'s residue ${residue}`);
+    return kind;
+  }
+  if (batch.isLigand === undefined) throw new Error(`structural tokens: token ${token} has no residue and no isLigand`);
+  if (batch.isLigand[token]) return "ligand";
+  return batch.isDna?.[token] ? "dna" : batch.isRna?.[token] ? "rna" : "protein";
 }
 
 /**

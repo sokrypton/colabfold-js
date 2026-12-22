@@ -281,7 +281,10 @@ export async function foldBatchWebGl2(batch, weights, options) {
   });
 
   const { positions } = fold;
-  const { seqMask, asymId } = batch;
+  const { seqMask } = batch;
+  // (chain_ptm, chain_iptm and chain_pair_iptm on the JOB's chains, as webgpu/af3/fold.js and cuda/af3: rf3's model
+  // asym merges bonded ligand chains into one unit; the frame mask stays on the model's units)
+  const asymId = batch.outputAsymId ?? batch.asymId;
   let scores;
   let ptm;
   let iptm;
@@ -302,7 +305,7 @@ export async function foldBatchWebGl2(batch, weights, options) {
           tmPerBinFor(errorBinCentres(NUM_BINS, MAX_ERROR_BIN), tmScoreD0(tokens)),
           chainTmInfo(asymId, seqMask, errorBinCentres(NUM_BINS, MAX_ERROR_BIN))));
     scores = { plddt: fold.plddt, pae: fold.pae, tmAdjusted, tmInterface };
-    const frame = tokenFrameMask({ tokens, dense, isLigand: batch.isLigand, asymId,
+    const frame = tokenFrameMask({ tokens, dense, isLigand: batch.isLigand, asymId: batch.asymId,
       residueIndex: batch.residueIndex, refPos: batch.refPos, refMask: batch.refMask });
     // ...reduced by the one function webgpu/af3/fold.js reduces through, so the
     // two backends cannot drift apart on what the five numbers MEAN - only on

@@ -329,16 +329,42 @@ export function featuriseProtein(sequence, options = {}) {
   // methionine; RoseTTAFold3, Chai-1 and OpenFold3 atomise it as any modified residue; AlphaFold 3 folds it as one
   // methionine token with its selenium in SD's place (null), which is not written yet and refused rather than approximated
   const mse = (options.modifications ?? []).some((mod) => mod.code === "MSE");
+  // (an MSE LIGAND only where stock was read: the Protenix family, whose free standard residue is one token)
+  const mseLigand = (options.ligands ?? []).some((ligand) => options.ccdRestype === true && ligand.code === "MSE" && ligand.residues === undefined
+    && typeof ligand.smiles !== "string");
   if (mse && options.mseResidue === null) {
-    throw new Error("MSE is not supported yet for AlphaFold 3, which folds it as one methionine token with its "
-      + "selenium in SD's place");
+    throw new Error("MSE is not supported yet for this model (AlphaFold 3 folds it as one methionine token with its "
+      + "selenium in SD's place)");
   }
-  if (mse && options.mseResidue === "met") {
-    const renamed = options.modifications.filter((mod) => mod.code === "MSE");
-    const sd = (end) => (end.atom === "SE" && renamed.some((mod) => mod.chain === end.asym && mod.position === end.residue)
+  if ((mse || mseLigand) && options.mseResidue === "met") {
+    const polymers = sequence.split(":").filter((chain) => chain.length > 0);
+    const renamed = [
+      ...options.modifications?.filter((mod) => mod.code === "MSE").map((mod) => ({ asym: mod.chain, residue: mod.position })) ?? [],
+      ...(options.ligands ?? []).flatMap((ligand, k) => (options.ccdRestype === true && ligand.code === "MSE" && ligand.residues === undefined
+        && typeof ligand.smiles !== "string" ? [{ asym: polymers.length + k, residue: 1 }] : [])),
+    ];
+    const sd = (end) => (end.atom === "SE" && renamed.some((at) => at.asym === end.asym && at.residue === end.residue)
       ? { ...end, atom: "SD" } : end);   // (a declared bond to its selenium is to methionine's SD)
-    options = { ...options, modifications: options.modifications.filter((mod) => mod.code !== "MSE"),
-                bonds: (options.bonds ?? []).map((bond) => ({ ...bond, from: sd(bond.from), to: sd(bond.to) })) };
+    // (and the residue becomes MET whatever its letter was: colabfold-jax _mse_to_met)
+    for (const mod of options.modifications?.filter((one) => one.code === "MSE") ?? []) {
+      const chain = polymers[mod.chain];
+      if (chain !== undefined && mod.position >= 1 && mod.position <= chain.length) {
+        polymers[mod.chain] = chain.slice(0, mod.position - 1) + "M" + chain.slice(mod.position);
+      }
+    }
+    options = {
+      ...options,
+      ...(options.modifications === undefined ? {} : { modifications: options.modifications.filter((mod) => mod.code !== "MSE") }),
+      bonds: (options.bonds ?? []).map((bond) => ({ ...bond, from: sd(bond.from), to: sd(bond.to) })),
+      // ...and an MSE ligand is a MET ligand, its atoms in MSE's order with the selenium SD, a sulphur (protenix's
+      // mse_to_met renames the atom array's residue and atom): free, it is one MET token (freeResidue)
+      ...(options.ligands === undefined ? {} : { ligands: options.ligands.map((ligand) => (
+        options.ccdRestype === true && ligand.code === "MSE" && ligand.residues === undefined && typeof ligand.smiles !== "string"
+          ? { ...ligand, code: "MET", parent: null,
+              atoms: ligand.atoms.map((one) => (one.name === "SE" ? { ...one, name: "SD", element: 16 } : one)) }
+          : ligand)) }),
+    };
+    sequence = polymers.join(":");
   }
   const chains = sequence.split(":").filter((chain) => chain.length > 0);
   const joined = chains.join("");
