@@ -98,6 +98,10 @@ class Protein {
     this.names = this.idx.map((i) => names[i]);
     this.resName = this.idx.map((i) => labels[i]);
     this.res = this.idx.map((i) => res[i]);
+    // model positions keep a crop's internal gaps: no peptide link is expected or measured across one
+    const positions = topology.modelResidueIdx ?? res;
+    if (positions.length !== names.length) throw new Error("physicality: modelResidueIdx is not one position an atom");
+    this.position = this.idx.map((i) => positions[i]);
     this.chain = this.idx.map((i) => chain[i]);
     this.element = this.idx.map((i) => symbol(topology.element[i]));
     const seen = new Map();
@@ -174,8 +178,8 @@ function checkTopology(p, extra) {
       if (bb.has(k)) {
         const bonds = [["N", "CA"], ["CA", "C"], ["C", "O"], ...(std ? SIDECHAIN_BONDS[p.resName[lo]] : [])];
         for (const [a, b] of bonds) expected.add(key(tag(k, lo, a), tag(k, lo, b)));
-        if (prevC !== null) expected.add(key(prevC, tag(k, lo, "N")));
-        prevC = tag(k, lo, "C");
+        if (prevC !== null && p.position[lo] === p.position[prevC[1]] + 1) expected.add(key(prevC[0], tag(k, lo, "N")));
+        prevC = [tag(k, lo, "C"), lo];
       } else {
         prevC = null;
       }
@@ -220,7 +224,7 @@ function geometry(p) {
       staticBad.push(expected !== null && (expected.some((n) => !by.has(n)) || by.size !== hi - lo));
       if (bb.has(k)) {
         for (const [[a, b], w] of MAINCHAIN_BOND_WINDOWS) if (by.has(a) && by.has(b)) main.push([by.get(a), by.get(b), w]);
-        if (prevC !== null && by.has("N")) main.push([prevC, by.get("N"), PEPTIDE_BOND_WINDOW]);
+        if (prevC !== null && by.has("N") && p.position[lo] === p.position[prevC] + 1) main.push([prevC, by.get("N"), PEPTIDE_BOND_WINDOW]);
         prevC = by.get("C") ?? null;
       } else {
         prevC = null;

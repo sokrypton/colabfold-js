@@ -75,9 +75,12 @@ export class BioEmu2Graph {
     }
     for (const [a, b] of topology.bondIndex) add(a, b);
     const nucleicChains = new Set(residues.filter(([lo]) => mol[lo] === DNA || mol[lo] === RNA).map(([lo]) => chain[lo]));
+    // (a crop's model positions, topology.modelResidueIdx: no link across an internal gap - colabfold-jax's
+    // Graph and colabfold-cpp's bioemu2_steering.h)
+    const positions = topology.modelResidueIdx ?? res;
     let prev = null;
     for (const [lo, hi] of residues) {
-      if (prev !== null && chain[prev[0]] === chain[lo]) {
+      if (prev !== null && chain[prev[0]] === chain[lo] && positions[lo] === positions[prev[0]] + 1) {
         const pa = new Map();
         for (let i = prev[0]; i < prev[1]; i += 1) pa.set(names[i], i);
         const ca = new Map();

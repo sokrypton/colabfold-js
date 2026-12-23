@@ -697,6 +697,28 @@ function validateTypedBonds(job) {
   }
 }
 
+/**
+ * 🔴 A CROP IS REFUSED, NOT FOLDED WHOLE. `modelResidueNumbering` (colabfold-cpp's prepare-input writes it) gives each
+ * residue of a cropped chain its model position, and a gap in it is a deleted stretch: the native featurisers step
+ * residue_index over it and infer no peptide link across it (BioEmu2's bond graph, steering tables and physicality
+ * report too). This reader carries no numbering into the rows, so read silently such a job would fold the pieces
+ * joined end to end. A numbering with no gap changes nothing and is read as the job without it.
+ */
+function refuseCrop(job) {
+  const numbering = job.modelResidueNumbering;
+  if (numbering === undefined || numbering === null) return;
+  if (typeof numbering !== "object" || Array.isArray(numbering)) refuse("modelResidueNumbering must map chain IDs to residue numbers");
+  for (const [chain, values] of Object.entries(numbering)) {
+    if (!Array.isArray(values)) refuse(`modelResidueNumbering for chain ${chain} is not a list of residue numbers`);
+    for (let i = 1; i < values.length; i += 1) {
+      if (values[i] !== values[i - 1] + 1) {
+        refuse(`modelResidueNumbering crops chain ${chain} (model position ${values[i - 1]} then ${values[i]}):`
+          + " this page folds every chain whole and would join the pieces - fold a cropped job with the native binaries");
+      }
+    }
+  }
+}
+
 export function jobFromJson(text) {
   let parsed;
   try {
@@ -716,6 +738,7 @@ export function jobFromJson(text) {
   }
   const job = jobs[0] ?? {};
   validateTypedBonds(job);
+  refuseCrop(job);
   // `userCCD` (components the job defines itself, as mmCIF) is RETURNED, not refused here: the
   // native exporter resolves ligand codes against it before the RCSB, and the page - which would
   // have to hold the chemistry as state nobody can see - refuses it where it applies a job.

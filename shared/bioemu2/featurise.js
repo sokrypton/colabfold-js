@@ -246,7 +246,9 @@ function entitiesOf(job) {
  * @param {{chains: {id: string, kind: "protein"|"rna"|"dna"|"ligand", sequence?: string,
  *           modifications?: {code: string, position: number}[], ccdCodes?: string[],
  *           smiles?: string, unpairedMsa?: string, pairedMsa?: string}[],
- *          bondedAtomPairs?: [string, number, string][][]}} job
+ *          bondedAtomPairs?: [string, number, string][][],
+ *          modelResidueNumbering?: Object<string, number[]>}} job
+ *   `modelResidueNumbering[chainId]` is a cropped polymer chain's model positions (see the crop note below)
  * @param {{ccd?: (code: string) => string, mode?: "structure"|"equilibrium",
  *          contacts?: object[], smilesTemplates?: Object<string, object>}} options
  *   `ccd` returns a component's mmCIF text (the standard ones are built in);
@@ -390,6 +392,20 @@ export function featuriseBioemu2(job, options = {}) {
     dt: 0,
     is_dynamics_conditioned: 0,
   };
+  // 🔴 A CROP'S INTERNAL GAPS (the job's modelResidueNumbering, a polymer chain's model positions): residue_index keeps
+  // each chain's origin and steps over a gap, and the topology carries the per-atom positions so that no peptide or
+  // phosphodiester link is inferred across one (graph.js, physicality.js). colabfold-cpp's bioemu2_export.h and
+  // colabfold-jax's model_residue_idx are the twins.
+  let modelResidueIdx = null;
+  if (job.modelResidueNumbering) {
+    for (let a = 0; a < nAtoms; a += 1) {
+      const [id, r] = atomKeys[a];
+      const numbers = job.modelResidueNumbering[id];
+      if (numbers === undefined) continue;
+      features.residue_index[atoms.token[a]] = atoms.residue[a] + (numbers[r - 1] - numbers[0]) - (r - 1);
+    }
+    modelResidueIdx = Int32Array.from(atoms.token, (t) => features.residue_index[t]);
+  }
   const residueOfAtom = Int32Array.from(atoms.residue);
   const tokenOfAtom = Int32Array.from(atoms.token);
   Object.assign(features, msaFeatures(chainInfo, residueOfAtom, tokenOfAtom, T, maxMsa));
@@ -419,6 +435,7 @@ export function featuriseBioemu2(job, options = {}) {
     names: atoms.name, labels, element: atoms.element, residueIdx: atoms.residue, molType: atoms.mol,
     residueType: atoms.restype, tokenIdxAtAtom: atoms.token,
     atomAsym: atoms.token.map((t) => tok.asym[t]), bondIndex, ligandCcd, nPad,
+    ...(modelResidueIdx === null ? {} : { modelResidueIdx }),
   };
   return { features, atomKeys, tokens: T, atoms: nAtoms, atomsPadded: nPad, msaRows: features.msaRows, topology };
 }
@@ -731,8 +748,44 @@ export function bioemu2JobFromAf3Json(json, { a3mGiven = false, pairedA3mGiven =
   const types = json.bondedAtomTypes ?? [];
   const bondedAtomPairs = (json.bondedAtomPairs ?? []).filter((_, i) => types[i] !== "metalc");
   const coordinationBonds = (json.bondedAtomPairs ?? []).filter((_, i) => types[i] === "metalc");
+  const modelResidueNumbering = readModelResidueNumbering(json);
   crosslinkChains(json.crosslinks ?? [], chains, bondedAtomPairs);
-  return { chains, bondedAtomPairs, ...(coordinationBonds.length > 0 ? { coordinationBonds } : {}) };
+  return { chains, bondedAtomPairs, ...(coordinationBonds.length > 0 ? { coordinationBonds } : {}),
+           ...(modelResidueNumbering === null ? {} : { modelResidueNumbering }) };
+}
+
+/**
+ * A job's modelResidueNumbering - {chain id: each residue's model position}, a crop's internal gaps kept - checked as
+ * colabfold-cpp's af3_export.h residueNumbers checks it, in its words: a polymer chain's list as long as its sequence,
+ * increasing integers in 1..99999. Null when the job has none.
+ */
+function readModelResidueNumbering(json) {
+  const field = "modelResidueNumbering";
+  const numbering = json[field];
+  if (numbering === undefined || numbering === null) return null;
+  if (typeof numbering !== "object" || Array.isArray(numbering)) throw new Error(`${field} must map chain IDs to residue numbers`);
+  const out = {};
+  for (const entry of json.sequences) {
+    const [[kind, e]] = Object.entries(entry);
+    if (kind !== "protein" && kind !== "rna" && kind !== "dna") continue;
+    for (const id of Array.isArray(e.id) ? e.id : [e.id]) {
+      const values = numbering[id];
+      if (values === undefined) continue;
+      if (!Array.isArray(values) || values.length !== (e.sequence ?? "").length) {
+        throw new Error(`${field} length differs from sequence for ${id}`);
+      }
+      const numbers = [];
+      for (const v of values) {
+        if (typeof v !== "number" || !Number.isInteger(v)) throw new Error(`${field} must contain integers`);
+        if (v < 1 || v > 99999 || (numbers.length > 0 && v <= numbers[numbers.length - 1])) {
+          throw new Error(`${field} must contain increasing integers in 1..99999`);
+        }
+        numbers.push(v);
+      }
+      out[id] = numbers;
+    }
+  }
+  return out;
 }
 
 /** A..Z, then AA, AB, ... - a fresh chain id, as the page letters chains (fold/input/entities.js chainLetter). */
