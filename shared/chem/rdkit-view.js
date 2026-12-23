@@ -263,13 +263,37 @@ export function rdkitViewOfGraph(graph, presetTags = null) {
 /**
  * Each heavy atom of `graph` (its hydrogens as counts) that RDKit's legacy stereo perception calls a possible
  * tetrahedral centre - legal, its neighbours' CIP ranks all distinct (canon_rank.h possibleStereoCentres). rf3's
- * stereocentres of a CCD component written with no pdbx_stereo_config (featurise.js unstatedStereoCentres).
+ * stereocentres of a component with no hydrogens or no usable conformer (featurise.js componentStereoCentres).
  */
 export function possibleStereoCentres(graph) {
   const molecule = rdkitMolecule(graph);
   const flagPossible = new Array(graph.atoms.length).fill(false);
   legacyStereoPerception({ graph, ...molecule, flagPossible });
   return flagPossible;
+}
+
+/**
+ * A CCD component's stereocentres as colabfold-jax's _cif_centres finds them (FindMolChiralCenters, legacy, after
+ * AssignStereochemistryFrom3D): `handed[i]`, null or {order, tag} - the chiral tag its conformer gives atom i (CHI_CW
+ * or CHI_CCW) relative to `order`, its neighbours in the component's bond order (heavy-atom indices, "H" for a
+ * hydrogen). Every atom given a CIP code, and with `includeUnassigned` every atom marked _ChiralityPossible.
+ */
+export function conformerStereoCentres(graph, handed, includeUnassigned) {
+  const molecule = rdkitMolecule(graph);
+  const { atoms, atomBonds, other } = molecule;
+  handed.forEach((hand, i) => {
+    if (hand === null) return;
+    const ref = atomBonds[i].map((b) => other(b, i));
+    for (let k = 0; k < atoms[i].hs; k += 1) ref.push("H");
+    if (ref.length !== hand.order.length) return;
+    let tag = hand.tag;
+    if (countSwaps(ref, hand.order) % 2) tag = tag === CHI_CCW ? CHI_CW : CHI_CCW;
+    atoms[i].tag = tag;
+  });
+  const flagPossible = includeUnassigned ? new Array(atoms.length).fill(false) : undefined;
+  const cipOut = new Array(atoms.length).fill(null);
+  legacyStereoPerception({ graph, ...molecule, flagPossible, cipOut });
+  return atoms.map((_, i) => cipOut[i] !== null || (includeUnassigned && flagPossible[i]));
 }
 
 // ------------------------------------------------------------ Aromaticity.cpp
@@ -747,7 +771,15 @@ function legacyStereoPerception(context) {
     let unassigned = 0;
     for (let i = 0; i < atoms.length; i += 1) {
       const tag = atoms[i].tag;
-      if (tag === CHI_UNSPECIFIED) continue;
+      if (tag === CHI_UNSPECIFIED) {
+        // (flagPossibleStereoCenters: an untagged atom is marked _ChiralityPossible on the ranks of this round)
+        if (context.flagPossible !== undefined && cip[i] === null) {
+          getRanks();
+          const { legal, dupes } = potentialCentre(i, ranks);
+          if (legal && !dupes) context.flagPossible[i] = true;
+        }
+        continue;
+      }
       if (cip[i] !== null) continue;
       getRanks();
       const { legal, dupes } = potentialCentre(i, ranks);
@@ -855,7 +887,7 @@ function legacyStereoPerception(context) {
     getRanks();
     for (let i = 0; i < atoms.length; i += 1) {
       const { legal, dupes } = potentialCentre(i, ranks);
-      context.flagPossible[i] = legal && !dupes;
+      if (legal && !dupes) context.flagPossible[i] = true;
     }
   }
 
@@ -936,5 +968,8 @@ function legacyStereoPerception(context) {
       && (!possible[i] || !hasRingProp[i])) {
       atoms[i].tag = CHI_UNSPECIFIED;
     }
+    // (a ring-stereo atom is _ChiralityPossible too)
+    if (context.flagPossible !== undefined && possible[i] && hasRingProp[i]) context.flagPossible[i] = true;
   }
+  if (context.cipOut !== undefined) cip.forEach((code, i) => { context.cipOut[i] = code; });
 }

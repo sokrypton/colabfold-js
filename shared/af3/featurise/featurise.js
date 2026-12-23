@@ -52,9 +52,10 @@ import { BOLTZ2_CONFORMER_SETS } from "./boltz2-conformer-sets.js";
 import { uniformFrom } from "../random.js";
 import { declaredBondLeaving, declaredLigandLeavingAtoms, glycanO1Leaving, leavingGroups } from "./declared-leaving.js";
 import { polymerResidue, parentLetter, parseCcdComponent, ELEMENT_SYMBOLS } from "./ccd-component.js";
-import { possibleStereoCentres } from "../../chem/rdkit-view.js";
+import { CHI_CCW, CHI_CW, conformerStereoCentres } from "../../chem/rdkit-view.js";
 import { STANDARD_COMPONENTS } from "./standard-components.js";
 import { inferLinkOrder, linkProductCharges } from "./link-chemistry.js";
+import { RDKIT_ACCEPTED_VALENCE } from "./rdkit-valence.js";
 import { nucleicAatypeFor, nucleicConformerFor }
   from "./reference-conformers-nucleic.js";
 import { chainIdentity, residueIndexPerChain } from "../../input/chains.js";
@@ -280,16 +281,18 @@ function ccdRestype(component) {
 }
 
 /**
- * A component's chiral plane-pair keys, as its own atom indices - RoseTTAFold3's featuriser (atomworks
- * ml/transforms/chirals.py with take_first_chiral_subordering false, rf3's configs/datasets/base.yaml): every
- * stereocentre (the CCD's pdbx_stereo_config R or S) with 3 or 4 explicit heavy neighbours, those sorted by atom order,
- * each tetrahedral side (i, j, k) of them and each pair in it, (c, pair..., the third), all keys sorted.
- * `from`/`count` restrict it to one component of a ligand chain (a glycan's residue).
+ * A CCD component's stereocentres, as rf3's featuriser finds them (atomworks 3.0.4 get_chiral_centers on the
+ * component's RDKit molecule; colabfold-jax chiral_features._cif_centres): RDKit's legacy perception on the molecule
+ * its conformer hands - the ideal coordinates, else the model ones - with every centre given a CIP code; a component
+ * with no hydrogens, or with no usable conformer (none, or flat), takes every possible centre (implicit hydrogens).
+ * A component RDKit will not sanitise has none. Built-in and userCCD components alike; checked against stock RF3 on
+ * built-ins whose pdbx_stereo_config disagrees (EAI, DH4, 377, YK5, LAM, 9R3) and on a userCCD ligand in every
+ * quadrant of hydrogens x stereo column x flat coordinates.
  */
-export function unstatedStereoCentres(graph, atoms, from, count) {
+export function componentStereoCentres(graph, atoms, from, count) {
   const out = atoms.map(() => false);
   const isH = (e) => ["H", "D"].includes(e.toUpperCase());
-  const heavyOnly = !graph.elements.some(isH);
+  const heavyOnly = !graph.elements.some((e) => e.toUpperCase() === "H");   // (as _cif_centres asks it)
   const heavyOf = [];
   const molecule = { atoms: [], bonds: [] };
   graph.names.forEach((_, k) => {
@@ -323,14 +326,89 @@ export function unstatedStereoCentres(graph, atoms, from, count) {
   }
   molecule.writtenNeighbours = molecule.atoms.map(() => []);
   molecule.bonds.forEach((bond, k) => { molecule.writtenNeighbours[bond.from].push(k); molecule.writtenNeighbours[bond.to].push(k); });
-  const possible = possibleStereoCentres(molecule);
+  // (the hand its conformer gives each atom - RDKit's assignChiralTypesFrom3D, on the molecule as _cif_centres builds
+  // it (hydrogens explicit, or implicit when it has none): an atom with 3+ explicit neighbours and 4 in all (3 for S,
+  // Se, P, As) is tagged by the signed volume of its first three neighbours in bond order, |V| > 0.1, CCW when
+  // positive. Then RDKit's legacy perception: with hydrogens the centres it gives a CIP code, heavy-only every
+  // possible centre too - FindMolChiralCenters(includeUnassigned=heavy_only).)
+  const index = new Map(graph.names.map((name, k) => [name, k]));
+  const neighbours = graph.names.map(() => []);
+  for (const [x, y] of graph.bonds) {
+    const fx = index.get(x), fy = index.get(y);
+    if (fx === undefined || fy === undefined) continue;
+    neighbours[fx].push(fy); neighbours[fy].push(fx);
+  }
+  // (a component RDKit will not sanitise - an atom's bond-order sum past what its element and charge take - is one
+  // _cif_centres gives no centre at all)
+  // (a bond from a non-metal to a metal does not count against it: RDKit's cleanupOrganometallics makes it dative)
+  const NON_METALS = ["H", "D", "HE", "B", "C", "N", "O", "F", "NE", "SI", "P", "S", "CL", "AR", "AS", "SE", "BR", "KR",
+                      "TE", "I", "XE", "AT", "RN"];
+  const metal = graph.elements.map((e) => !NON_METALS.includes(e.toUpperCase()));
+  const sums = graph.names.map(() => 0), toMetal = graph.names.map(() => 0);
+  for (const [x, y, order] of graph.bonds) {
+    const fx = index.get(x), fy = index.get(y);
+    if (fx === undefined || fy === undefined) continue;
+    const o = { DOUB: 2, TRIP: 3, QUAD: 4 }[order] ?? 1;
+    sums[fx] += o; sums[fy] += o;
+    if (metal[fy]) toMetal[fx] += o;
+    if (metal[fx]) toMetal[fy] += o;
+  }
+  const accepted = (row, charge, sum) => sum > 12 || ((row[charge + 4] >> sum) & 1) === 1;
+  const refused = graph.names.some((_, k) => {
+    const row = RDKIT_ACCEPTED_VALENCE[graph.elements[k].toUpperCase()];
+    const charge = graph.charges?.[k] ?? 0;
+    if (row === undefined || charge < -4 || charge > 4) return false;
+    return !accepted(row, charge, sums[k]) && (metal[k] || !accepted(row, charge, sums[k] - toMetal[k]));
+  });
+  if (refused) return out;
+  // (no usable conformer - none, or a flat one, every z the same - and atomworks embeds its own, so every possible
+  // centre has a hand: stock RF3 marks a userCCD ligand's centre with planar or missing coordinates)
+  const flat = graph.conformer === null || graph.conformer.every((p) => p[2] === graph.conformer[0][2]);
+  const handed = molecule.atoms.map(() => null);
+  if (!flat) graph.names.forEach((_, k) => {
+    const h = heavyOf[k];
+    if (h < 0) return;
+    const n = neighbours[k];
+    const total = n.length + (heavyOnly ? molecule.atoms[h].hydrogens : 0);
+    const special = ["S", "SE", "P", "AS"].includes(graph.elements[k].toUpperCase());
+    if (n.length < 3 || total > 4 || (!special && total !== 4)) return;
+    const [p0, p1, p2, p3] = [k, n[0], n[1], n[2]].map((a) => graph.conformer[a]);
+    const v = [p1, p2, p3].map((p) => [p[0] - p0[0], p[1] - p0[1], p[2] - p0[2]]);
+    const volume = v[0][0] * (v[1][1] * v[2][2] - v[1][2] * v[2][1])
+      - v[0][1] * (v[1][0] * v[2][2] - v[1][2] * v[2][0]) + v[0][2] * (v[1][0] * v[2][1] - v[1][1] * v[2][0]);
+    if (Math.abs(volume) <= 0.1) return;
+    handed[h] = { order: n.map((m) => (heavyOf[m] < 0 ? "H" : heavyOf[m])), tag: volume > 0 ? CHI_CCW : CHI_CW };
+  });
+  const centres = conformerStereoCentres(molecule, handed, heavyOnly || flat);
+  // (atomworks' _is_false_positive_tetrahedral: an aromatic atom bonded to a metal - a ferrocene's ring carbons. Its
+  // near-planar test reads atomworks' own embedded conformer, not the dictionary's, and is not taken here)
+  const aromaticAtom = graph.names.map(() => false);
+  graph.bonds.forEach(([x, y], b) => {
+    if (graph.aromatic?.[b] !== true) return;
+    const fx = index.get(x), fy = index.get(y);
+    if (fx !== undefined) aromaticAtom[fx] = true;
+    if (fy !== undefined) aromaticAtom[fy] = true;
+  });
+  graph.names.forEach((_, k) => {
+    const h = heavyOf[k];
+    if (h < 0 || !centres[h]) return;
+    const heavy = neighbours[k].filter((m) => heavyOf[m] >= 0);
+    if (aromaticAtom[k] && heavy.some((m) => metal[m])) centres[h] = false;
+  });
   for (let i = from; i < from + count; i += 1) {
     const f = graph.names.indexOf(atoms[i].name);
-    if (f >= 0 && heavyOf[f] >= 0) out[i] = possible[heavyOf[f]];
+    if (f >= 0 && heavyOf[f] >= 0) out[i] = centres[heavyOf[f]];
   }
   return out;
 }
 
+/**
+ * A component's chiral plane-pair keys, as its own atom indices - RoseTTAFold3's featuriser (atomworks
+ * ml/transforms/chirals.py with take_first_chiral_subordering false, rf3's configs/datasets/base.yaml): every
+ * stereocentre (`stereo`, componentStereoCentres, or each atom's own flag) with 3 or 4 explicit heavy neighbours, those
+ * sorted by atom order, each tetrahedral side (i, j, k) of them and each pair in it, (c, pair..., the third), all keys
+ * sorted. `from`/`count` restrict it to one component of a ligand chain (a glycan's residue).
+ */
 export function chiralKeysOf(atoms, bonds, from = 0, count = atoms.length, stereo = null) {
   const neighbours = new Map();
   for (const { from: a, to: b } of bonds) {
@@ -2327,9 +2405,9 @@ export function featuriseProtein(sequence, options = {}) {
         // stereo column - a glycosylated Asn's CA)
         // (by the component's own code, which an atomised unknown amino acid's UNK is too - colabfold-cpp eba2149)
         if (whole.standard === true) { for (const key of CHIRAL_KEYS[whole.code] ?? []) emit(key, where); return; }
-        const unstated = whole.graph?.stereoStated === false
-          ? unstatedStereoCentres(whole.graph, whole.atoms, 0, whole.atoms.length) : null;
-        for (const key of chiralKeysOf(whole.atoms, whole.bonds, 0, whole.atoms.length, unstated)) {
+        const centres = whole.graph?.conformer !== undefined
+          ? componentStereoCentres(whole.graph, whole.atoms, 0, whole.atoms.length) : null;
+        for (const key of chiralKeysOf(whole.atoms, whole.bonds, 0, whole.atoms.length, centres)) {
           emit(key.map((k) => whole.atoms[k].name), where);
         }
         return;
@@ -2351,8 +2429,8 @@ export function featuriseProtein(sequence, options = {}) {
         const where = new Map();
         for (let i = placed.from; i < placed.from + placed.count; i += 1) where.set(ligand.atoms[i].name, (ligandStart[k] + i) * DENSE);
         const graph = whole.residues === undefined ? whole.graph : part.graph;
-        const unstated = graph?.stereoStated === false ? unstatedStereoCentres(graph, whole.atoms, part.from, part.count) : null;
-        for (const key of chiralKeysOf(whole.atoms, whole.bonds, part.from, part.count, unstated)) {
+        const centres = graph?.conformer !== undefined ? componentStereoCentres(graph, whole.atoms, part.from, part.count) : null;
+        for (const key of chiralKeysOf(whole.atoms, whole.bonds, part.from, part.count, centres)) {
           emit(key.map((i) => whole.atoms[i].name), where);
         }
       });

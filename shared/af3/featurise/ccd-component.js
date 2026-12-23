@@ -294,8 +294,10 @@ export function parseCcdComponent(text) {
     bonds: bondLoop.rows.map((row) => [bondAt(row, "atom_id_1"), bondAt(row, "atom_id_2"),
                                        (bondAt(row, "value_order") ?? "SING").toUpperCase()]),
     aromatic: bondLoop.rows.map((row) => (bondAt(row, "pdbx_aromatic_flag") ?? "N").toUpperCase() === "Y"),
-    // (the atom loop has a pdbx_stereo_config column - featurise.js unstatedStereoCentres when it has not)
-    stereoStated: atomLoop.columns.includes("pdbx_stereo_config"),
+    // (every atom's coordinates, hydrogens included, for its stereocentres as colabfold-jax's _cif_centres finds them:
+    // the ideal ones if every atom has them, else the model ones if every atom has those, else null - no centre at
+    // all; featurise.js componentStereoCentres)
+    conformer: conformerOf(atomLoop.rows, at),
   };
   // (its _chem_comp.type as cifValue reads it - the first word, unquoted, upper-cased - for the Protenix family's
   // restype: ccdRestype in featurise.js)
@@ -395,5 +397,18 @@ export function polymerResidue(component, isTerminal, terminalAtom = "OXT") {
 // (the element list lives in shared/chem, which reads it too: af3 imports chem, never the other way)
 export { ELEMENT_SYMBOLS } from "../../chem/elements.js";
 import { ELEMENT_SYMBOLS } from "../../chem/elements.js";
+
+// a coordinate as Python's float() reads it, else NaN ('?', '.', empty)
+const pythonFloat = (text) => (text !== undefined && /^[+-]?(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?$/.test(text.trim())
+  ? Number(text.trim()) : NaN);
+// every atom's ideal coordinates, else its model ones, else null: colabfold-jax _cif_centres (rdkit_utils
+// _parse_ideal_conformer, then _model_conformer_cif)
+function conformerOf(rows, at) {
+  for (const column of ["pdbx_model_Cartn_%_ideal", "model_Cartn_%"]) {
+    const xyz = rows.map((row) => ["x", "y", "z"].map((axis) => pythonFloat(at(row, column.replace("%", axis)))));
+    if (xyz.every((p) => p.every(Number.isFinite))) return xyz;
+  }
+  return null;
+}
 
 const BOND_ORDERS = { SING: 1, DOUB: 2, TRIP: 3, QUAD: 4, AROM: 1 };
