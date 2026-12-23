@@ -378,9 +378,12 @@ export function componentStereoCentres(graph, atoms, from, count) {
     if (h < 0 || !centres[h]) return;
     const heavy = neighbours[k].filter((m) => heavyOf[m] >= 0);
     if (aromaticAtom[k] && heavy.some((m) => metal[m])) centres[h] = false;
-    // (and a metal never: atomworks tags one, or does not, by where its own random embedding puts the metal against
-    // the plane of its first three ligands - a heme's iron at no seed, cobalamin's cobalt at every one, chlorophyll's
-    // magnesium at some - which no dictionary conformer predicts)
+    // (and a metal never. atomworks tags one, or not, by RDKit's 3D perception on the conformer it reads - square
+    // planar or see-saw for a metal of atomic number 15 or more whose bonds pair up trans, else tetrahedral - and that
+    // conformer is its own bundled dictionary's or its own embedding, not the RCSB's: over 101 metal atoms in 63
+    // components, five seeds each, the perception on the RCSB's ideal coordinates matches its majority on 84, on its
+    // bundled dictionary's 95, and "never" on 85. Stock tags chlorophyll's magnesium at 5 of 5 seeds, cobalamin's
+    // cobalt and F430's nickel at 5, a heme's iron at none)
     if (metal[k]) centres[h] = false;
     // (nor a phosphorus or sulfur bonded to two oxygens or more - a phosphate's, a sulfate's: _is_false_positive_tetrahedral)
     if (["P", "S"].includes(graph.elements[k].toUpperCase())
