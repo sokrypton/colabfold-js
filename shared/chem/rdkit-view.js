@@ -293,7 +293,10 @@ export function conformerStereoCentres(graph, handed, includeUnassigned) {
   const flagPossible = includeUnassigned ? new Array(atoms.length).fill(false) : undefined;
   const cipOut = new Array(atoms.length).fill(null);
   legacyStereoPerception({ graph, ...molecule, flagPossible, cipOut });
-  return atoms.map((_, i) => cipOut[i] !== null || (includeUnassigned && flagPossible[i]));
+  // (every atom whose tag the perception keeps - a CIP-coded centre, and a ring cis/trans atom, which keeps its tag and
+  // gets no code - as stock atomworks' get_chiral_centers takes every stereogenic tag; colabfold-jax's
+  // FindMolChiralCenters reports the CIP-coded ones alone)
+  return atoms.map((atom, i) => cipOut[i] !== null || atom.tag !== CHI_UNSPECIFIED || (includeUnassigned && flagPossible[i]));
 }
 
 // ------------------------------------------------------------ Aromaticity.cpp

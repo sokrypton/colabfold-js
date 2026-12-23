@@ -55,7 +55,6 @@ import { polymerResidue, parentLetter, parseCcdComponent, ELEMENT_SYMBOLS } from
 import { CHI_CCW, CHI_CW, conformerStereoCentres } from "../../chem/rdkit-view.js";
 import { STANDARD_COMPONENTS } from "./standard-components.js";
 import { inferLinkOrder, linkProductCharges } from "./link-chemistry.js";
-import { RDKIT_ACCEPTED_VALENCE } from "./rdkit-valence.js";
 import { nucleicAatypeFor, nucleicConformerFor }
   from "./reference-conformers-nucleic.js";
 import { chainIdentity, residueIndexPerChain } from "../../input/chains.js";
@@ -283,9 +282,12 @@ function ccdRestype(component) {
 /**
  * A CCD component's stereocentres, as rf3's featuriser finds them (atomworks 3.0.4 get_chiral_centers on the
  * component's RDKit molecule; colabfold-jax chiral_features._cif_centres): RDKit's legacy perception on the molecule
- * its conformer hands - the ideal coordinates, else the model ones - with every centre given a CIP code; a component
- * with no hydrogens, or with no usable conformer (none, or flat), takes every possible centre (implicit hydrogens).
- * A component RDKit will not sanitise has none. Built-in and userCCD components alike; checked against stock RF3 on
+ * its conformer hands - the ideal coordinates, else the model ones - with every atom whose chiral tag survives (a
+ * CIP-coded centre, a ring cis/trans atom); a component with no hydrogens, or with no usable conformer (none, or
+ * flat), takes every possible centre (implicit hydrogens). Never a metal, an aromatic atom bonded to one, or a P or S
+ * bonded to two oxygens.
+ * Built-in and userCCD components alike; checked against stock RF3 at several seeds on 80 random components, on
+ * metal macrocycles (hemes, cobalamins, chlorophylls, F430) and ring cis/trans centres (EH3, 0UX, W5N, HAS, ISW), on
  * built-ins whose pdbx_stereo_config disagrees (EAI, DH4, 377, YK5, LAM, 9R3) and on a userCCD ligand in every
  * quadrant of hydrogens x stereo column x flat coordinates.
  */
@@ -338,29 +340,11 @@ export function componentStereoCentres(graph, atoms, from, count) {
     if (fx === undefined || fy === undefined) continue;
     neighbours[fx].push(fy); neighbours[fy].push(fx);
   }
-  // (a component RDKit will not sanitise - an atom's bond-order sum past what its element and charge take - is one
-  // _cif_centres gives no centre at all)
-  // (a bond from a non-metal to a metal does not count against it: RDKit's cleanupOrganometallics makes it dative)
+  // (a metal: an aromatic atom bonded to one is not a centre, below. A component whose valences RDKit would refuse
+  // still has its centres - atomworks rescues its sanitisation by re-deriving charges, ccd_code_to_rdkit)
   const NON_METALS = ["H", "D", "HE", "B", "C", "N", "O", "F", "NE", "SI", "P", "S", "CL", "AR", "AS", "SE", "BR", "KR",
                       "TE", "I", "XE", "AT", "RN"];
   const metal = graph.elements.map((e) => !NON_METALS.includes(e.toUpperCase()));
-  const sums = graph.names.map(() => 0), toMetal = graph.names.map(() => 0);
-  for (const [x, y, order] of graph.bonds) {
-    const fx = index.get(x), fy = index.get(y);
-    if (fx === undefined || fy === undefined) continue;
-    const o = { DOUB: 2, TRIP: 3, QUAD: 4 }[order] ?? 1;
-    sums[fx] += o; sums[fy] += o;
-    if (metal[fy]) toMetal[fx] += o;
-    if (metal[fx]) toMetal[fy] += o;
-  }
-  const accepted = (row, charge, sum) => sum > 12 || ((row[charge + 4] >> sum) & 1) === 1;
-  const refused = graph.names.some((_, k) => {
-    const row = RDKIT_ACCEPTED_VALENCE[graph.elements[k].toUpperCase()];
-    const charge = graph.charges?.[k] ?? 0;
-    if (row === undefined || charge < -4 || charge > 4) return false;
-    return !accepted(row, charge, sums[k]) && (metal[k] || !accepted(row, charge, sums[k] - toMetal[k]));
-  });
-  if (refused) return out;
   // (no usable conformer - none, or a flat one, every z the same - and atomworks embeds its own, so every possible
   // centre has a hand: stock RF3 marks a userCCD ligand's centre with planar or missing coordinates)
   const flat = graph.conformer === null || graph.conformer.every((p) => p[2] === graph.conformer[0][2]);
@@ -394,6 +378,13 @@ export function componentStereoCentres(graph, atoms, from, count) {
     if (h < 0 || !centres[h]) return;
     const heavy = neighbours[k].filter((m) => heavyOf[m] >= 0);
     if (aromaticAtom[k] && heavy.some((m) => metal[m])) centres[h] = false;
+    // (and a metal never: atomworks tags one, or does not, by where its own random embedding puts the metal against
+    // the plane of its first three ligands - a heme's iron at no seed, cobalamin's cobalt at every one, chlorophyll's
+    // magnesium at some - which no dictionary conformer predicts)
+    if (metal[k]) centres[h] = false;
+    // (nor a phosphorus or sulfur bonded to two oxygens or more - a phosphate's, a sulfate's: _is_false_positive_tetrahedral)
+    if (["P", "S"].includes(graph.elements[k].toUpperCase())
+        && heavy.filter((m) => graph.elements[m].toUpperCase() === "O").length >= 2) centres[h] = false;
   });
   for (let i = from; i < from + count; i += 1) {
     const f = graph.names.indexOf(atoms[i].name);
