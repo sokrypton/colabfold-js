@@ -1322,11 +1322,46 @@ export function featuriseProtein(sequence, options = {}) {
   // keeps, [from][to] in the job's direction - its own matrix, separate from the token bonds
   const declaredBondMatrix = options.declaredBondFeature === true && (options.bonds ?? []).length > 0
     ? new Float32Array(tokens * tokens) : undefined;
+  // (any declared bond, covalent or coordination, between two adjacent residues of one polymer chain that is not their
+  // backbone link: colabfold-jax's _filter_continuous_polymer_bonds refuses it - the "discontinuous" families keep no
+  // continuous polymer bond, and relative positions say only the backbone)
+  const polymerKindOf = (end) => {
+    if (isLigandEnd(end)) return 0;
+    let global = end.residue - 1;
+    for (let before = 0; before < end.asym; before += 1) global += chainLengths[before];
+    const modification = residues[global]?.modification;
+    if (modification === null || modification === undefined) return chainKinds[end.asym] === "protein" ? 1 : 2;
+    const type = modification.type ?? "";
+    if (type.includes("PEPTIDE") && type !== "PEPTIDE-LIKE") return 1;
+    return type.includes("DNA") || type.includes("RNA") ? 2 : 0;
+  };
+  const refuseAdjacentPolymerBond = ({ from: f, to: t }, where) => {
+    if (rule !== "discontinuous" || isLigandEnd(f) || isLigandEnd(t) || f.asym !== t.asym
+        || Math.abs(f.residue - t.residue) !== 1) return;
+    const kf = polymerKindOf(f), kt = polymerKindOf(t);
+    if (kf === 0 || kt === 0) return;
+    const [early, late] = f.residue < t.residue ? [f, t] : [t, f];
+    const kind = chainKinds[f.asym];
+    const backbone = kf === kt && (kind === "protein" ? early.atom === "C" && late.atom === "N"
+      : (kind === "dna" || kind === "rna") && early.atom === "O3'" && late.atom === "P");
+    if (!backbone) {
+      throw new Error(`Protenix/Mol1/OpenDDE cannot represent an explicit non-backbone bond between adjacent polymer residues (${where})`);
+    }
+  };
+  // (a coordination bond's endpoints are resolved as a covalent bond's are, and refused in the same words - numbered
+  // after the covalent bonds - though no feature reads one: colabfold-jax refuses a bad metalc endpoint for every model)
+  for (const [index, bond] of (options.coordinationBonds ?? []).entries()) {
+    const where = `bond ${(options.bonds ?? []).length + index + 1}`;
+    tokenOfEndpoint(bond.from, `${where} from`);
+    tokenOfEndpoint(bond.to, `${where} to`);
+    refuseAdjacentPolymerBond(bond, where);
+  }
   for (const [index, bond] of (options.bonds ?? []).entries()) {
     const where = `bond ${index + 1}`;
     // (resolved first, whichever way the rule goes: an endpoint this batch does not have is refused by name)
     const from = tokenOfEndpoint(bond.from, `${where} from`), to = tokenOfEndpoint(bond.to, `${where} to`);
     if (declaredBondMatrix !== undefined) declaredBondMatrix[from * tokens + to] = 1;
+    refuseAdjacentPolymerBond(bond, where);
     const fromLigand = isLigandEnd(bond.from), toLigand = isLigandEnd(bond.to);
     let added;
     if (fromLigand && toLigand) added = false;
