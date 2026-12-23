@@ -767,8 +767,10 @@ export function jobFromJson(text) {
     if ((entity.ids ?? []).length === 0) polymerChains += entity.copies;
   }
   let ligandAt = polymerChains;
+  const residuesOfId = new Map();   // (a ligand chain's components: one for a SMILES, one a code)
   for (const entity of entities) {
     if (entity.type !== "ligand" && entity.type !== "smiles") continue;
+    for (const id of entity.ids ?? []) residuesOfId.set(id, entity.type === "smiles" ? 1 : entity.value.split(",").length);
     for (const id of entity.ids ?? []) asymOfId.set(id, ligandAt++);
     if ((entity.ids ?? []).length === 0) ligandAt += entity.copies;
   }
@@ -791,6 +793,13 @@ export function jobFromJson(text) {
       }
       if (!Number.isInteger(residue) || residue < 1) {
         refuse(`${where} ${which}: residue ${residue} is not a position`);
+      }
+      // (a ligand chain has as many residues as components - AlphaFold 3's "Invalid residue ID(s) in bond"; read as
+      // its only component, ["B", 2, "C"] on an ACT bonded the ACT)
+      const residues = residuesOfId.get(String(chain));
+      if (residues !== undefined && residue > residues) {
+        refuse(`${where} ${which}: Invalid residue ID(s) in bond - ligand ${chain} has ${residues}`
+          + ` residue${residues === 1 ? "" : "s"}, not ${residue}`);
       }
       return { asym, residue, atom: String(atom) };  // asym only sorts ligands
     };
