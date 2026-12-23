@@ -454,3 +454,18 @@ describe("chain ids (colabfold-cpp job.h chainIdsByAsym)", () => {
     expect(expandEntities([dna]).chains).toEqual(["ACNGT"]);
   });
 });
+
+describe("a coordination bond row", () => {
+  it("is kept out of the bonds, apart", () => {
+    expect(parseBond("A8:SG > B1:ZN")).toEqual({
+      from: { chain: "A", residue: 8, atom: "SG" }, to: { chain: "B", residue: 1, atom: "ZN" }, order: -2 });
+    expect(parseBond("A6:NZ $ B1:PG").order).toBe(4);
+    const request = expandEntities([
+      { type: "protein", value: "MKTAYKACQR", copies: 1, modifications: [] },
+      { type: "ligand", value: "ZN", copies: 1, modifications: [] },
+      { type: "bond", value: "A8:SG > B1:ZN", copies: 1, modifications: [] },
+    ]);
+    expect(request.bonds).toBe(undefined);
+    expect(request.coordinationBonds).toEqual([{ from: { asym: 0, residue: 8, atom: "SG" }, to: { asym: 1, residue: 1, atom: "ZN" } }]);
+  });
+});

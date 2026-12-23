@@ -512,6 +512,9 @@ export async function foldAf3(options) {
     // different answer, and this literal is exactly the kind that loses a key.
     ...(options.bonds === undefined || options.bonds.length === 0
       ? {} : { bonds: options.bonds }),
+    // ...and its coordination bonds (metalc), which a model that would keep them refuses
+    ...(options.coordinationBonds === undefined || options.coordinationBonds.length === 0
+      ? {} : { coordinationBonds: options.coordinationBonds }),
     // ...and its pocket and contact constraints (expandEntities' `constraints`), read by boltz2 and chai-1 alone
     ...(options.constraints === undefined || options.constraints.length === 0
       ? {} : { constraints: options.constraints, modelName: options.weights.trunk.dialect.name ?? "this model" }),

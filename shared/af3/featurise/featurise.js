@@ -449,6 +449,13 @@ function residueNameRestype(code) {
 }
 
 export function featuriseProtein(sequence, options = {}) {
+  // 🔴 A COORDINATION BOND (bondedAtomTypes metalc, expandEntities' coordinationBonds) is left out of every model's
+  // features but RoseTTAFold3's, which keeps it in its retained bond graph (colabfold-jax _declared_polymer_bonds
+  // 'ligand'): not built here yet, so refused for that rule rather than dropped
+  if ((options.coordinationBonds ?? []).length > 0 && options.declaredPolymerBonds === "ligand") {
+    throw new Error("a coordination bond (bondedAtomTypes metalc) is one this model keeps in its bond graph, which is not"
+      + " built yet - declare it covale, or leave it out");
+  }
   // 🔴 SELENOMETHIONINE AS EACH FAMILY'S OWN FEATURISER READS IT (`mseResidue`): Boltz-2, IntelliFold-2, Protenix-2,
   // Mol-1 and OpenDDE rename it MET on reading (protenix parser.py mse_to_met, boltz's parser) - an unmodified
   // methionine; RoseTTAFold3, Chai-1 and OpenFold3 atomise it as any modified residue; AlphaFold 3 folds it as one

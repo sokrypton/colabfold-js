@@ -704,9 +704,13 @@ export function bioemu2JobFromAf3Json(json, { a3mGiven = false, pairedA3mGiven =
   if (pairedPath && !pairedA3mGiven && proteins.size > 1) {     // (only a heteromer has paired rows)
     throw new Error("BioEmu2: pairedMsaPath is not read - inline the alignments instead, or give them with --a3m and --paired-a3m");
   }
-  const bondedAtomPairs = [...(json.bondedAtomPairs ?? [])];
+  // (a metalc bond is a coordination bond, kept apart: colabfold-jax's bioemu2_features reads covalent_bond_pairs,
+  // which leaves it out, and only its physicality report reads every declared bond - bioemu2_features.h Job's twin)
+  const types = json.bondedAtomTypes ?? [];
+  const bondedAtomPairs = (json.bondedAtomPairs ?? []).filter((_, i) => types[i] !== "metalc");
+  const coordinationBonds = (json.bondedAtomPairs ?? []).filter((_, i) => types[i] === "metalc");
   crosslinkChains(json.crosslinks ?? [], chains, bondedAtomPairs);
-  return { chains, bondedAtomPairs };
+  return { chains, bondedAtomPairs, ...(coordinationBonds.length > 0 ? { coordinationBonds } : {}) };
 }
 
 /** A..Z, then AA, AB, ... - a fresh chain id, as the page letters chains (fold/input/entities.js chainLetter). */

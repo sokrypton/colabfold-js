@@ -87,7 +87,7 @@ export const isChainEntity = (entity) => CHAIN_TYPES.includes(entity.type);
 export function parseBond(value) {
   const text = String(value ?? "").trim();
   if (text === "") return null;
-  const separators = text.match(/[-=#~*]/g) ?? [];
+  const separators = text.match(/[-=#$~*>]/g) ?? [];
   if (separators.length !== 1) return null;
   const sides = text.split(separators[0]);
   const end = (side) => {
@@ -99,8 +99,9 @@ export function parseBond(value) {
   const from = end(sides[0]);
   const to = end(sides[1]);
   if (from === null || to === null) return null;
-  // (the job's bondedAtomOrders: 0 its "?", -1 its "arom")
-  const order = { "=": 2, "#": 3, "~": 0, "*": -1 }[separators[0]];
+  // (the job's bondedAtomOrders: `$` its "quad", 0 its "?", -1 its "arom"; and -2 a COORDINATION bond, its
+  // bondedAtomTypes "metalc" - `A12:SG > B1:ZN`)
+  const order = { "=": 2, "#": 3, "$": 4, "~": 0, "*": -1, ">": -2 }[separators[0]];
   return order === undefined ? { from, to } : { from, to, order };   // (no order: a single bond)
 }
 
@@ -826,7 +827,7 @@ export function expandEntities(entities) {
   // in `chains`, then each ligand - which is the order `featuriseProtein`
   // assigns `asymId` in, so one number reaches the featuriser and no second
   // convention is invented on the way.
-  const bonds = [];
+  const bonds = [], coordinationBonds = [];
   for (const entity of entities) {
     if (entity.type !== "bond") continue;
     const parsed = parseBond(entity.value);
@@ -844,6 +845,10 @@ export function expandEntities(entities) {
       // atomised residue, and featuriseProtein refuses by NAME when it does.
       ...(side.atom === null ? {} : { atom: side.atom }),
     });
+    // 🔴 A COORDINATION BOND (metalc) IS NOT A BOND ROW: colabfold-jax leaves it out of every gather but rf3's
+    // (covalent_bond_pairs - the leaving atoms, the token bonds, the declared polymer bonds), so it is kept apart, and
+    // the one featuriser that would keep it (declaredPolymerBonds "ligand") refuses it by name
+    if (parsed.order === -2) { coordinationBonds.push({ from: end(parsed.from), to: end(parsed.to) }); continue; }
     bonds.push({ from: end(parsed.from), to: end(parsed.to), ...(parsed.order === undefined ? {} : { linkOrder: parsed.order }) });
   }
   const letterAsym = (letter) => letter.split("").reduce(
@@ -903,6 +908,7 @@ export function expandEntities(entities) {
     chains, chainKinds, chainMsa, ligandCodes, modifications, templates,
     chainIds: chainIdsByAsym(polymerIds, ligandIds),
     ...(bonds.length === 0 ? {} : { bonds }),
+    ...(coordinationBonds.length === 0 ? {} : { coordinationBonds }),
     ...(constraints.length === 0 ? {} : { constraints }),
     sequence: chains.join(":"),
   };

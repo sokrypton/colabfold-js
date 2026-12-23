@@ -553,3 +553,29 @@ describe("the archive's own request, read back", () => {
     expect(job.entities[0].template).toEqual({ kind: "search" });
   });
 });
+
+describe("typed bonds, as colabfold-jax's folding_input reads them", () => {
+  const typed = (extra) => JSON.stringify({ dialect: "alphafold3", version: 2, name: "t", modelSeeds: [1],
+    sequences: [{ protein: { id: "A", sequence: "MKTAYKACQR" } }, { ligand: { id: "B", ccdCodes: ["ZN"] } },
+                { ligand: { id: "C", ccdCodes: ["ATP"] } }],
+    bondedAtomPairs: [[["A", 8, "SG"], ["B", 1, "ZN"]], [["A", 6, "NZ"], ["C", 1, "PG"]]], ...extra });
+
+  it("keeps a coordination bond apart, reads an order in any case, and writes both back", () => {
+    const job = jobFromJson(typed({ bondedAtomTypes: ["metalc", "covale"], bondedAtomOrders: ["SING", "QUAD"] }));
+    const rows = job.entities.filter((entity) => entity.type === "bond").map((entity) => entity.value);
+    expect(rows).toEqual(["A8:SG > B1:ZN", "A6:NZ $ C1:PG"]);
+    const back = JSON.parse(jobRequestJson({ name: "t", seed: 1, entities: job.entities }));
+    const written = Array.isArray(back) ? back[0] : back;
+    expect(written.bondedAtomTypes).toEqual(["metalc", "covale"]);
+    expect(written.bondedAtomOrders).toEqual(["?", "quad"]);
+    const dot = jobFromJson(typed({ bondedAtomOrders: ["sing", "."] }));
+    expect(dot.entities.filter((entity) => entity.type === "bond").map((entity) => entity.value)[1]).toBe("A6:NZ ~ C1:PG");
+  });
+
+  it("refuses what AlphaFold 3 refuses, by name", () => {
+    expect(() => jobFromJson(typed({ bondedAtomTypes: ["hydrog", "covale"] }))).toThrow(/"hydrog" is not covale or metalc/);
+    expect(() => jobFromJson(typed({ bondedAtomOrders: ["single", "sing"] }))).toThrow(/"single" is not one of sing/);
+    expect(() => jobFromJson(typed({ bondedAtomPairs: [[["A", 6, "NZ"], ["C", 2, "PG"]]] })))
+      .toThrow(/Invalid residue ID\(s\) in bond - ligand C has 1 residue, not 2/);
+  });
+});
