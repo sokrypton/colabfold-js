@@ -173,3 +173,194 @@ export function alignTemplatePositions(a, b) {
   }
   return pairs.reverse();
 }
+
+// Biopython 1.84's PairwiseAligner(scoring="blastp") substitution matrix (BLOSUM62 over its alphabet: the 26 letters
+// and "*"), which Boltz-2's get_local_alignments scores with
+const BLASTP_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZ*";
+const BLASTP_MATRIX = [
+  [4, -2, 0, -2, -1, -2, 0, -2, -1, -1, -1, -1, -1, -2, -1, -1, -1, -1, 1, 0, 0, 0, -3, -1, -2, -1, -4],
+  [-2, 4, -3, 4, 1, -3, -1, 0, -3, -3, 0, -4, -3, 4, -1, -2, 0, -1, 0, -1, -3, -3, -4, -1, -3, 0, -4],
+  [0, -3, 9, -3, -4, -2, -3, -3, -1, -1, -3, -1, -1, -3, -1, -3, -3, -3, -1, -1, 9, -1, -2, -1, -2, -3, -4],
+  [-2, 4, -3, 6, 2, -3, -1, -1, -3, -3, -1, -4, -3, 1, -1, -1, 0, -2, 0, -1, -3, -3, -4, -1, -3, 1, -4],
+  [-1, 1, -4, 2, 5, -3, -2, 0, -3, -3, 1, -3, -2, 0, -1, -1, 2, 0, 0, -1, -4, -2, -3, -1, -2, 4, -4],
+  [-2, -3, -2, -3, -3, 6, -3, -1, 0, 0, -3, 0, 0, -3, -1, -4, -3, -3, -2, -2, -2, -1, 1, -1, 3, -3, -4],
+  [0, -1, -3, -1, -2, -3, 6, -2, -4, -4, -2, -4, -3, 0, -1, -2, -2, -2, 0, -2, -3, -3, -2, -1, -3, -2, -4],
+  [-2, 0, -3, -1, 0, -1, -2, 8, -3, -3, -1, -3, -2, 1, -1, -2, 0, 0, -1, -2, -3, -3, -2, -1, 2, 0, -4],
+  [-1, -3, -1, -3, -3, 0, -4, -3, 4, 3, -3, 2, 1, -3, -1, -3, -3, -3, -2, -1, -1, 3, -3, -1, -1, -3, -4],
+  [-1, -3, -1, -3, -3, 0, -4, -3, 3, 3, -3, 3, 2, -3, -1, -3, -2, -2, -2, -1, -1, 2, -2, -1, -1, -3, -4],
+  [-1, 0, -3, -1, 1, -3, -2, -1, -3, -3, 5, -2, -1, 0, -1, -1, 1, 2, 0, -1, -3, -2, -3, -1, -2, 1, -4],
+  [-1, -4, -1, -4, -3, 0, -4, -3, 2, 3, -2, 4, 2, -3, -1, -3, -2, -2, -2, -1, -1, 1, -2, -1, -1, -3, -4],
+  [-1, -3, -1, -3, -2, 0, -3, -2, 1, 2, -1, 2, 5, -2, -1, -2, 0, -1, -1, -1, -1, 1, -1, -1, -1, -1, -4],
+  [-2, 4, -3, 1, 0, -3, 0, 1, -3, -3, 0, -3, -2, 6, -1, -2, 0, 0, 1, 0, -3, -3, -4, -1, -2, 0, -4],
+  [-1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -4],
+  [-1, -2, -3, -1, -1, -4, -2, -2, -3, -3, -1, -3, -2, -2, -1, 7, -1, -2, -1, -1, -3, -2, -4, -1, -3, -1, -4],
+  [-1, 0, -3, 0, 2, -3, -2, 0, -3, -2, 1, -2, 0, 0, -1, -1, 5, 1, 0, -1, -3, -2, -2, -1, -1, 4, -4],
+  [-1, -1, -3, -2, 0, -3, -2, 0, -3, -2, 2, -2, -1, 0, -1, -2, 1, 5, -1, -1, -3, -3, -3, -1, -2, 0, -4],
+  [1, 0, -1, 0, 0, -2, 0, -1, -2, -2, 0, -2, -1, 1, -1, -1, 0, -1, 4, 1, -1, -2, -3, -1, -2, 0, -4],
+  [0, -1, -1, -1, -1, -2, -2, -2, -1, -1, -1, -1, -1, 0, -1, -1, -1, -1, 1, 5, -1, 0, -2, -1, -2, -1, -4],
+  [0, -3, 9, -3, -4, -2, -3, -3, -1, -1, -3, -1, -1, -3, -1, -3, -3, -3, -1, -1, 9, -1, -2, -1, -2, -3, -4],
+  [0, -3, -1, -3, -2, -1, -3, -3, 3, 2, -2, 1, 1, -3, -1, -2, -2, -3, -2, 0, -1, 4, -3, -1, -1, -2, -4],
+  [-3, -4, -2, -4, -3, 1, -2, -2, -3, -2, -3, -2, -1, -4, -1, -4, -2, -3, -3, -2, -2, -3, 11, -1, 2, -2, -4],
+  [-1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -4],
+  [-2, -3, -2, -3, -2, 3, -3, 2, -1, -1, -2, -1, -1, -2, -1, -3, -1, -2, -2, -2, -2, -1, 2, -1, 7, -2, -4],
+  [-1, 0, -3, 1, 4, -3, -2, 0, -3, -3, 1, -3, -1, 0, -1, -1, 4, 0, 0, -1, -3, -2, -2, -1, -2, 4, -4],
+  [-4, -4, -4, -4, -4, -4, -4, -4, -4, -4, -4, -4, -4, -4, -4, -4, -4, -4, -4, -4, -4, -4, -4, -4, -4, -4, 1],
+];
+
+function blastpCodes(sequence, what) {
+  const codes = new Int32Array(sequence.length);
+  for (let k = 0; k < sequence.length; k += 1) {
+    const code = BLASTP_ALPHABET.indexOf(sequence[k]);
+    if (code < 0) throw new Error(`${what} has "${sequence[k]}" at ${k + 1}, outside Boltz-2's BLASTP alphabet`);
+    codes[k] = code;
+  }
+  return codes;
+}
+
+/**
+ * Where each optimal local alignment of `query` against `template` starts, in the order Boltz-2 2.2.1 reads them:
+ * its get_local_alignments (boltz/data/parse/schema.py) iterates Biopython's PairwiseAligner - scoring "blastp",
+ * mode "local", every gap -1000 - and this is that aligner's Smith-Waterman fill and path generator
+ * (Bio/Align/_pairwisealigner.c SMITHWATERMAN_ALIGN, PathGenerator_next_smithwaterman, Biopython 1.84) step for step:
+ * the same ties, the same end points, the same order. Every score is an integer, so its epsilon comparisons are
+ * exact ones here. colabfold-cpp templates.h boltzLocalStarts is the twin.
+ *
+ * @param {string} query
+ * @param {string} template
+ * @returns {Array<[number, number]>} [query start, template start] of each alignment
+ */
+export function boltzLocalStarts(query, template) {
+  const nA = query.length, nB = template.length;
+  if (nA === 0 || nB === 0) return [];
+  const sA = blastpCodes(query, "the query"), sB = blastpCodes(template, "the template");
+  const W = BLASTP_ALPHABET.length, GAP = -1000;
+  const H = 0x1, V = 0x2, D = 0x4, START = 0x8, END = 0x10, DONE = 0x3, NONE = 0x7;
+  const width = nB + 1;
+  const trace = new Uint8Array((nA + 1) * width), path = new Uint8Array((nA + 1) * width);
+  for (let i = 0; i <= nA; i += 1) trace[i * width] = START;
+  for (let j = 1; j <= nB; j += 1) trace[j] = START;
+  const row = new Int32Array(nB + 1);
+  let im = nA, jm = nB, maximum = 0;
+  const endpoint = (i, j, score) => {
+    if (score > maximum) {
+      for (; im < i; im += 1, jm = 0) for (; jm <= nB; jm += 1) trace[im * width + jm] &= ~END;
+      for (; jm < j; jm += 1) trace[im * width + jm] &= ~END;
+      im = i;
+      jm = j;
+    }
+  };
+  // (SELECT_TRACE_SMITH_WATERMAN_HVD: the interior; _D: the last row and column, which take no gap)
+  const cell = (i, j, diagonal, gaps) => {
+    let score = diagonal + BLASTP_MATRIX[sA[i - 1]][sB[j - 1]];
+    let t = D;
+    if (gaps) {
+      let temp = row[j - 1] + GAP;
+      if (temp > score) { score = temp; t = H; } else if (temp === score) t |= H;
+      temp = row[j] + GAP;
+      if (temp > score) { score = temp; t = V; } else if (temp === score) t |= V;
+    }
+    if (score <= 0) {
+      score = 0;
+      if (gaps) t = START;
+    } else if ((t & D) && score >= maximum) {
+      endpoint(i, j, score);
+      t |= END;
+    }
+    trace[i * width + j] = t;
+    if (score > maximum) maximum = score;
+    const old = row[j];
+    row[j] = score;
+    return old;
+  };
+  let i = 1;
+  for (; i < nA; i += 1) {
+    let diagonal = 0;
+    for (let j = 1; j < nB; j += 1) diagonal = cell(i, j, diagonal, true);
+    cell(i, nB, diagonal, false);
+  }
+  {
+    let diagonal = 0;
+    for (let j = 1; j < nB; j += 1) diagonal = cell(i, j, diagonal, false);
+    cell(i, nB, diagonal, false);
+  }
+  // no zero-score extension: a point no START reaches loses its traces and cannot end a path, and nothing extends
+  // past an end point
+  for (let j = 0; j <= nB; j += 1) path[j] = 1;
+  for (let a = 1; a <= nA; a += 1) {
+    path[a * width] = 1;
+    for (let b = 1; b <= nB; b += 1) {
+      let t = trace[a * width + b];
+      if (!path[(a - 1) * width + b - 1]) t &= ~D;
+      if (!path[a * width + b - 1]) t &= ~H;
+      if (!path[(a - 1) * width + b]) t &= ~V;
+      if (t & (START | H | V | D)) path[a * width + b] = t & END ? 0 : 1;
+      else { path[a * width + b] = 0; t = 0; }
+      trace[a * width + b] = t;
+    }
+  }
+  path[0] = maximum === 0 ? NONE : 0;
+  // PathGenerator_next_smithwaterman, until it is done
+  const starts = [];
+  let iA = 0, iB = 0;
+  for (;;) {
+    if (path[0] === DONE || path[0] === NONE) break;
+    let a = iA, b = iB, t = 0;
+    let p = path[a * width + b];
+    if (p) {
+      for (;;) {
+        if (p === H) {
+          t = trace[a * width + (++b)];
+          if (t & V) { path[(--a) * width + b] = V; break; }
+          if (t & D) { path[(--a) * width + (--b)] = D; break; }
+        } else if (p === V) {
+          t = trace[(++a) * width + b];
+          if (t & D) { path[(--a) * width + (--b)] = D; break; }
+        } else { a += 1; b += 1; }
+        p = path[a * width + b];
+        if (!p) break;
+      }
+    }
+    if (p) t = trace[a * width + b];
+    else {
+      let found = false;
+      for (;;) {
+        if (b < nB) b += 1;
+        else if (a < nA) { a += 1; b = 0; }
+        else break;
+        t = trace[a * width + b];
+        if (t & END) { t &= D; found = true; break; }
+      }
+      if (!found) { path[0] = DONE; break; }
+      path[a * width + b] = 0;
+    }
+    for (;;) {
+      if (t & H) path[a * width + (--b)] = H;
+      else if (t & V) path[(--a) * width + b] = V;
+      else if (t & D) path[(--a) * width + (--b)] = D;
+      else if (t & START) { iA = a; iB = b; starts.push([a, b]); break; }
+      else throw new Error("boltzLocalStarts: a path with no start");
+      t = trace[a * width + b];
+    }
+  }
+  return starts;
+}
+
+/**
+ * Boltz-2's query-to-template map for a template it aligns itself (colabfold-jax template_policy.boltz_offset_map):
+ * each optimal local alignment's OFFSET, template start less query start, applied by process_template_features
+ * (boltz/data/feature/featurizerv2.py) to every query residue with a template residue at that offset - inside the
+ * aligned block or not - a later alignment overwriting an earlier one. Empty when nothing aligns, and Boltz-2 then
+ * has no template there.
+ *
+ * @param {string} query
+ * @param {string} template
+ * @returns {Map<number, number>} query index -> template index, from 0
+ */
+export function boltzOffsetMap(query, template) {
+  const map = new Map();
+  for (const [q0, t0] of boltzLocalStarts(query, template)) {
+    const offset = t0 - q0;
+    for (let q = Math.max(0, -offset); q < Math.min(query.length, template.length - offset); q += 1) map.set(q, q + offset);
+  }
+  return map;
+}

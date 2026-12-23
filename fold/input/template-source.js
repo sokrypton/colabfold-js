@@ -22,7 +22,7 @@
  * is geometry, so a slot covering zero residues is the GAP token everywhere,
  * which is a claim rather than an absence. Better to refuse.
  */
-import { alignTemplatePositions } from "../output/align.js";
+import { alignTemplatePositions, boltzOffsetMap } from "../output/align.js";
 import {
   GAP_AATYPE, chainResidues, chosenAltLocs, filterByConfidence, finishResidue, identityMap, isStandardAmino, keepsHetero,
   residueCode, templateSlot, templateSlotAtom37,
@@ -187,6 +187,154 @@ export function mapToQuery(structure, query) {
   return { map, sequence: query, identical: false };
 }
 
+// gemmi.one_letter_code, as Boltz-2's parse_polymer spells a template chain's sequence (gemmi 0.6.5): the twenty, and
+// SEC U, PYL O, ASX B, GLX Z, TRY W; every other name X - MSE and a modified residue among them
+const GEMMI_ONE_LETTER = {
+  ALA: "A", ARG: "R", ASN: "N", ASP: "D", CYS: "C", GLN: "Q", GLU: "E", GLY: "G", HIS: "H", ILE: "I", LEU: "L",
+  LYS: "K", MET: "M", PHE: "F", PRO: "P", SER: "S", THR: "T", TRP: "W", TYR: "Y", VAL: "V",
+  SEC: "U", PYL: "O", ASX: "B", GLX: "Z", TRY: "W",
+};
+
+// gemmi's are_connected3 for a polypeptide (gemmi 0.6.5 polyheur.hpp): C to the next N within 1.5 peptide bonds, else
+// CA to CA within 5 A, else not connected
+function gemmiConnected(r1, r2) {
+  const near = (a, b, limit) => {
+    const dx = a[0] - b[0], dy = a[1] - b[1], dz = a[2] - b[2];
+    return dx * dx + dy * dy + dz * dz < limit * limit;
+  };
+  const c = r1.atoms.get("C"), n = r2.atoms.get("N");
+  if (c !== undefined && n !== undefined) return near(c, n, 1.341 * 1.5);
+  const a = r1.atoms.get("CA"), b = r2.atoms.get("CA");
+  if (a !== undefined && b !== undefined) return near(a, b, 5.0);
+  return false;
+}
+
+/**
+ * gemmi.align_sequence_to_polymer with gemmi.AlignmentScoring() (match 1, mismatch -1, gap open -1, extend -1, a gap
+ * between two connected residues -2 to open, between two that are not 0), as Boltz-2's parse_polymer calls it: the
+ * full sequence (query) aligned globally to the structure's residues (target), and its match string - "|" a residue
+ * on its own name, "." on another, " " a gap. A literal port of gemmi 0.6.5 seqalign.hpp align_sequences and
+ * AlignmentResult's backtrack, ties included. colabfold-cpp templates.h gemmiMatchString is the twin.
+ *
+ * @param {string[]} fullSequence residue names
+ * @param {object[]} residues the structure's, in order
+ * @returns {string}
+ */
+export function gemmiMatchString(fullSequence, residues) {
+  const encoding = new Map();
+  for (const residue of residues) if (!encoding.has(residue.resName)) encoding.set(residue.resName, encoding.size);
+  for (const name of fullSequence) if (!encoding.has(name)) encoding.set(name, encoding.size);
+  if (encoding.size > 255) return "";
+  const query = fullSequence.map((name) => encoding.get(name)), target = residues.map((r) => encoding.get(r.resName));
+  const gapo = [0];
+  for (let k = 0; k + 1 < residues.length; k += 1) gapo.push(gemmiConnected(residues[k], residues[k + 1]) ? -2 : 0);
+  gapo.push(0);
+  const Q = query.length, T = target.length, gape = -1, gapoe = -1 + gape;
+  const H = new Int32Array(Q + 1), E = new Int32Array(Q + 1);
+  const gap0 = gapo[0] + gape;
+  H[0] = 0; E[0] = gap0 + gapoe;
+  for (let j = 1; j <= Q; j += 1) { H[j] = gap0 + gape * (j - 1); E[j] = gap0 + gapoe + gape * j; }
+  const z = new Uint8Array(Q * T);
+  for (let i = 0; i < T; i += 1) {
+    let h1 = gapoe + gape * i, f = gapoe + gapoe + gape * i;
+    const gapx = i + 1 < gapo.length ? gapo[i + 1] + gape : gapoe;
+    for (let j = 0; j < Q; j += 1) {
+      let h = H[j], e = E[j];
+      H[j] = h1;
+      h += query[j] === target[i] ? 1 : -1;
+      let direction = 0;
+      if (h < e) { direction = 1; h = e; }
+      if (h <= f) { direction = 2; h = f; }
+      h1 = h;
+      h += gapoe;
+      e += gape;
+      if (e > h) direction |= 0x08; else e = h;
+      h = h1 + gapx;
+      E[j] = e;
+      f += gape;
+      if (f > h) direction |= 0x10; else f = h;
+      z[i * Q + j] = direction;
+    }
+    H[Q] = h1;
+    E[Q] = -0x40000000;
+  }
+  // the backtrack, as a list of [op, length]: 0 match, 1 the full sequence alone, 2 the structure alone
+  const cigar = [];
+  const push = (op, length) => {
+    if (cigar.length === 0 || cigar[cigar.length - 1][0] !== op) cigar.push([op, length]);
+    else cigar[cigar.length - 1][1] += length;
+  };
+  let i = T - 1, j = Q - 1, state = 0;
+  while (i >= 0 && j >= 0) {
+    const tmp = z[i * Q + j];
+    if (state === 0 || (tmp & (1 << (state + 2))) === 0) state = tmp & 7;
+    if (state === 0) { push(0, 1); i -= 1; j -= 1; }
+    else if (state === 1) { push(2, 1); i -= 1; }
+    else { push(1, 1); j -= 1; }
+  }
+  if (i >= 0) push(2, i + 1);
+  else if (j >= 0) push(1, j + 1);
+  cigar.reverse();
+  let out = "", p1 = 0, p2 = 0;
+  for (const [op, length] of cigar) {
+    if (op === 0) for (let k = 0; k < length; k += 1) out += query[p1++] === target[p2++] ? "|" : ".";
+    else { if (op === 1) p1 += length; else p2 += length; out += " ".repeat(length); }
+  }
+  return out;
+}
+
+/**
+ * Boltz-2's map of a template onto its query chain. Its parse_polymer aligns the chain's full sequence (SEQRES in a
+ * PDB, _entity_poly_seq in an mmCIF) to the residues (gemmiMatchString) and walks the match string: position j of the
+ * sequence takes the next unread residue at a "|" and is unresolved otherwise, and it fails - its IndexError and
+ * "Alignment mismatch!" - where the walk runs past the sequence or reaches a residue of another name, which this
+ * refuses in its place. The template's sequence, in gemmi's one-letter codes, is then aligned to the query
+ * (boltzOffsetMap); a position the walk left unresolved maps to nothing. Null when no local alignment scores above
+ * zero: Boltz-2 has no template there (the hit is dropped). colabfold-cpp templates.h boltzTemplateMap is the twin.
+ *
+ * @param {{chain: string, residues: object[], fullSequence?: string[]}} structure
+ * @param {string} query
+ * @returns {Map<number, number> | null} query index -> index into structure.residues
+ */
+export function boltzTemplateMap(structure, query) {
+  const full = structure.fullSequence;
+  if (full === undefined || full.length === 0) {
+    throw new Error(`template chain ${structure.chain} lists no sequence (SEQRES, or _entity_poly_seq in an mmCIF), `
+      + "and Boltz-2 aligns a template through it");
+  }
+  const match = gemmiMatchString(full, structure.residues);
+  const residueAt = new Array(full.length).fill(-1);
+  let next = 0;
+  for (let j = 0; j < match.length; j += 1) {
+    if (j >= full.length || (match[j] === "|" && structure.residues[next].resName !== full[j])) {
+      throw new Error(`template chain ${structure.chain}'s residues do not align to its sequence as Boltz-2 reads `
+        + "them (its parse_polymer fails on this file)");
+    }
+    if (match[j] === "|") residueAt[j] = next++;
+  }
+  const offsets = boltzOffsetMap(query, full.map((name) => GEMMI_ONE_LETTER[name] ?? "X").join(""));
+  if (offsets.size === 0) return null;
+  const map = new Map();
+  for (const [queryIndex, at] of offsets) if (residueAt[at] >= 0) map.set(queryIndex, residueAt[at]);
+  return map;
+}
+
+/** A PDB's SEQRES records for one chain, as residue names (empty when it has none). */
+export function pdbSeqres(text, chain) {
+  const out = [];
+  for (const line of text.split("\n")) {
+    if (!line.startsWith("SEQRES") || line[11] !== chain) continue;
+    out.push(...line.slice(19, 80).trim().split(/\s+/).filter((name) => name !== ""));
+  }
+  return out;
+}
+
+/** Why buildTemplate returned null for a part: the hit its model's template policy drops. */
+export function templateDropReason(policy) {
+  return policy?.realign === "boltz_offset" ? "no local alignment to its query chain"
+    : "this model reads no hit with a modified residue";
+}
+
 // [queryIndex, templateIndex] pairs from 0. 🔴 A TEMPLATE INDEX COUNTS THE CHAIN'S FULL SEQUENCE, as AF3
 // reads it - its label_seq_id less one, unresolved residues included - not the residues the file has
 // coordinates for: a template with a disordered loop would otherwise pair every residue after it with
@@ -260,10 +408,10 @@ export function buildTemplate(options) {
   // keep in step with the fetch.
   // (AlphaFold 2's layout reads an arginine as the file has it - finishResidue)
   const readPolicy = { ...(options.policy ?? {}), ...(options.layout === "atom37" ? { arginines: false } : {}) };
-  const structure = /^\s*(data_|#|loop_|_)/m.test(options.text.slice(0, 4096))
-    && options.text.includes("_atom_site.")
-    ? residuesFromCif(options.text, options.chain, readPolicy)
+  const cif = /^\s*(data_|#|loop_|_)/m.test(options.text.slice(0, 4096)) && options.text.includes("_atom_site.");
+  const structure = cif ? residuesFromCif(options.text, options.chain, readPolicy)
     : chainResidues(options.text, options.chain, readPolicy);
+  if (!cif && readPolicy.realign === "boltz_offset") structure.fullSequence = pdbSeqres(options.text, structure.chain);
   // (chai-1 drops a hit holding any residue outside its standard codes - MSE among them - before featurising)
   if (options.policy?.modified === "drop_hit"
       && structure.residues.some((residue) => residue.resName !== undefined && residue.resName !== "UNK"
@@ -275,10 +423,15 @@ export function buildTemplate(options) {
       ? "that structure has no protein chain this can read"
       : `that structure has no chain ${options.chain}`);
   }
-  // an explicit mapping (a job's queryIndices / templateIndices) in place of the alignment
-  const { map, sequence, identical } = options.mapping
-    ? explicitMap(options.mapping, structure, options.query ?? "")
-    : mapToQuery(structure, options.query ?? "");
+  // an explicit mapping (a job's queryIndices / templateIndices) in place of the alignment - but Boltz-2 aligns every
+  // template itself, a job's mapping or not (colabfold-jax template_policy: realign "boltz_offset")
+  const boltz = options.policy?.realign === "boltz_offset" && (options.query ?? "") !== "";
+  const boltzMap = boltz ? boltzTemplateMap(structure, options.query) : null;
+  if (boltz && boltzMap === null) return null;
+  const { map, sequence, identical } = boltz ? { map: boltzMap, sequence: options.query, identical: false }
+    : options.mapping
+      ? explicitMap(options.mapping, structure, options.query ?? "")
+      : mapToQuery(structure, options.query ?? "");
   const kept = filterByConfidence(map, structure, options.minConfidence ?? 0,
                                   (residue) => residue.confidence);
   const chainLength = (options.query ?? "").length || structure.residues.length;
@@ -418,10 +571,18 @@ export function residuesFromCif(text, chain, policy = {}) {
       order.sort((a, b) => a.labelSeq - b.labelSeq);
     }
   }
+  // (Boltz-2, policy.realign "boltz_offset": the chain's entity sequence, which it aligns the residues to -
+  // boltzTemplateMap; a row repeating a num is microheterogeneity, and gemmi's first_mon keeps the first)
+  let fullSequence;
+  if (policy.realign === "boltz_offset") {
+    const entity = atoms.find((atom) => atom.chain === wanted && atom.entity !== "")?.entity;
+    fullSequence = entity === undefined ? undefined : parseCIFPolySeq(text).get(entity)?.map(([, monId]) => monId);
+  }
   return {
     chain: wanted,
     residues: order,
     sequence: order.map((residue) => residue.code).join(""),
+    ...(fullSequence === undefined ? {} : { fullSequence }),
     // (an mmCIF that lists no sequence: how many residues its chain has, which a templateIndex counts - else 0)
     counted: rank.get(wanted)?.size ?? 0,
   };

@@ -138,6 +138,11 @@ export const ALPHAFOLD3 = Object.freeze({
   // and each residue's first altloc, not its most occupied
   templateModified: null,
   templateAltlocFirst: false,
+  // Boltz-2 aligns each template to its query chain itself and reads each optimal local alignment's OFFSET over every
+  // residue the two chains share at it, a later alignment overwriting an earlier one (get_local_alignments,
+  // process_template_features; colabfold-jax template_policy realign "boltz_offset") - fold/input/template-source.js
+  // boltzTemplateMap - in place of the page's one local alignment, or a job's mapping
+  templateBoltzOffsets: false,
   // the profile over each chain's query, paired and unpaired rows, none dropped (rf3: atomworks' one block a chain)
   rf3ProfileMsa: false,
   // ...or each chain's own sequences, repeats gone (intellifold2: its boltz-derived msa_valid_depths)
@@ -451,6 +456,7 @@ export const OPENBIND0 = Object.freeze({
   declaredBondCharge: false,
   templateModified: "unk_restype",
   templateAltlocFirst: false,
+  templateBoltzOffsets: false,
   rf3ProfileMsa: false,
   if2ProfileMsa: false,
   // 🔴 ITS MAIN MSA IS EACH CHAIN'S FIRST 16384 UNPAIRED ROWS, DEDUPLICATED IGNORING INSERTIONS - profile and
@@ -652,6 +658,7 @@ export const OPENDDE = Object.freeze({
   declaredBondCharge: false,
   templateModified: "unk_n",
   templateAltlocFirst: false,
+  templateBoltzOffsets: false,
   rf3ProfileMsa: false,
   if2ProfileMsa: false,
   mainMsaCap: null,
@@ -982,6 +989,7 @@ export const PROTENIX2 = Object.freeze({
   declaredBondCharge: false,
   templateModified: "unk_n",
   templateAltlocFirst: false,
+  templateBoltzOffsets: false,
   rf3ProfileMsa: false,
   if2ProfileMsa: false,
   mainMsaCap: null,
@@ -1244,6 +1252,7 @@ export const BOLTZ2 = Object.freeze({
   declaredBondCharge: false,
   templateModified: "unk_n",
   templateAltlocFirst: true,
+  templateBoltzOffsets: true,
   rf3ProfileMsa: false,
   if2ProfileMsa: false,
   mainMsaCap: null,
@@ -1382,6 +1391,7 @@ export const INTELLIFOLD2 = Object.freeze({
   declaredBondCharge: false,
   templateModified: null,
   templateAltlocFirst: false,
+  templateBoltzOffsets: false,
   rf3ProfileMsa: false,
   if2ProfileMsa: true,
   mainMsaCap: null,
@@ -1615,6 +1625,7 @@ export const ROSETTAFOLD3 = Object.freeze({
   declaredBondCharge: true,
   templateModified: null,
   templateAltlocFirst: true,
+  templateBoltzOffsets: false,
   rf3ProfileMsa: true,
   if2ProfileMsa: false,
   mainMsaCap: null,
@@ -1779,6 +1790,7 @@ export const CHAI1 = Object.freeze({
   declaredBondCharge: false,
   templateModified: "drop_hit",
   templateAltlocFirst: false,
+  templateBoltzOffsets: false,
   rf3ProfileMsa: false,
   if2ProfileMsa: false,
   mainMsaCap: null,
@@ -2145,5 +2157,6 @@ export function templatePolicyFor(dialect) {
   return { ...(frameEpsilon ? { frameEpsilon: 1e-6 } : {}),
            ...(dialect.templateModified ? { modified: dialect.templateModified } : {}),
            ...(dialect.templateAltlocFirst === true ? { altloc: "first" } : {}),
+           ...(dialect.templateBoltzOffsets === true ? { realign: "boltz_offset" } : {}),
            ...(dialect.templateResolvedOnly !== true ? { wholeSequence: true } : {}) };
 }
