@@ -434,10 +434,13 @@ export function applyRf3Msa(b, sequences, kinds, paired, unpaired, modified = []
     outMsa[t] = query[t]; padded[t] = 0; pairedCells[t] = 1;
     if (b.seqMask[t] > 0) for (let r = 0; r < rows; r += 1) mask[r * T + t] = 1;
   }
+  // (a fold chain's tokens by their ORIGINAL chain: rf3's asym_id ranks the units by their ids as text, so chain c is
+  // not asym c + 1 when the ids are out of order - featurise.js; colabfold-cpp rf3_pool.h the same)
+  const chainOf = b.outputAsymId !== undefined && b.outputAsymId.length >= T ? b.outputAsymId : b.asymId;
   for (const c of [...chainEntity.keys()].sort((x, y) => x - y)) {
     const m = entities[chainEntity.get(c)];
     const sel = [];
-    for (let t = 0; t < T; t += 1) if (b.seqMask[t] > 0 && b.asymId[t] === c + 1 && !atomised[t]) sel.push(t);
+    for (let t = 0; t < T; t += 1) if (b.seqMask[t] > 0 && chainOf[t] === c + 1 && !atomised[t]) sel.push(t);
     let colMax = -1;
     for (const t of sel) colMax = Math.max(colMax, b.residueIndex[t] - 1);
     for (let r = 1; r < m.rows; r += 1) {

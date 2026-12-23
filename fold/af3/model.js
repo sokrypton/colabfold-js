@@ -531,6 +531,8 @@ export async function foldAf3(options) {
     // What each chain's letters mean. Absent, every chain is protein, which is
     // what every caller before nucleic acids meant.
     chainKinds: options.chainKinds,
+    // ...and each chain's id (expandEntities' chainIds), which rf3 numbers its units by
+    ...(options.chainIds === undefined ? {} : { chainIds: options.chainIds }),
   });
   // 🔴 ONLY THE PASSES THAT WILL ACTUALLY RUN, or the bar spends a share of
   // itself waiting for work that never happens and then jumps. A reused trunk

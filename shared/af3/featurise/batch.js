@@ -116,6 +116,8 @@ export function af3BatchFromA3m(sequence, alignment, options = {}) {
     ...(options.symmetriseBonds === undefined
       ? {} : { symmetriseBonds: options.symmetriseBonds }),
     ...(options.chainKinds === undefined ? {} : { chainKinds: options.chainKinds }),
+    // (each chain's id in asym order, expandEntities' chainIds: rf3 numbers its units by them - featurise.js)
+    ...(options.chainIds === undefined ? {} : { chainIds: options.chainIds }),
     // 🔴 CENTRE_REF_CONFORMERS: every family but stock AlphaFold 3 expects the
     // reference conformers centred per ref_space_uid. See featurise.js.
     ...(options.centreRefConformers === undefined

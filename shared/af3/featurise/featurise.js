@@ -1688,8 +1688,8 @@ export function featuriseProtein(sequence, options = {}) {
   // (every declared bond with an atomised end is walked, as af3-any-model's loop does: one to another polymer chain
   // moves the residue there first, and the entity's copy count it leaves is what the ligand's move then reads)
   // 🔴 rf3: LIGAND CHAINS A DECLARED BOND JOINS ARE ONE UNIT (atomworks' pn_unit): one asym_id - the first chain's - and
-  // an entity of their own (9sql's bonded cacodylate pair is not the entity of its five free copies), copies counted per
-  // entity in chain order. Genuine RoseTTAFold3 on 9sql; native featurise.h the same.
+  // an entity of their own (9sql's bonded cacodylate pair is not the entity of its five free copies); its copy is
+  // numbered below with every unit's. Genuine RoseTTAFold3 on 9sql; native featurise.h the same.
   if (options.atomizeLigandBonded === true && ligands.length > 1) {
     const base = chains.length, root = ligands.map((_, k) => k);
     const find = (k) => (root[k] === k ? k : (root[k] = find(root[k])));
@@ -1703,70 +1703,79 @@ export function featuriseProtein(sequence, options = {}) {
     if (merged) {
       const keyOf = new Map();
       ligands.forEach((_, k) => { const r = find(k); keyOf.set(r, [...(keyOf.get(r) ?? []), ligandIdentity[k]]); });
-      const entityOfKey = new Map(), copies = new Map(), unitEntity = new Map(), unitCopy = new Map();
+      const entityOfKey = new Map(), unitEntity = new Map();
       ligands.forEach((_, k) => {
         const r = find(k);
         if (r !== k) return;
         const key = keyOf.get(r).join("\u0001");
         if (!entityOfKey.has(key)) entityOfKey.set(key, polymerEntities + entityOfKey.size + 1);
-        const e = entityOfKey.get(key);
-        copies.set(e, (copies.get(e) ?? 0) + 1);
-        unitEntity.set(r, e); unitCopy.set(r, copies.get(e));
+        unitEntity.set(r, entityOfKey.get(key));
       });
       ligands.forEach((ligand, k) => {
         const r = find(k), from = ligandStart[k], to = from + ligand.atoms.length;
         asymId.fill(asymId[ligandStart[r]], from, to);
         entityId.fill(unitEntity.get(r), from, to);
-        symId.fill(unitCopy.get(r), from, to);
       });
     }
   }
-  if (ligandBonded.length > 0) {
-    const newSym = new Map();
+  // 🔴 rf3: A RESIDUE A DECLARED BOND TIES TO A LIGAND MOVES INTO THE LIGAND'S UNIT (atomworks'
+  // flag_and_reassign_covalent_modifications). Only polymer-ligand links assign it - a peptide bond declared at the same
+  // residue neither moves it back nor consumes a copy (Kieran Didi, colabfold-cpp #48) - and a residue bridging two
+  // ligands takes the unit of its LAST declared polymer-ligand bond: atomworks reassigns at each bond, in the job's
+  // order (genuine RoseTTAFold3, CYS bonded at CB and SG, both bond orders). native featurise.h the same.
+  if (options.atomizeLigandBonded === true && ligandBonded.length > 0) {
     let chainStart = 0;
     const residueStart = chains.map((chain) => { const at = chainStart; chainStart += chain.length; return at; });
-    const atomised = new Set(ligandBonded.map(({ chain, position }) => `${chain}:${position}`));
-    // 🔴 ONE MOVE A RESIDUE, TO THE UNIT OF ITS LAST DECLARED BOND: atomworks' flag_and_reassign_covalent_modifications
-    // walks the bonds in the job's order and each one reassigns the residue's pn_unit, so a cysteine bonded to two
-    // ligands ends in the second's (genuine RoseTTAFold3, CYS bonded at CB and SG, both bond orders) - and is ONE copy
-    // of its entity, where a move per bond counted it twice
-    const target = new Map();
-    for (const bond of options.bonds ?? []) {
-      const [poly, other] = atomised.has(`${bond.from.asym}:${bond.from.residue}`) ? [bond.from, bond.to] : [bond.to, bond.from];
-      if (!atomised.has(`${poly.asym}:${poly.residue}`)) continue;
-      const key = `${poly.asym}:${poly.residue}`;
-      target.delete(key);   // (re-inserted: the map's order is each residue's last bond's)
-      target.set(key, { chain: poly.asym, position: poly.residue, ligand: other.asym });
+    const destination = new Map();
+    for (const { chain, position, ligand } of ligandBonded) {
+      const ligandAt = ligand - chains.length;   // (the unit it joins: its ligand's asym_id, merged above or not)
+      destination.set(residueStart[chain] + position - 1,
+                      ligandAt >= 0 && ligandAt < ligandStart.length ? asymId[ligandStart[ligandAt]] : ligand + 1);
     }
-    const unitAsym = (ligand) => {   // (the unit it joins: its ligand's asym_id, merged above or not)
-      const ligandAt = ligand - chains.length;
-      return ligandAt >= 0 && ligandAt < ligandStart.length ? asymId[ligandStart[ligandAt]] : ligand + 1;
-    };
-    const moves = [...target.values()].map((move) => ({ ...move, unit: unitAsym(move.ligand) }));
-    // (a moved residue's copy is its unit's rank within its entity, as atomworks ranks pn_unit_iid: by the unit, then in
-    // chain order - genuine RoseTTAFold3 numbers 9yrb's four Asn E72 E108 F72 F108, each in its own unit)
-    moves.sort((a, b) => a.unit - b.unit || a.chain - b.chain || a.position - b.position);
-    for (const { chain, position, unit } of moves) {
-      const residue = residueStart[chain] + position - 1;
-      const span = modifiedSpans.find((one) => one.residue === residue);
-      if (span === undefined) continue;
-      const entity = entityId[span.from];
-      const key = `${entity}:${unit}`;
-      if (!newSym.has(key)) {
-        let most = 0;
-        for (let token = 0; token < tokens; token += 1) if (entityId[token] === entity) most = Math.max(most, symId[token]);
-        newSym.set(key, most + 1);
-      }
-      asymId.fill(unit, span.from, span.from + span.count);
-      symId.fill(newSym.get(key), span.from, span.from + span.count);
+    for (const span of modifiedSpans) {
+      if (destination.has(span.residue)) asymId.fill(destination.get(span.residue), span.from, span.from + span.count);
     }
   }
-  // (rf3's asym_ids are DENSE: atomworks ranks the pn_unit_iids, so a ligand chain merged into another's unit leaves no
-  // hole - the units after it move down one)
+  // 🔴 rf3 NUMBERS ITS UNITS AS ATOMWORKS DOES (encoding.py): a unit is its pn_unit_iid - a chain's id with "_1", and a
+  // ligand unit its member chains' ids sorted, each with "_1", joined by commas - and asym_id is the unit's rank among
+  // every unit, sym_id its rank among the units of its entity, both by the iid AS TEXT. So a homodimer given as B, A is
+  // asym and copy 2, 1 (stock rc-foundry 1.0.0, atomworks 3.0.4), a moved residue is a copy of its entity under the
+  // ligand's iid (genuine RoseTTAFold3 numbers 9yrb's four Asn E72 E108 F72 F108 by their units), and a chain whose
+  // every residue moved leaves no copy behind. A chain with no id (a --sequence input) is named as atomworks names one:
+  // the first of A, B, ..., Z, AA, ... no other chain holds. native featurise.h the same.
   if (options.atomizeLigandBonded === true) {
-    const ranks = [...new Set(asymId)].sort((a, b) => a - b);
-    const rankOf = new Map(ranks.map((value, at) => [value, at + 1]));
-    for (let token = 0; token < tokens; token += 1) asymId[token] = rankOf.get(asymId[token]);
+    const units = chains.length + ligands.length;
+    const ids = Array.from({ length: units }, (_, a) => options.chainIds?.[a] ?? "");
+    const label = (a) => { let s = ""; for (let at = a; at >= 0; at = Math.floor(at / 26) - 1) s = String.fromCharCode(65 + (at % 26)) + s; return s; };
+    let next = 0;
+    ids.forEach((id, a) => {
+      if (id !== "") return;
+      let l;
+      do { l = label(next++); } while (ids.includes(l));
+      ids[a] = l;
+    });
+    const members = new Map();   // a ligand unit's asym_id here -> its chains' ids
+    ligands.forEach((ligand, k) => {
+      if (ligand.atoms.length === 0) return;
+      const at = asymId[ligandStart[k]];
+      if (!members.has(at)) members.set(at, []);
+      members.get(at).push(ids[chains.length + k]);
+    });
+    const nameOf = new Map(ids.map((id, a) => [a + 1, `${id}_1`]));
+    for (const [at, list] of members) nameOf.set(at, [...list].sort().map((id) => `${id}_1`).join(","));
+    const name = Array.from({ length: tokens }, (_, t) => nameOf.get(asymId[t]));
+    const ranked = (list) => [...new Set(list)].sort();   // (code unit order: atomworks' np.unique on ASCII ids)
+    const every = ranked(name), ofEntity = new Map();
+    for (let t = 0; t < tokens; t += 1) {
+      if (!ofEntity.has(entityId[t])) ofEntity.set(entityId[t], new Set());
+      ofEntity.get(entityId[t]).add(name[t]);
+    }
+    for (const [entity, list] of ofEntity) ofEntity.set(entity, ranked(list));
+    const rankOf = new Map(every.map((one, at) => [one, at + 1]));
+    for (let t = 0; t < tokens; t += 1) {
+      asymId[t] = rankOf.get(name[t]);
+      symId[t] = ofEntity.get(entityId[t]).indexOf(name[t]) + 1;
+    }
   }
   const queryRow = Int32Array.from(aatype);
   // 🔴 boltz2 MOVES `aatype` TO UNKNOWN AND LEAVES THE ALIGNMENT ALONE, WHERE
