@@ -1322,9 +1322,9 @@ export function featuriseProtein(sequence, options = {}) {
   // keeps, [from][to] in the job's direction - its own matrix, separate from the token bonds
   const declaredBondMatrix = options.declaredBondFeature === true && (options.bonds ?? []).length > 0
     ? new Float32Array(tokens * tokens) : undefined;
-  // (any declared bond, covalent or coordination, between two adjacent residues of one polymer chain that is not their
-  // backbone link: colabfold-jax's _filter_continuous_polymer_bonds refuses it - the "discontinuous" families keep no
-  // continuous polymer bond, and relative positions say only the backbone)
+  // (a coordination bond between two adjacent residues of one polymer chain: colabfold-jax's
+  // _filter_continuous_polymer_bonds refuses it - the "discontinuous" families keep no continuous polymer bond, and
+  // relative positions say only the backbone; a covalent one is dropped from the features, as featurise.h's JSON jobs)
   const polymerKindOf = (end) => {
     if (isLigandEnd(end)) return 0;
     let global = end.residue - 1;
@@ -1361,7 +1361,6 @@ export function featuriseProtein(sequence, options = {}) {
     // (resolved first, whichever way the rule goes: an endpoint this batch does not have is refused by name)
     const from = tokenOfEndpoint(bond.from, `${where} from`), to = tokenOfEndpoint(bond.to, `${where} to`);
     if (declaredBondMatrix !== undefined) declaredBondMatrix[from * tokens + to] = 1;
-    refuseAdjacentPolymerBond(bond, where);
     const fromLigand = isLigandEnd(bond.from), toLigand = isLigandEnd(bond.to);
     let added;
     if (fromLigand && toLigand) added = false;
