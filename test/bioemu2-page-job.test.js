@@ -36,3 +36,15 @@ describe("the BioEmu2 job the page builds", () => {
     expect(second.trim().split("\n")[1]).toBe("DE");
   });
 });
+
+describe("the BioEmu2 bonds the page states", () => {
+  /** A coordination bond (metalc) is out of the features and in the physicality report and the LINK records, as the
+   * native exporters keep it - the page read `bondedAtomPairs` alone, which no longer carries one. */
+  it("are every declared bond, a coordination bond's too", async () => {
+    const { bioemu2DeclaredBonds } = await import("../shared/bioemu2/featurise.js");
+    const job = bioemu2JobFromAf3Json({ sequences: [{ protein: { id: "A", sequence: "MKTAYKACQR" } }, { ligand: { id: "B", ccdCodes: ["ZN"] } }],
+                                        bondedAtomPairs: [[["A", 8, "SG"], ["B", 1, "ZN"]]], bondedAtomTypes: ["metalc"] });
+    expect(job.bondedAtomPairs).toEqual([]);
+    expect(bioemu2DeclaredBonds(job)).toEqual([[["A", 8, "SG"], ["B", 1, "ZN"]]]);
+  });
+});

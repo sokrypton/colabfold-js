@@ -664,6 +664,14 @@ function contactFeatures(contacts, chainInfo, residueOfAtom, tokenOfAtom, atomNa
  * job form featuriseBioemu2 takes. Copies expand: `id: ["A", "B"]` is two
  * chains with the same content.
  */
+/**
+ * Every bond a job declares - its covalent ones, then its coordination (metalc) ones: what the physicality report checks
+ * and the structure's LINK records state, though the features read only the covalent ones (bioemu2_export.h's twin).
+ */
+export function bioemu2DeclaredBonds(job) {
+  return [...(job?.bondedAtomPairs ?? []), ...(job?.coordinationBonds ?? [])];
+}
+
 export function bioemu2JobFromAf3Json(json, { a3mGiven = false, pairedA3mGiven = false } = {}) {
   const chains = [];
   if (!Array.isArray(json.sequences)) throw new Error("BioEmu2: the job has no sequences");

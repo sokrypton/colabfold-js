@@ -33,6 +33,7 @@ export {
   BIOEMU2_COUNTS, BIOEMU2_DEFAULT_STEPS, bioemu2ContactsFromRows, bioemu2Features, bioemu2Network,
   bioemu2ViewerTokens, loadBioemu2Weights, releaseBioemu2, x0FromPdb,
 } from "./bioemu2/model.js";
+export { bioemu2DeclaredBonds } from "../shared/bioemu2/featurise.js";
 export {
   alignSequentially, ensembleContacts, ensemblePca, orderAlongPc1, representativeAtoms,
   representativeWeights,
