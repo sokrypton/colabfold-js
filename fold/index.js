@@ -51,7 +51,7 @@ export {
   COMMON_IONS, COMMON_LIGANDS, COMMON_MODIFICATIONS, DEFAULT_CONSTRAINT_DISTANCE, ENTITY_LABELS,
   ENTITY_TYPES, MENU_CODES, MSA_KINDS, POLYMER_TYPES, TEMPLATE_KINDS,
   entitiesFromText, entitiesProblem, entityProblem, expandEntities, foldModificationRows,
-  modificationRows, newEntity, parseBond, parseContact, parseCrosslink,
+  modificationRows, newEntity, bondSeparator, parseBond, parseContact, parseCrosslink,
   parseModification, parsePocket, rowChains, templateAsked, templateKind,
   templateProblem,
 } from "./input/entities.js";

@@ -567,7 +567,13 @@ describe("typed bonds, as colabfold-jax's folding_input reads them", () => {
     const back = JSON.parse(jobRequestJson({ name: "t", seed: 1, entities: job.entities }));
     const written = Array.isArray(back) ? back[0] : back;
     expect(written.bondedAtomTypes).toEqual(["metalc", "covale"]);
-    expect(written.bondedAtomOrders).toEqual(["?", "quad"]);
+    expect(written.bondedAtomOrders).toEqual(["sing", "quad"]);
+    // (a coordination bond's own order kept through the round trip, "sing" no longer written "?")
+    const doubled = jobFromJson(typed({ bondedAtomTypes: ["metalc", "covale"], bondedAtomOrders: ["doub", "?"] }));
+    expect(doubled.entities.filter((entity) => entity.type === "bond").map((entity) => entity.value))
+      .toEqual(["A8:SG >= B1:ZN", "A6:NZ ~ C1:PG"]);
+    const again = JSON.parse(jobRequestJson({ name: "t", seed: 1, entities: doubled.entities }));
+    expect((Array.isArray(again) ? again[0] : again).bondedAtomOrders).toEqual(["doub", "?"]);
     const dot = jobFromJson(typed({ bondedAtomOrders: ["sing", "."] }));
     expect(dot.entities.filter((entity) => entity.type === "bond").map((entity) => entity.value)[1]).toBe("A6:NZ ~ C1:PG");
   });

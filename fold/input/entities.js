@@ -84,9 +84,23 @@ export const isChainEntity = (entity) => CHAIN_TYPES.includes(entity.type);
  * underneath it, which is why the row sits with them rather than in a second
  * list somewhere else.
  */
+/** A bond row's separator for an order - and a coordination bond's, `>` then its own order unless that is single. */
+export function bondSeparator(order, metalcOrder) {
+  const mark = { 2: "=", 3: "#", 4: "$", 0: "~", [-1]: "*" };
+  return order === -2 ? `>${mark[metalcOrder ?? 1] ?? ""}` : mark[order] ?? "-";
+}
+
 export function parseBond(value) {
-  const text = String(value ?? "").trim();
+  let text = String(value ?? "").trim();
   if (text === "") return null;
+  // (a coordination bond keeps its order too, written straight after the `>`: `>=` its "doub", `>~` its "?"; `>` alone
+  // its "sing" - so a metalc bond round-trips with the order the job gave it)
+  let metalcOrder;
+  const arrow = text.indexOf(">");
+  if (arrow >= 0 && "-=#$~*".includes(text[arrow + 1] ?? ">")) {
+    metalcOrder = { "-": 1, "=": 2, "#": 3, "$": 4, "~": 0, "*": -1 }[text[arrow + 1]];
+    text = text.slice(0, arrow + 1) + text.slice(arrow + 2);
+  }
   const separators = text.match(/[-=#$~*>]/g) ?? [];
   if (separators.length !== 1) return null;
   const sides = text.split(separators[0]);
@@ -102,6 +116,7 @@ export function parseBond(value) {
   // (the job's bondedAtomOrders: `$` its "quad", 0 its "?", -1 its "arom"; and -2 a COORDINATION bond, its
   // bondedAtomTypes "metalc" - `A12:SG > B1:ZN`)
   const order = { "=": 2, "#": 3, "$": 4, "~": 0, "*": -1, ">": -2 }[separators[0]];
+  if (order === -2 && metalcOrder !== undefined && metalcOrder !== 1) return { from, to, order, metalcOrder };
   return order === undefined ? { from, to } : { from, to, order };   // (no order: a single bond)
 }
 

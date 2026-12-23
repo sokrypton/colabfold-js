@@ -48,7 +48,7 @@
  * error names the field, because "unsupported job" sends the reader looking.
  */
 import { parseSmiles } from "../../shared/chem/smiles.js";
-import { CONSTRAINT_TYPES, NUCLEIC_TYPES, entitiesProblem, parseBond, parseCrosslink, parsePocket, parseContact }
+import { CONSTRAINT_TYPES, NUCLEIC_TYPES, bondSeparator, entitiesProblem, parseBond, parseCrosslink, parsePocket, parseContact }
   from "./entities.js";
 import { crosslinker } from "../../shared/chem/crosslinkers.js";
 import { userCcdCodes } from "../../shared/af3/featurise/ccd-component.js";
@@ -217,7 +217,8 @@ function openDialectJson({ name, seed, entities }) {
     if (parsed === null) continue;
     const side = (end) => [end.chain, end.residue, end.atom ?? ""];
     bondedAtomPairs.push([side(parsed.from), side(parsed.to)]);
-    bondedAtomOrders.push({ 1: "sing", 2: "doub", 3: "trip", 4: "quad", 0: "?", [-1]: "arom", [-2]: "?" }[parsed.order ?? 1]);
+    bondedAtomOrders.push({ 1: "sing", 2: "doub", 3: "trip", 4: "quad", 0: "?", [-1]: "arom" }[
+      parsed.order === -2 ? parsed.metalcOrder ?? 1 : parsed.order ?? 1]);
     bondedAtomTypes.push(parsed.order === -2 ? "metalc" : "covale");
   }
   // ...and the constraints, af3-any-model's `constraints` (docs/input.md there), with the same letters
@@ -814,9 +815,9 @@ export function jobFromJson(text) {
     // (its order, `bondedAtomOrders`: sing 1, doub 2, trip 3, quad 4, "?" or "." 0 - inferred - and arom, delo, pi or
     // poly -1, which only RoseTTAFold3's link chemistry reads, as colabfold-jax's _declared_bond_charge does; and a
     // metalc bond, whatever its order, -2 - a coordination bond, expandEntities' coordinationBonds)
-    const order = job.bondedAtomTypes?.[index] === "metalc" ? -2
-      : BOND_ORDERS[String(job.bondedAtomOrders?.[index] ?? "sing").toLowerCase()];
-    bonds.push({ from: end(pair[0], "from"), to: end(pair[1], "to"), order });
+    const given = BOND_ORDERS[String(job.bondedAtomOrders?.[index] ?? "sing").toLowerCase()];
+    const order = job.bondedAtomTypes?.[index] === "metalc" ? -2 : given;
+    bonds.push({ from: end(pair[0], "from"), to: end(pair[1], "to"), order, ...(order === -2 ? { metalcOrder: given } : {}) });
   }
   // 🔴 A POLYMER-TO-POLYMER BOND IS EACH MODEL'S OWN RULE, AND SAYING SO IS THE POINT. AlphaFold 3 extracts token
   // bonds only where one side is a ligand (`get_polymer_ligand_and_ligand_ligand_bonds`), so a disulfide between two
@@ -923,7 +924,7 @@ export function jobFromJson(text) {
   for (const bond of reaching) {
     const side = (end) => `${letterOf.get(end.asym) ?? "?"}${end.residue}`
       + (end.atom === undefined || end.atom === "" ? "" : `:${end.atom}`);
-    entities.push({ type: "bond", value: `${side(bond.from)} ${{ 2: "=", 3: "#", 4: "$", 0: "~", [-1]: "*", [-2]: ">" }[bond.order] ?? "-"} ${side(bond.to)}`,
+    entities.push({ type: "bond", value: `${side(bond.from)} ${bondSeparator(bond.order, bond.metalcOrder)} ${side(bond.to)}`,
                     copies: 1, modifications: [] });
   }
   // 🔴 THE CONSTRAINTS BECOME ROWS TOO, for the same reasons a bond does, with the page's letters. af3-any-model's
