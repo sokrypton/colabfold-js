@@ -29,7 +29,7 @@ import {
 } from "../../shared/af3/featurise/template-input.js";
 import { ONE_LETTER } from "../../webgpu/af3/fold.js";
 import { BACKBONE_SLOTS, NUM_DENSE, slotOf } from "../../shared/af3/featurise/template-features.js";
-import { parseCIFPolySeq, parseCIFAtoms } from "../../shared/input/mmcif-atoms.js";
+import { firstAtomSiteBlock, parseCIFPolySeq, parseCIFAtoms } from "../../shared/input/mmcif-atoms.js";
 
 const RCSB = "https://files.rcsb.org/download";
 const AFDB_API = "https://alphafold.ebi.ac.uk/api/prediction";
@@ -508,11 +508,13 @@ export function residuesFromCif(text, chain, policy = {}) {
   // (and a modified amino acid - its CCD parent standard - in the polymer: see keepsHetero in template-input.js)
   // (a label position is a whole number within int32 - colabfold-cpp #136 - and may be 0 or below, as AlphaFold 3 counts it)
   const labelled = (atom) => Number.isInteger(atom.labelSeq) && Math.abs(atom.labelSeq) < 2147483647;
+  // (the sequence tables are the ones in the data_ block the atoms come from, not another entry's - colabfold-cpp #138)
+  const block = firstAtomSiteBlock(text);
   const parsed = parseCIFAtoms(text);
   // (AF3 counts unresolved residues only where the file lists its sequence; otherwise a chain's i-th residue is its
   // number i - colabfold-cpp 2580d57, alphafold3 structure/parsing.py:1212-1225)
   const rank = new Map();
-  if (!text.includes("_entity_poly_seq.") && !text.includes("_pdbx_poly_seq_scheme.")) {
+  if (!block.includes("_entity_poly_seq.") && !block.includes("_pdbx_poly_seq_scheme.")) {
     for (const atom of parsed) {
       if (!labelled(atom)) continue;
       if (!rank.has(atom.chain)) rank.set(atom.chain, new Map());
@@ -561,7 +563,7 @@ export function residuesFromCif(text, chain, policy = {}) {
   // order. cpp templates.h residuesFromCif is the twin.)
   if (policy.wholeSequence === true && order.length > 0 && order.every((residue) => Number.isInteger(residue.labelSeq))) {
     const entity = atoms.find((atom) => atom.chain === wanted && atom.entity !== "")?.entity;
-    const sequence = entity === undefined ? undefined : parseCIFPolySeq(text).get(entity);
+    const sequence = entity === undefined ? undefined : parseCIFPolySeq(block).get(entity);
     if (sequence !== undefined) {
       const have = new Set(order.map((residue) => residue.labelSeq));
       for (const [num, monId] of sequence) {
@@ -577,7 +579,7 @@ export function residuesFromCif(text, chain, policy = {}) {
   let fullSequence;
   if (policy.realign === "boltz_offset") {
     const entity = atoms.find((atom) => atom.chain === wanted && atom.entity !== "")?.entity;
-    fullSequence = entity === undefined ? undefined : parseCIFPolySeq(text).get(entity)?.map(([, monId]) => monId);
+    fullSequence = entity === undefined ? undefined : parseCIFPolySeq(block).get(entity)?.map(([, monId]) => monId);
   }
   return {
     chain: wanted,

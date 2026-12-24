@@ -33,7 +33,7 @@
 
 // The reader is colabfold-cpp templates.h's (cif_detail) line for line, so an uploaded template reads the same atoms on the
 // page and natively: one pass over the text, no regular expression, ASCII whitespace as C's isspace (colabfold-cpp #137),
-// and the reading of a value's quotes, a loop's header and its end as CIF has them.
+// and a CIF semicolon text field skipped whole wherever a loop is looked for (#138).
 const isSpace = (code) => code === 32 || (code >= 9 && code <= 13);
 
 function trimView(s) {
@@ -51,6 +51,13 @@ function nextRawLine(text, at) {
   const line = text.slice(at.pos, e);
   at.pos = e < n ? e + 1 : n + 1;
   return line;
+}
+
+/** past a CIF 1.1 semicolon text field whose opening column-1 `;` line was just read */
+function skipTextField(text, at) {
+  while (at.pos <= text.length) {
+    if (nextRawLine(text, at)[0] === ";") break;
+  }
 }
 
 function lowerAscii(code) {
@@ -105,7 +112,9 @@ function loopColumns(text, at) {
   const columns = [];
   while (at.pos <= text.length) {
     const saved = at.pos;
-    const h = trimView(nextRawLine(text, at));
+    const raw = nextRawLine(text, at);
+    if (raw[0] === ";") { at.pos = saved; break; }
+    const h = trimView(raw);
     if (h === "" || h[0] !== "_") { at.pos = saved; break; }
     let sp = 0;
     while (sp < h.length && !isSpace(h.charCodeAt(sp))) sp += 1;
@@ -114,12 +123,38 @@ function loopColumns(text, at) {
   return columns;
 }
 
-/** the next `loop_` line's columns from `at.pos`, or null at the end */
+/** the next `loop_` line's columns from `at.pos` (a text field skipped on the way), or null at the end */
 function nextLoop(text, at) {
   while (at.pos <= text.length) {
-    if (ciEq(trimView(nextRawLine(text, at)), "loop_")) return loopColumns(text, at);
+    const raw = nextRawLine(text, at);
+    if (raw[0] === ";") { skipTextField(text, at); continue; }
+    if (ciEq(trimView(raw), "loop_")) return loopColumns(text, at);
   }
   return null;
+}
+
+/**
+ * The data_ block that holds the first _atom_site loop (all of the text when it has no data_ header, or no such loop):
+ * the block a template's sequence tables are read from, not another entry's in the same file (colabfold-cpp #138).
+ */
+export function firstAtomSiteBlock(text) {
+  const n = text.length, at = { pos: 0 };
+  let blockStart = 0, found = false;
+  while (at.pos <= n) {
+    const lineStart = at.pos;
+    const raw = nextRawLine(text, at);
+    if (raw[0] === ";") { skipTextField(text, at); continue; }
+    const line = trimView(raw);
+    if (ciStartsWith(line, "data_")) {
+      if (found) return text.slice(blockStart, lineStart);
+      blockStart = lineStart;
+      continue;
+    }
+    if (found || !ciEq(line, "loop_")) continue;
+    const columns = loopColumns(text, at);
+    if (columns.length > 0 && columns[0].startsWith("_atom_site.")) found = true;
+  }
+  return found ? text.slice(blockStart) : text;
 }
 
 /**

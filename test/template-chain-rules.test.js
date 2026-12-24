@@ -5,7 +5,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { residuesFromCif } from "../fold/input/template-source.js";
-import { parseCIFAtoms, parseCIFPolySeq } from "../shared/input/mmcif-atoms.js";
+import { firstAtomSiteBlock, parseCIFAtoms, parseCIFPolySeq } from "../shared/input/mmcif-atoms.js";
 import { slotCodes, GAP_RESTYPE } from "../webgl/af3/trunk/template.js";
 import { ALPHAFOLD3, BOLTZ2, templatePolicyFor } from "../shared/af3/dialect.js";
 
@@ -96,4 +96,21 @@ test("an mmCIF row read as CIF has it (colabfold-cpp #137)", () => {
   assert.deepEqual(atoms.map((atom) => atom.name), ["N", "CA", "C"]);
   assert.deepEqual(atoms.map((atom) => atom.element), ["N", "C'", "C"]);
   assert.ok(atoms.every((atom) => atom.chain === "A" && atom.resName === "ALA"));
+});
+
+// colabfold-cpp #138: a semicolon text field is skipped whole - a loop written inside one is text, not atoms - and the
+// sequence tables are the data_ block's that holds the atoms, not a later entry's
+test("text fields skipped, sequence tables from the atoms' own block (colabfold-cpp #138)", () => {
+  const head = "loop_\n_atom_site.group_PDB\n_atom_site.label_atom_id\n_atom_site.label_comp_id\n_atom_site.label_asym_id\n"
+    + "_atom_site.label_entity_id\n_atom_site.label_seq_id\n_atom_site.Cartn_x\n_atom_site.Cartn_y\n_atom_site.Cartn_z\n";
+  const atoms = "ATOM CA GLY A 1 2 1.0 0.0 0.0\nATOM CA SER A 1 3 2.0 0.0 0.0\n#\n";
+  const fake = "_struct.title\n;\n" + head + "ATOM CA TRP Z 1 1 9.0 9.0 9.0\n;\n#\n";
+  assert.deepEqual(parseCIFAtoms("data_t\n" + fake + head + atoms).map((atom) => atom.resName), ["GLY", "SER"]);
+  const other = "data_other\nloop_\n_entity_poly_seq.entity_id\n_entity_poly_seq.num\n_entity_poly_seq.mon_id\n"
+    + "1 1 ALA\n1 2 GLY\n1 3 SER\n#\n";
+  const cif = "data_t\n" + head + atoms + other;
+  assert.equal(firstAtomSiteBlock(cif), "data_t\n" + head + atoms);
+  const read = residuesFromCif(cif, "A", templatePolicyFor(ALPHAFOLD3));
+  assert.equal(read.sequence, "GS");
+  assert.equal(read.counted, 2);
 });
