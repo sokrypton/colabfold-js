@@ -89,6 +89,19 @@ batch, cfg, model_dir = fold_check._fold_setup(MODEL, seq, os.environ.get("MODEL
 # 🔴 fp32, NOT the fold path's bfloat16. A port compared against a bfloat16
 # reference is being held to the reference's rounding as well as its model.
 cfg.global_config.bfloat16 = "none"
+# 🔴 NATIVE_REFPOS=<ref_pos.npy> NATIVE_REFMASK=<ref_mask.npy>: THE CONFORMERS ARE A DRAW TOO. OpenFold3, OpenBind-0
+# and Boltz-2 rotate and shift each reference conformer at random, so a port's batch and this one differ from
+# target_feat on (2.9e-2 on 5CAJ) before any stage runs, and every seam after reads as a defect - a 3.7e-3 template
+# seam was chased as one. With these the port's own conformers replace the draw wherever its ref_mask is live, and
+# the seams compare models (5CAJ self-templated: z_after_template 1.1e-7 to 1.9e-7 in four families).
+if os.environ.get("NATIVE_REFPOS"):
+    _native = np.load(os.environ["NATIVE_REFPOS"])
+    _mask = np.load(os.environ["NATIVE_REFMASK"]) > 0
+    _pos = np.asarray(batch["ref_pos"])
+    if _pos.shape != _native.shape:
+        raise ValueError(f"NATIVE_REFPOS is {_native.shape}, this batch's ref_pos {_pos.shape}")
+    print("NATIVE_REFPOS: ref_mask differs at", int(((np.asarray(batch["ref_mask"]) > 0) != _mask).sum()), "slots")
+    batch["ref_pos"] = np.where(_mask[..., None], _native, _pos).astype(_pos.dtype)
 # 🔴 BLOCKS= TRUNCATES THE PAIRFORMER ON BOTH SIDES, which is how a divergence
 # that grows with depth is separated from one that is already there at block
 # one. `layer_stack` takes its trip count from the config and its weights from
