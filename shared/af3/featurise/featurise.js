@@ -1565,6 +1565,38 @@ export function featuriseProtein(sequence, options = {}) {
     }
   }
 
+  // 🔴 ESMFold2 LINKS PROTEIN UNK TO ITS NEIGHBOURS - an atomised amino acid and a plain one-token X alike (esm
+  // prepare_input's consecutive-residue links; colabfold-jax model_features): C of the earlier to N of the later, by
+  // name in an atomised residue and its first token where it is one token or lacks the atom (a cap), between
+  // CONSECUTIVE MODEL positions (a crop's gap is no link), and not where a declared bond already joins the two. Resolved
+  // before the matrices exist, since these can be the only bonds (colabfold-cpp featurise.h, atomizedBackboneBonds 3).
+  if (options.atomizedBackboneBonds === "protein") {
+    const linked = new Set(declaredBonds.map((bond) => {
+      const a = residueOfToken[bond.from], b = residueOfToken[bond.to];
+      return `${Math.min(a, b)},${Math.max(a, b)}`;
+    }));
+    const backboneToken = (residue, first, name) => {
+      if (residues[residue].tokens > 1) {
+        const at = residues[residue].modification.atoms.findIndex((atom) => atom.name === name);
+        if (at >= 0) return first + at;
+      }
+      return first;   // (one token, or the named atom absent)
+    };
+    for (let token = 1; token < polymerTokens; token += 1) {
+      const prev = residueOfToken[token - 1], next = residueOfToken[token];
+      if (next !== prev + 1 || asymId[token - 1] !== asymId[token] || residues[prev].kind !== "protein") continue;
+      if (residues[prev].modification === null && residues[next].modification === null
+          && aatype[token - 1] !== UNK_AATYPE && aatype[token] !== UNK_AATYPE) continue;
+      if (linked.has(`${prev},${next}`)) continue;   // (a declared link supplies its own endpoints)
+      // (`modelResidueNumbers`: one-based asym id -> each residue's model position, a crop's numbering - the page refuses
+      // a crop, job-json.js refuseCrop, so only a caller holding one passes it)
+      const numbers = options.modelResidueNumbers?.[asymId[token]];
+      if (numbers !== undefined && numbers[withinChain[next]] !== numbers[withinChain[prev]] + 1) continue;
+      declaredBonds.push({ from: backboneToken(prev, token - residues[prev].tokens, "C"),
+                           to: backboneToken(next, token, "N"), order: 1, bothWays: true });
+    }
+  }
+
   let bondMatrix;
   let bondOrderMatrix;
   // 🔴 boltz2's ONE-TOKEN MODIFIED RESIDUE BONDS TO ITSELF (af3-any-model's _modified_self_bonds, against boltz on SEP
@@ -1601,9 +1633,8 @@ export function featuriseProtein(sequence, options = {}) {
       }
     }
     // ("both": OpenBind-0's - of3's filter_fully_atomized_bonds keeps a link only between two atomised residues)
-    // ("protein": ESMFold2's - as true, in proteins alone)
-    if (options.atomizedBackboneBonds === true || options.atomizedBackboneBonds === "both"
-        || options.atomizedBackboneBonds === "protein") {
+    // ("protein", ESMFold2's, is resolved with the declared bonds above)
+    if (options.atomizedBackboneBonds === true || options.atomizedBackboneBonds === "both") {
       const both = options.atomizedBackboneBonds === "both";
       for (const span of modifiedSpans) {
         // The span's own N and C, by name - the atom ORDER is the component's
@@ -1612,7 +1643,6 @@ export function featuriseProtein(sequence, options = {}) {
         // (a nucleotide's backbone link is the phosphodiester: its P from the previous residue, its
         // O3' to the next - the reference bonds a modified base back into its chain the same way)
         const nucleic = residues[span.residue].kind !== "protein";
-        if (nucleic && options.atomizedBackboneBonds === "protein") continue;
         const nitrogen = slotOf(nucleic ? "P" : "N");
         const carbon = slotOf(nucleic ? "O3'" : "C");
         const sameChain = (residue) => residue >= 0 && residue < residueCount

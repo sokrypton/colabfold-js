@@ -1,16 +1,19 @@
 // Each token's representative atom for ESMFold2's contacts and certainty (CB, CA for glycine, a base atom for a
 // nucleotide) - out of webgpu/esmfold2/fold.js (which re-exports it), so the CUDA port's exporter takes it without the
 // WebGPU fold behind it.
-import { MOL_DNA, MOL_RNA } from "./featurise.js";
+import { MOL_DNA, MOL_PROTEIN, MOL_RNA } from "./featurise.js";
 
 /** ESMFold2's own indices for the four purines: A, G, DA, DG. */
 const PURINE_RESIDUES = new Set([23, 24, 28, 29]);
+/** ...and its unknown bases, RNA's N and DNA's DN, which take C1'. */
+const UNKNOWN_BASES = new Set([27, 32]);
 
 /**
  * The dense-layout atom each token is represented by - AF3's pseudo-beta.
  *
  * CB for an amino acid and CA for glycine, C4 for a purine and C2 for a
- * pyrimidine, and for a ligand the one heavy atom the token IS.
+ * pyrimidine (C1' where that atom is missing, and for an unknown base), and
+ * for a ligand the one heavy atom the token IS.
  *
  * 🔴 A NUCLEOTIDE'S REPRESENTATIVE IS NOT ITS FIRST ATOM, AND TAKING IT SO
  * COSTS A FACTOR OF SIX. This used to be CB, else CA, else the first atom -
@@ -45,26 +48,27 @@ export function representativeAtoms(features, tokens) {
     }
     return true;
   };
-  const alpha = new Int32Array(tokens).fill(-1);
-  const beta = new Int32Array(tokens).fill(-1);
-  const base = new Int32Array(tokens).fill(-1);
+  // (esm compute_representative_atoms: an amino acid CB else CA; a base C4 / C2 else C1' - an unknown base, N or DN,
+  // C1' outright, as it has no base atom to name; else the token's first valid atom - colabfold-cpp esmfold2_export.h)
+  const preferred = new Int32Array(tokens).fill(-1);
+  const alternate = new Int32Array(tokens).fill(-1);
   const first = new Int32Array(tokens).fill(-1);
   for (let atom = 0; atom < features.atoms; atom += 1) {
     if (features.mask[atom] === 0) continue;
     const token = features.atomToToken[atom];
     if (first[token] < 0) first[token] = atom;
-    if (named(atom, "CA")) alpha[token] = atom;
-    if (named(atom, "CB")) beta[token] = atom;
-    if (named(atom, PURINE_RESIDUES.has(features.residueType[token]) ? "C4" : "C2")) {
-      base[token] = atom;
+    if (features.molType[token] === MOL_PROTEIN) {
+      if (named(atom, "CB")) preferred[token] = atom;
+      if (named(atom, "CA")) alternate[token] = atom;
+    } else if (features.molType[token] === MOL_DNA || features.molType[token] === MOL_RNA) {
+      if (named(atom, "C1'")) alternate[token] = atom;
+      if (UNKNOWN_BASES.has(features.residueType[token])) continue;
+      if (named(atom, PURINE_RESIDUES.has(features.residueType[token]) ? "C4" : "C2")) preferred[token] = atom;
     }
   }
   const out = new Int32Array(tokens);
   for (let token = 0; token < tokens; token += 1) {
-    const nucleic = features.molType[token] === MOL_DNA
-      || features.molType[token] === MOL_RNA;
-    const pick = nucleic ? base[token]
-      : (beta[token] >= 0 ? beta[token] : alpha[token]);
+    const pick = preferred[token] >= 0 ? preferred[token] : alternate[token];
     out[token] = pick >= 0 ? pick : Math.max(0, first[token]);
   }
   return out;
