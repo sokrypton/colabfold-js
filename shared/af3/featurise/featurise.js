@@ -450,6 +450,28 @@ function residueNameRestype(code) {
   return code === "N" ? nucleicAatypeFor("rna", "N") : code === "DN" ? nucleicAatypeFor("dna", "N") : UNK_AATYPE;
 }
 
+/**
+ * The declared bonds as a family that reads selenomethionine as methionine (`mseResidue` "met") holds them: an end on
+ * a converted MSE's selenium is on methionine's SD - the covalent bonds and the coordination (metalc) ones alike.
+ * null where nothing is converted. The covalent half is also what the job's output writes (its LINK records), so a
+ * caller writing those takes them from here (colabfold-cpp featuriseProtein's outputBonds).
+ */
+export function mseRenamedBonds(sequence, options = {}) {
+  const mse = (options.modifications ?? []).some((mod) => mod.code === "MSE");
+  const isMseLigand = (ligand) => options.ccdRestype === true && ligand.code === "MSE" && ligand.residues === undefined
+    && typeof ligand.smiles !== "string";
+  if (options.mseResidue !== "met" || !(mse || (options.ligands ?? []).some(isMseLigand))) return null;
+  const polymers = sequence.split(":").filter((chain) => chain.length > 0);
+  const renamed = [
+    ...options.modifications?.filter((mod) => mod.code === "MSE").map((mod) => ({ asym: mod.chain, residue: mod.position })) ?? [],
+    ...(options.ligands ?? []).flatMap((ligand, k) => (isMseLigand(ligand) ? [{ asym: polymers.length + k, residue: 1 }] : [])),
+  ];
+  const sd = (end) => (end.atom === "SE" && renamed.some((at) => at.asym === end.asym && at.residue === end.residue)
+    ? { ...end, atom: "SD" } : end);   // (a declared bond to its selenium is to methionine's SD)
+  const rename = (list) => (list ?? []).map((bond) => ({ ...bond, from: sd(bond.from), to: sd(bond.to) }));
+  return { bonds: rename(options.bonds), coordinationBonds: rename(options.coordinationBonds) };
+}
+
 export function featuriseProtein(sequence, options = {}) {
   // 🔴 A COORDINATION BOND (bondedAtomTypes metalc, expandEntities' coordinationBonds) is left out of every model's
   // features but RoseTTAFold3's, which keeps it in its retained bond graph (colabfold-jax _declared_polymer_bonds
@@ -472,13 +494,7 @@ export function featuriseProtein(sequence, options = {}) {
   }
   if ((mse || mseLigand) && options.mseResidue === "met") {
     const polymers = sequence.split(":").filter((chain) => chain.length > 0);
-    const renamed = [
-      ...options.modifications?.filter((mod) => mod.code === "MSE").map((mod) => ({ asym: mod.chain, residue: mod.position })) ?? [],
-      ...(options.ligands ?? []).flatMap((ligand, k) => (options.ccdRestype === true && ligand.code === "MSE" && ligand.residues === undefined
-        && typeof ligand.smiles !== "string" ? [{ asym: polymers.length + k, residue: 1 }] : [])),
-    ];
-    const sd = (end) => (end.atom === "SE" && renamed.some((at) => at.asym === end.asym && at.residue === end.residue)
-      ? { ...end, atom: "SD" } : end);   // (a declared bond to its selenium is to methionine's SD)
+    const { bonds, coordinationBonds } = mseRenamedBonds(sequence, options);
     // (and the residue becomes MET whatever its letter was: colabfold-jax _mse_to_met)
     for (const mod of options.modifications?.filter((one) => one.code === "MSE") ?? []) {
       const chain = polymers[mod.chain];
@@ -489,7 +505,8 @@ export function featuriseProtein(sequence, options = {}) {
     options = {
       ...options,
       ...(options.modifications === undefined ? {} : { modifications: options.modifications.filter((mod) => mod.code !== "MSE") }),
-      bonds: (options.bonds ?? []).map((bond) => ({ ...bond, from: sd(bond.from), to: sd(bond.to) })),
+      bonds,
+      ...(options.coordinationBonds === undefined ? {} : { coordinationBonds }),
       // ...and an MSE ligand is a MET ligand, its atoms in MSE's order with the selenium SD, a sulphur (protenix's
       // mse_to_met renames the atom array's residue and atom): free, it is one MET token (freeResidue)
       ...(options.ligands === undefined ? {} : { ligands: options.ligands.map((ligand) => (
