@@ -371,6 +371,11 @@ export const ALPHAFOLD3 = Object.freeze({
   chaiTemplates: false,
   recycleFromInit: false,
   mlpDistogram: false,
+  noTemplateEmbedder: false,
+  nucleicUnknownRepC1: false,
+  rnaPtm: false,
+  defaultRecycles: null,
+  defaultSteps: null,
 });
 
 /**
@@ -547,6 +552,11 @@ export const OPENBIND0 = Object.freeze({
   chaiTemplates: false,
   recycleFromInit: false,
   mlpDistogram: false,
+  noTemplateEmbedder: false,
+  nucleicUnknownRepC1: false,
+  rnaPtm: false,
+  defaultRecycles: null,
+  defaultSteps: null,
 });
 
 
@@ -790,6 +800,11 @@ export const OPENDDE = Object.freeze({
   chaiTemplates: false,
   recycleFromInit: false,
   mlpDistogram: false,
+  noTemplateEmbedder: false,
+  nucleicUnknownRepC1: false,
+  rnaPtm: false,
+  defaultRecycles: null,
+  defaultSteps: null,
 });
 
 /**
@@ -1041,6 +1056,11 @@ export const PROTENIX2 = Object.freeze({
   chaiTemplates: false,
   recycleFromInit: false,
   mlpDistogram: false,
+  noTemplateEmbedder: false,
+  nucleicUnknownRepC1: false,
+  rnaPtm: false,
+  defaultRecycles: null,
+  defaultSteps: null,
 });
 
 /**
@@ -1305,6 +1325,11 @@ export const BOLTZ2 = Object.freeze({
   chaiTemplates: false,
   recycleFromInit: false,
   mlpDistogram: false,
+  noTemplateEmbedder: false,
+  nucleicUnknownRepC1: false,
+  rnaPtm: false,
+  defaultRecycles: null,
+  defaultSteps: null,
 });
 
 /**
@@ -1476,6 +1501,11 @@ export const INTELLIFOLD2 = Object.freeze({
   chaiTemplates: false,
   recycleFromInit: false,
   mlpDistogram: false,
+  noTemplateEmbedder: false,
+  nucleicUnknownRepC1: false,
+  rnaPtm: false,
+  defaultRecycles: null,
+  defaultSteps: null,
 });
 
 /**
@@ -1727,6 +1757,11 @@ export const ROSETTAFOLD3 = Object.freeze({
   chaiTemplates: false,
   recycleFromInit: false,
   mlpDistogram: false,
+  noTemplateEmbedder: false,
+  nucleicUnknownRepC1: false,
+  rnaPtm: false,
+  defaultRecycles: null,
+  defaultSteps: null,
 });
 
 
@@ -1870,6 +1905,11 @@ export const CHAI1 = Object.freeze({
   chaiTemplates: true,
   recycleFromInit: true,
   mlpDistogram: true,
+  noTemplateEmbedder: false,
+  nucleicUnknownRepC1: false,
+  rnaPtm: false,
+  defaultRecycles: null,
+  defaultSteps: null,
 });
 
 /**
@@ -1902,6 +1942,41 @@ export const MOL1 = Object.freeze({
   rebuildCterminalOxygens: true,
 });
 
+/**
+ * Nucleo (`nucleo_post_casp` v1.0.3, Stanford/HHMI/NVIDIA, Apache 2.0): Protenix v1.0.0 backbone (c_s=384, c_z=128,
+ * c_m=64) fine-tuned for RNA & nucleic-acid 3D co-folding.
+ *
+ * Core unconditioned bundle omits RnaTemplateEmbedder (`empty_returns_zero=True` -> exact no-op when unconditioned),
+ * ContactMapModule (skipped when no contact map is passed), and ChemicalMappingHead. Upstream defaults are N_cycle=10
+ * (`defaultRecycles: 9`, ten trunk passes) and N_step=200 (`defaultSteps: 200`).
+ */
+export const NUCLEO1 = Object.freeze({
+  ...PROTENIX2,
+  pairInitFromSingle: true,
+  recycleMcDropout: null,
+  recycleMcDropoutOdds: null,
+  entityKey: "chain",
+  familyMsa: "nucleo",
+  protenixUnpairedMsa: false,
+  nucleicUnknownRepC1: true,
+  // (core nucleo1 bundle carries 447-wide target_feat with no protenix_dn sidecar rows; MSA_PERM_34[31] == 30 already
+  // maps AF3 MSA slot 31 to Nucleo's trained DN column, so protenixDnClass stays inherited as true from PROTENIX2)
+  targetDnClass: false,
+  rnaPtm: true,
+  defaultRecycles: 9,
+  defaultSteps: 200,
+  noTemplateEmbedder: true,
+  fusedTemplateEmbedder: false,
+  fusedTemplateLayout: null,
+  emptyTemplateAatype: null,
+  emptyTemplateRestypeColumns: null,
+  templateMeanOverAllSlots: false,
+  templateResolvedOnly: false,
+  templateUncoveredChainGap: false,
+  protenixTemplateSlots: false,
+  templateModified: null,
+});
+
 export const DIALECTS = Object.freeze({
   protenix2: PROTENIX2,
   boltz2: BOLTZ2,
@@ -1912,6 +1987,7 @@ export const DIALECTS = Object.freeze({
   rosettafold3: ROSETTAFOLD3,
   chai1: CHAI1,
   mol1: MOL1,
+  nucleo1: NUCLEO1,
 });
 
 /**
@@ -2012,9 +2088,9 @@ export function featuriserDialect(dialect) {
     dropTerminalAtoms: dialect.dropTerminalAtoms,
     dedupeSelfMsa: dialect.dedupeSelfMsa,
     ccdRestype: dialect.ccdRestype,
-    // (stock AlphaFold 3's query-only alignment: a heteromer pairs and drops the unpaired copy - batch.js; Protenix and
-    // Mol-1 the same, cleanup_unpaired_features - colabfold-cpp #52)
-    af3QueryOnlyPairing: dialect === ALPHAFOLD3 || dialect === PROTENIX2 || dialect === MOL1,
+    // (stock AlphaFold 3's query-only alignment: a heteromer pairs and drops the unpaired copy - batch.js; Protenix,
+    // Mol-1 and Nucleo the same, cleanup_unpaired_features - colabfold-cpp #52)
+    af3QueryOnlyPairing: dialect === ALPHAFOLD3 || dialect === PROTENIX2 || dialect === MOL1 || dialect === NUCLEO1,
     // (the Protenix lineage's MSA alphabet keeps unknown DNA (DN) apart from unknown RNA: its one-hot slot 31 - batch.js)
     dnaUnknownMsaSlot: dialect.protenixDnClass === true,
     // (OpenDDE with no alignment: make_dummy_feature's query row and profile are the restype itself - batch.js)
@@ -2028,6 +2104,7 @@ export function featuriserDialect(dialect) {
     chaiMsaFeatures: dialect.chaiMsaFeatures,
     familyMsa: dialect.familyMsa,
     constraintFamily: dialect.constraintFamily,
+    nucleicUnknownRepC1: dialect.nucleicUnknownRepC1,
   };
 }
 
@@ -2042,6 +2119,7 @@ export const DIALECT_ALIASES = Object.freeze({
   rf3: "rosettafold3",
   chai: "chai1",
   "mol-1": "mol1",
+  nucleo_post_casp: "nucleo1",
 });
 
 /**

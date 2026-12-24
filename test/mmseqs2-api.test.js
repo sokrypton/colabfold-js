@@ -635,4 +635,18 @@ describe("a search over some of the chains, put back in the fold's order", () =>
       chains: [A, B], off: [false, false], parts: [">101\nAAAA\n"],
     })).toThrow(/covers 1 chains and 2 were kept/);
   });
+
+  it("preserves RNA U in mergeSearchedChains when anyLetter is true and keeps protein default unchanged", () => {
+    const r1 = ">q\nGGCGUACU\n>h1\nUGCGUACU\n";
+    const r2 = ">q\nCCAUGGCA\n>h2\nUCAUGGCA\n";
+    const kept = mergeSearchedChains({
+      sequences: ["GGCGUACU", "CCAUGGCA"], chainA3ms: [r1, r2], model: "nucleo1", anyLetter: true,
+    });
+    expect(parseA3m(kept.a3m, { anyLetter: true }).sequences).toEqual(["GGCGUACUCCAUGGCA", "UGCGUACUUCAUGGCA"]);
+    // Default protein mode still resolves U (selenocysteine) -> C.
+    const def = mergeSearchedChains({
+      sequences: ["GGCGUACU", "CCAUGGCA"], chainA3ms: [r1, r2], model: "nucleo1",
+    });
+    expect(parseA3m(def.a3m).sequences).toEqual(["GGCGCACCCCACGGCA", "CGCGCACCCCACGGCA"]);
+  });
 });

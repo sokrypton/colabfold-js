@@ -1,6 +1,6 @@
 import { describe, expect, it } from "./harness.js";
 import {
-  chainIdentity, deduplicateUnpairedAgainstPaired,
+  chainIdentity, concatenateA3mBlocks, deduplicateUnpairedAgainstPaired,
   mergeChainA3ms, mergeJobAlignments, mergeRowAlignedChainA3ms, mergeUnpairedChainA3ms, pairA3msBySpecies,
   uniprotSpecies,
   residueIndexWithChainBreaks,
@@ -217,6 +217,26 @@ describe("a chain folded from its query alone, beside one that is aligned", () =
   it("is the whole alignment when every chain is turned off", () => {
     const rows = rowsOf(mergeRowAlignedChainA3ms([">101\nGWST\n", ">101\nPIAQ\n"]));
     expect(rows).toEqual(["GWSTPIAQ"]);
+  });
+
+  it("trims trailing insertions on non-last chains so they do not bleed onto the next chain", () => {
+    const c1 = ">q\nGGCGACGA\n>h1\nAGCGaaaACGA\n>h2\nUGCGACGAuuu\n";
+    const c2 = ">q\nCCAUGGCA\n>k1\nCCAUGGCU\n>k2\nUCAUGGCA\n";
+    const merged = mergeRowAlignedChainA3ms([c1, c2], { anyLetter: true });
+    const parsed = parseA3m(merged, { anyLetter: true });
+    // Internal insertion on h1 stays at col 4; trailing 'uuu' on h2 does NOT bleed into chain 2 col 0 (col 8).
+    expect(parsed.deletionMatrix[1][4]).toBe(3);
+    expect(parsed.deletionMatrix[2][8]).toBe(0);
+    expect(parsed.rawSequences[2]).toBe("UGCGACGAUCAUGGCA");
+  });
+
+  it("preserves RNA U through deduplicateUnpairedAgainstPaired and concatenateA3mBlocks when anyLetter is true", () => {
+    const paired = ">q\nGGCU\n>p1\nUGCU\n";
+    const unpaired = ">q\nGGCU\n>u1\nUGCU\n>u2\nAGCU\n";
+    const deduped = deduplicateUnpairedAgainstPaired(unpaired, paired, { anyLetter: true });
+    expect(parseA3m(deduped, { anyLetter: true }).sequences).toEqual(["GGCU", "AGCU"]);
+    const stacked = concatenateA3mBlocks(paired, deduped, { anyLetter: true });
+    expect(parseA3m(stacked, { anyLetter: true }).sequences).toEqual(["GGCU", "UGCU", "AGCU"]);
   });
 });
 

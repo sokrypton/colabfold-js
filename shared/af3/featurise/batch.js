@@ -8,8 +8,12 @@
 import { af3MsaFromA3m } from "./msa-features.js";
 import { featuriseProtein } from "./featurise.js";
 import { applyChaiMsa, chaiTables } from "./chai-msa.js";
-import { applyBoltzMsa, applyProtenixMsa, applyRf3Msa, boltzChainMsa, perChainTexts, rf3ModificationKeys } from "./family-msa.js";
+import {
+  applyBoltzMsa, applyProtenixMsa, applyNucleoMsa, applyRf3Msa,
+  boltzChainMsa, perChainTexts, pxAlignedWidthMatches, pxPairedFits, rf3ModificationKeys, splitMerged,
+} from "./family-msa.js";
 import { applyConstraints } from "./constraints.js";
+import { mergeRowAlignedChainA3ms } from "../../input/chains.js";
 
 /**
  * A sequence plus an A3M, as the batch AF3's graph is actually fed.
@@ -54,6 +58,75 @@ export function canonicallyNamedLigand(component) {
   return { ...component, atoms: component.atoms.map((atom) => (atom.element === 1 ? atom : { ...atom, name: names[k++] })) };
 }
 
+/**
+ * Nucleo drops misfit paired MSAs (`paired_msa_misfit` / `pxPairedFits`) before merging, matching `colabfold-cpp`
+ * (`af3_export.h`). Strip misfit paired blocks before `af3MsaFromA3m` so wrong-length paired blocks do not throw on
+ * column-count checks, returning a shallow clone whenever modified so callers' alignment objects are never mutated.
+ */
+function sanitizeNucleoAlignment(sequence, alignment, options) {
+  if (alignment === null || alignment === undefined || typeof alignment !== "object") return alignment;
+  const sequences = sequence.split(":").filter((chain) => chain.length > 0);
+  if (sequences.length === 0) return alignment;
+  const kinds = sequences.map((_, c) => options.chainKinds?.[c] ?? "protein");
+  const coversAll = options.msaColumnKinds !== undefined;
+  const included = [];
+  for (let c = 0; c < sequences.length; c += 1) {
+    if (coversAll || kinds[c] === "protein") included.push(c);
+  }
+  const expectedLength = included.reduce((sum, c) => sum + sequences[c].length, 0);
+  if (alignment.perChain !== undefined && Array.isArray(alignment.perChain.paired)
+      && alignment.perChain.paired.length === sequences.length) {
+    let changed = false;
+    const cleanedPaired = alignment.perChain.paired.map((text, c) => {
+      const raw = text ?? "";
+      if (raw.trim() === "") return raw;
+      if (!pxPairedFits(sequences[c], raw, kinds[c])) {
+        changed = true;
+        return "";
+      }
+      return raw;
+    });
+    const hasAnyPaired = included.some((c) => cleanedPaired[c].trim() !== "");
+    const staleMerged = typeof alignment.paired === "string" && alignment.paired.trim() !== ""
+      && (!hasAnyPaired || !pxAlignedWidthMatches(alignment.paired, expectedLength));
+    if (!changed && !staleMerged) return alignment;
+    let rebuiltPaired = null;
+    if (hasAnyPaired) {
+      const filled = included.map((c) => (
+        cleanedPaired[c].trim() !== "" ? cleanedPaired[c] : `>query\n${sequences[c]}\n`
+      ));
+      const anyLetter = included.some((c) => kinds[c] !== "protein");
+      rebuiltPaired = filled.length === 1 ? filled[0] : mergeRowAlignedChainA3ms(filled, { anyLetter });
+    }
+    const { bySpecies: _staleBySpecies, ...restPerChain } = alignment.perChain;
+    return {
+      ...alignment,
+      paired: rebuiltPaired,
+      perChain: changed ? { ...restPerChain, paired: cleanedPaired } : alignment.perChain,
+    };
+  }
+  if (typeof alignment.paired === "string" && alignment.paired.trim() !== "") {
+    if (included.length === 0) return { ...alignment, paired: null };
+    if (included.length === 1) {
+      const c = included[0];
+      if (!pxPairedFits(sequences[c], alignment.paired, kinds[c])) {
+        return { ...alignment, paired: null };
+      }
+      return alignment;
+    }
+    if (!pxAlignedWidthMatches(alignment.paired, expectedLength)) {
+      return { ...alignment, paired: null };
+    }
+    const lengths = included.map((c) => sequences[c].length);
+    const ids = included.map((c) => c + 1);
+    const parts = splitMerged(alignment.paired, lengths, ids, true);
+    if (!included.some((c, k) => pxPairedFits(sequences[c], parts[k], kinds[c]))) {
+      return { ...alignment, paired: null };
+    }
+  }
+  return alignment;
+}
+
 export function af3BatchFromA3m(sequence, alignment, options = {}) {
   // 🔴 OpenBind-0 (OpenFold3 v0.5.0) REFUSES a job whose own paired alignments are not one row-aligned block: each
   // distinct protein sequence's paired file is cut at 8,191 rows and all must then be one depth (create_paired_from_
@@ -75,9 +148,21 @@ export function af3BatchFromA3m(sequence, alignment, options = {}) {
         + "too: give every chain's pairedMsa the same rows, or none and let the search pair them)");
     }
   }
-  const rows = alignment === null || alignment === undefined
+  if (options.msaColumnKinds === undefined && alignment?.perChain !== undefined) {
+    const kinds = sequence.split(":").map((_, c) => options.chainKinds?.[c] ?? "protein");
+    const nonProteinHasAlignment = kinds.some((kind, c) => kind !== "protein"
+      && ((alignment.perChain.unpaired?.[c] ?? "").trim() !== ""
+          || (alignment.perChain.paired?.[c] ?? "").trim() !== ""));
+    if (nonProteinHasAlignment) {
+      throw new Error("MSA for a non-protein chain requires msaColumnKinds");
+    }
+  }
+  const msaAlignment = options.familyMsa === "nucleo"
+    ? sanitizeNucleoAlignment(sequence, alignment, options)
+    : alignment;
+  const rows = msaAlignment === null || msaAlignment === undefined
     ? { msa: [], deletionMatrix: [], depth: 1, unpairedFrom: 0 }
-    : af3MsaFromA3m(alignment, {
+    : af3MsaFromA3m(msaAlignment, {
       // an alignment over nucleic chains too: each column's alphabet (see af3MsaFromA3m)
       ...(options.msaColumnKinds === undefined ? {} : { columnKinds: options.msaColumnKinds }),
       // openbind0's main-MSA cap (msa-features.js capMainMsa), each column's chain from the polymer chains' lengths
@@ -213,6 +298,8 @@ export function af3BatchFromA3m(sequence, alignment, options = {}) {
     }),
     // ...and OpenDDE's and protenix's MSA on a ligand and on a nucleic chain's all-gap rows; see featurise.js
     ...(options.nativeNonproteinMsa === true ? { nativeNonproteinMsa: true } : {}),
+    // ...and Nucleo's C1' representative atom for unknown RNA N / DNA DN; see dialect.js and featurise.js
+    ...(options.nucleicUnknownRepC1 === undefined ? {} : { nucleicUnknownRepC1: options.nucleicUnknownRepC1 }),
     // ...and the featuriser told its columns cover every polymer residue, not the protein ones alone
     ...(options.msaColumnKinds?.some((kind) => kind !== "protein") ? { msaCoversNucleic: true } : {}),
     msa: rows.msa,
@@ -241,25 +328,37 @@ export function af3BatchFromA3m(sequence, alignment, options = {}) {
   // flag a CELL (batch.msaPaired) - family-msa.js, colabfold-cuda's boltz_pool.h and rf3_pool.h twin for twin. On
   // AlphaFold 3's pool with the flag on the query row alone, every paired row of a complex read "unpaired".
   const familyMsa = options.familyMsa ?? null;
-  if (familyMsa !== null && alignment !== null && alignment !== undefined) {
-    const sequences = sequence.split(":");
-    const kinds = sequences.map((_, c) => options.chainKinds?.[c] ?? "protein");
-    const texts = perChainTexts(alignment, sequences, kinds,
-      options.msaColumnKinds?.some((kind) => kind !== "protein") === true, options.protenixUnpairedMsa === true);
-    if (familyMsa === "rosettafold3") {
-      applyRf3Msa(batch, sequences, kinds, texts.paired, texts.unpaired,
-        rf3ModificationKeys(modifications, sequences.length));
-    }
-    // (Protenix-2, Mol-1 and OpenDDE: genuine Protenix's - msa_pair_as_unpair - over ColabFold's paired rows as given)
-    else if (familyMsa === "protenix") {
-      applyProtenixMsa(batch, sequences.map((one, c) => ({ sequence: one, kind: kinds[c], paired: texts.paired[c],
+  const hasAlignment = msaAlignment !== null && msaAlignment !== undefined;
+  if (familyMsa !== null && (hasAlignment || familyMsa === "nucleo")) {
+    const sequences = sequence.split(":").filter((chain) => chain.length > 0);
+    if (sequences.length > 0) {
+      const kinds = sequences.map((_, c) => options.chainKinds?.[c] ?? "protein");
+      const texts = hasAlignment
+        ? perChainTexts(msaAlignment, sequences, kinds,
+          options.msaColumnKinds?.some((kind) => kind !== "protein") === true,
+          options.protenixUnpairedMsa === true, familyMsa === "nucleo")
+        : { paired: sequences.map(() => ""), unpaired: sequences.map(() => "") };
+      if (familyMsa === "rosettafold3") {
+        applyRf3Msa(batch, sequences, kinds, texts.paired, texts.unpaired,
+          rf3ModificationKeys(modifications, sequences.length));
+      }
+      // (Protenix-2, Mol-1 and OpenDDE: genuine Protenix's - msa_pair_as_unpair - over ColabFold's paired rows as given)
+      else if (familyMsa === "protenix") {
+        applyProtenixMsa(batch, sequences.map((one, c) => ({ sequence: one, kind: kinds[c], paired: texts.paired[c],
+                                                              unpaired: texts.unpaired[c] })));
+      }
+      // (Nucleo: runs FeatureAssemblyLine's paired+unpaired stack even when alignment is absent or query-only, giving
+      // 2 query rows when <=1 unique protein and 1 row on protein heteromers; leaves Protenix-2/Mol-1 untouched)
+      else if (familyMsa === "nucleo") {
+        applyNucleoMsa(batch, sequences.map((one, c) => ({ sequence: one, kind: kinds[c], paired: texts.paired[c],
                                                             unpaired: texts.unpaired[c] })));
-    }
-    else {
-      const if2 = familyMsa === "intellifold2";
-      const msas = sequences.map((_, c) => (kinds[c] === "protein" && (texts.unpaired[c] || texts.paired[c])
-        ? boltzChainMsa(texts.paired[c], texts.unpaired[c], if2 ? 16384 : 8192) : []));
-      applyBoltzMsa(batch, msas, if2);
+      }
+      else {
+        const if2 = familyMsa === "intellifold2";
+        const msas = sequences.map((_, c) => (kinds[c] === "protein" && (texts.unpaired[c] || texts.paired[c])
+          ? boltzChainMsa(texts.paired[c], texts.unpaired[c], if2 ? 16384 : 8192) : []));
+        applyBoltzMsa(batch, msas, if2);
+      }
     }
   }
   // 🔴 THE JOB'S POCKET AND CONTACT CONSTRAINTS, built on the finished batch as the family's own featuriser builds them,

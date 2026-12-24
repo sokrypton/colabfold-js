@@ -306,6 +306,10 @@ export function af3MsaFromA3m(alignment, options = {}) {
     if (codeTables !== null && parsed.length !== codeTables.length) {
       throw new Error(`the alignment is ${parsed.length} columns and its chains ${codeTables.length}`);
     }
+    if (codeTables === null && options.chainOfColumn !== undefined && parsed.length !== options.chainOfColumn.length) {
+      throw new Error(`MSA query has wrong aligned length: alignment has ${parsed.length} columns, `
+        + `expected ${options.chainOfColumn.length} (pass msaColumnKinds for an alignment covering non-protein chains)`);
+    }
     return parsed;
   };
   const paired = parse(texts.paired);

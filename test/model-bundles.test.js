@@ -8,7 +8,8 @@
  * the fold dies on a 404 naming a path that looks almost right.
  */
 import { describe, expect, it } from "./harness.js";
-import { MODEL_BUNDLES, bundleBaseUrl } from "../shared/bundles/manifests/index.js";
+import { AF3_FAMILIES, MODEL_BUNDLES, bundleBaseUrl } from "../shared/bundles/manifests/index.js";
+import { dialectFor } from "../shared/af3/dialect.js";
 
 const shardUrl = (family, file) =>
   new URL(file, new URL(bundleBaseUrl(family), "https://localfold.org/index.html")).href;
@@ -72,6 +73,14 @@ describe("where a bundle's shards come from", () => {
       // too, and this says so where the bundles are described.
       expect(some).toBe(none);
       expect(bundle.noTemplateEmbedder === true).toBe(none);
+    }
+  });
+
+  it("matches every AF3 family bundle's noTemplateEmbedder flag to its dialect", () => {
+    for (const family of AF3_FAMILIES) {
+      const bundle = MODEL_BUNDLES[family];
+      expect(bundle !== undefined).toBe(true);
+      expect(Boolean(bundle.noTemplateEmbedder)).toBe(Boolean(dialectFor(family).noTemplateEmbedder));
     }
   });
 });

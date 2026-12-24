@@ -189,6 +189,19 @@ export function tmScoreD0(tokenCount) {
   return 1.24 * Math.cbrt(Math.max(tokenCount, 19) - 15) - 1.8;
 }
 
+/**
+ * US-align's RNA TM-score d0 (`-mol RNA`, Nucleo `sample_confidence.py:355-360`):
+ * 0.3..0.7 A below 30 nt, else `0.6 * sqrt(n - 0.5) - 2.5`.
+ */
+export function tmScoreRnaD0(rnaTokenCount) {
+  if (rnaTokenCount < 12) return 0.3;
+  if (rnaTokenCount < 16) return 0.4;
+  if (rnaTokenCount < 20) return 0.5;
+  if (rnaTokenCount < 24) return 0.6;
+  if (rnaTokenCount < 30) return 0.7;
+  return 0.6 * Math.sqrt(rnaTokenCount - 0.5) - 2.5;
+}
+
 /** `1 / (1 + centre^2 / d0^2)` for each bin: the TM term the PAE is scored by. */
 export function tmPerBinFor(binCentres, d0) {
   const d0Squared = d0 * d0;
@@ -323,7 +336,7 @@ export function chainTmInfo(chainOf, live, binCentres, counted = undefined) {
  *
  * @returns {{adjusted: Float64Array, interface: Float32Array}}
  */
-export function tmTermsFromLogits(logits, tokens, tmPerBin, info) {
+export function tmTermsFromLogits(logits, tokens, tmPerBin, info, rnaTmPerBin = null) {
   const bins = tmPerBin.length;
   if (logits.length !== tokens * tokens * bins) {
     throw new RangeError(`PAE logits should be ${tokens * tokens * bins} long,`
@@ -332,6 +345,7 @@ export function tmTermsFromLogits(logits, tokens, tmPerBin, info) {
   const chains = info[tokens];
   const adjusted = new Float64Array(tokens * tokens);
   const interfaceTerm = new Float32Array(tokens * tokens);
+  const rnaTerm = rnaTmPerBin !== null ? new Float64Array(tokens * tokens) : undefined;
   for (let i = 0; i < tokens; i += 1) {
     const a = info[i];
     for (let j = 0; j < tokens; j += 1) {
@@ -347,17 +361,22 @@ export function tmTermsFromLogits(logits, tokens, tmPerBin, info) {
       let denominator = 0;
       let global = 0;
       let local = 0;
+      let rna = 0;
       for (let bin = 0; bin < bins; bin += 1) {
         const probability = Math.exp(logits[base + bin] - largest);
         denominator += probability;
         global += probability * tmPerBin[bin];
         if (live) local += probability * info[table + bin];
+        if (rnaTmPerBin !== null) rna += probability * rnaTmPerBin[bin];
       }
       adjusted[pair] = global / denominator;
       if (live) interfaceTerm[pair] = local / denominator;
+      if (rnaTerm !== undefined) rnaTerm[pair] = rna / denominator;
     }
   }
-  return { adjusted, interface: interfaceTerm };
+  return rnaTerm === undefined
+    ? { adjusted, interface: interfaceTerm }
+    : { adjusted, interface: interfaceTerm, rna: rnaTerm };
 }
 
 /**
@@ -494,12 +513,20 @@ export function chainPairTmScores(term, tokens, asymId, seqMask, frame = undefin
  *   would read as a confident failure; a chain whose score is not finite is
  *   ABSENT from its map rather than null (an ion anchors nothing).
  */
-export function af3TmScores({ tmAdjusted, tmInterface, tokens, asymId, seqMask, frame }) {
+export function af3TmScores({ tmAdjusted, tmInterface, tokens, asymId, seqMask, frame, tmRna, isRna }) {
   const selected = (i, j) => seqMask[i] > 0 && seqMask[j] > 0
     && (frame === undefined || frame[i] === 1);
   const perChain = perChainTmScores(tmInterface, tokens, asymId, seqMask, frame);
+  // RNA pTM (Nucleo sample_confidence.py:148-158): pTM restricted to RNA tokens with US-align's RNA d0.
+  // Deliberately omitted (`undefined`) when no RNA tokens are present, matching colabfold-js's absent-when-inapplicable
+  // convention rather than upstream's 0.0 placeholder.
+  const rawPtmRna = tmRna !== undefined && isRna !== undefined
+    ? reduceTmScore(tmRna, tokens, (i, j) => selected(i, j) && isRna[i] > 0 && isRna[j] > 0)
+    : undefined;
+  const ptmRna = rawPtmRna !== undefined && Number.isFinite(rawPtmRna) ? rawPtmRna : undefined;
   return {
     ptm: reduceTmScore(tmAdjusted, tokens, selected),
+    ...(ptmRna === undefined ? {} : { ptmRna }),
     iptm: reduceTmScore(tmAdjusted, tokens,
       (i, j) => selected(i, j) && asymId[i] !== asymId[j]),
     // ...and one score per INTERFACE, because the pooled ipTM averages them: an

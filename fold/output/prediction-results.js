@@ -358,6 +358,9 @@ export function confidenceJson(sequence, confidence) {
     result.plddt = Array.from(confidence.plddt);
     result.mean_plddt = confidence.meanPlddt;
     result.ptm = confidence.ptm;
+    if (confidence.ptmRna !== undefined && Number.isFinite(Number(confidence.ptmRna))) {
+      result.ptm_rna = confidence.ptmRna;
+    }
   }
   // 🔴 NaN IS "NOT APPLICABLE" HERE, NOT A MISSING FIELD. AlphaFold 3 reports a
   // monomer's ipTM as NaN - there is no interface to score - and JSON.stringify

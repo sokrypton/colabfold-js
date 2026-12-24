@@ -314,6 +314,19 @@ export const MODEL_BUNDLES = {
     variable: "LOCALFOLD_INCLUDE_MOL1_MODEL",
     load: () => import("./mol1.js"),
   },
+  // Nucleo (`nucleo_post_casp` v1.0.3, Stanford/HHMI/NVIDIA, Apache 2.0): Protenix v1.0.0 backbone
+  // (c_s=384, c_z=128, c_m=64) fine-tuned for RNA & nucleic-acid 3D co-folding.
+  //
+  // 361 tensors at int5 group 32 in 8 shards, 264.4 MiB (max shard 40.5 MiB). Template-free core bundle
+  // (RnaTemplateEmbedder has empty_returns_zero=True -> exact no-op when unconditioned).
+  nucleo1: {
+    model: "nucleo1",
+    noTemplateEmbedder: true,
+    directory: "./model-nucleo1-int5/",
+    release: "nucleo1-int5",
+    variable: "LOCALFOLD_INCLUDE_NUCLEO1_MODEL",
+    load: () => import("./nucleo1.js"),
+  },
   // IntelliFold-2 (intelligenAI, Apache 2.0) - the smallest dialect in the
   // family and the widest bundle.
   //
@@ -459,7 +472,7 @@ export const FOLDING_FAMILIES = Object.entries(MODEL_BUNDLES)
  * is the same mistake one model later.
  */
 export const ALL_ATOM_FAMILIES = ["af3", "openbind0", "opendde", "boltz2",
-                                  "protenix2", "intellifold2", "rosettafold3", "mol1",
+                                  "protenix2", "intellifold2", "rosettafold3", "mol1", "nucleo1",
                                   "ef2-fast-600m", "ef2-fast-300m", "bioemu2"];
 
 /**
@@ -494,7 +507,7 @@ export const SINGLE_SEQUENCE_FAMILIES = ["ef2-fast-600m", "ef2-fast-300m"];
  * itself.
  */
 export const AF3_FAMILIES = ["af3", "openbind0", "opendde", "boltz2", "protenix2",
-                             "intellifold2", "rosettafold3", "mol1"];
+                             "intellifold2", "rosettafold3", "mol1", "nucleo1"];
 
 /**
  * AlphaFold 3-graph models only a native port folds - no WebGPU bundle: Chai-1 (its ESM2 3B tower alone is 2.5 GB as int8) and
@@ -517,7 +530,7 @@ export const NATIVE_AF3_FAMILIES = ["chai1", "opendde_v2"];
  * `test/webgl2-families.test.js` holds this list to the lineage in BOTH directions, so a family that stops (or starts)
  * re-tokenising cannot leave it quietly wrong.
  */
-export const WEBGL2_FAMILIES = ["af3", "openbind0", "boltz2", "protenix2", "intellifold2", "rosettafold3", "mol1"];
+export const WEBGL2_FAMILIES = ["af3", "openbind0", "boltz2", "protenix2", "intellifold2", "rosettafold3", "mol1", "nucleo1"];
 
 /** @typedef {keyof typeof MODEL_BUNDLES} ModelFamily */
 

@@ -478,15 +478,16 @@ export async function warmTrunkPipelines(device, store, tokens, options = {}) {
   // known while the shards are still arriving. Built as the trunk builds it
   // (its four f32 pins, four slots), `compileOnly`. Trunk warms only: a root
   // names another stack.
-  const template = root === undefined
-    ? templateWeights(store, af3Dialect(store), { shapesOnly: true }).then((weights) =>
-      new Af3TemplateEmbedderGpu(device, {
+  const dialect = af3Dialect(store);
+  const template = root === undefined && dialect.noTemplateEmbedder !== true
+    ? templateWeights(store, dialect, { shapesOnly: true }).then((weights) =>
+      weights === null ? undefined : new Af3TemplateEmbedderGpu(device, {
         stagedPrecision: "f32", weightPrecision: "f32", accumulatePrecision: "f32",
         pairMatrixKernels: false,
-      }).run({ tokens, templates: 4 }, weights, af3Dialect(store), { compileOnly: true }))
+      }).run({ tokens, templates: 4 }, weights, dialect, { compileOnly: true }))
     : undefined;
   await Promise.all([
-    new Af3PairformerStackGpu(device, resolved).warm({ tokens }, [sample], af3Dialect(store), run),
+    new Af3PairformerStackGpu(device, resolved).warm({ tokens }, [sample], dialect, run),
     template,
   ]);
 }
@@ -544,7 +545,11 @@ export async function foldBatch(device, batch, weights, options = {}) {
 }
 
 async function foldHolding(device, batch, weights, options, held) {
-  const steps = options.steps ?? 200;
+  const dialect = weights.trunk?.dialect;
+  if (dialect?.noTemplateEmbedder === true && (options.templateSlots?.length ?? 0) > 0) {
+    throw new Error("this model bundle has no template embedder and cannot accept templates");
+  }
+  const steps = options.steps ?? dialect?.defaultSteps ?? 200;
   // 🔴 A LARGE FOLD GIVES ITS WEIGHTS BACK, WHATEVER THE DEVICE'S PRIOR SAYS.
   // Keeping the decoded trunk and sampler weights between folds is a fixed
   // upload saved - and a fixed amount of memory held through the stages where
@@ -721,7 +726,7 @@ async function foldHolding(device, batch, weights, options, held) {
   // 🔴 THE WHOLE TRUNK RUNS AGAIN PER RECYCLE, embedder and all - that is what
   // a recycle IS - so each one costs another full trunk. It is not a cheap
   // refinement pass.
-  const recycles = options.recycles ?? 0;
+  const recycles = options.recycles ?? weights.trunk.dialect.defaultRecycles ?? 0;
   // Reported from the batch the trunk is actually handed, so a future
   // truncation shows up in every run rather than in a fold that is merely
   // disappointing. The page's status line reports the depth that was
@@ -1353,12 +1358,17 @@ async function foldHolding(device, batch, weights, options, held) {
         pseudoBeta[token * 3 + axis] = positions[from + axis];
       }
     }
+    let rnaTokens = 0;
+    if (weights.trunk.dialect?.rnaPtm === true && batch.isRna !== undefined) {
+      for (let t = 0; t < tokens; t += 1) if (seqMask[t] > 0 && batch.isRna[t] > 0) rnaTokens += 1;
+    }
     return new Af3ConfidenceHeadGpu(device, options.confidencePrecision ?? {}).run({
       tokens, dense, seqMask, pair: trunk.pair, single: trunk.single, targetFeat, pseudoBeta,
       // (the chains AF3's interface TM term is keyed on: chain_pair_iptm, chain_ptm - the JOB's chains, in job order:
       // rf3's model asym merges bonded ligand chains into one unit, so a per-chain row is read off outputAsymId, as
       // cuda/af3's confidence head does)
       asymId: batch.outputAsymId ?? batch.asymId,
+      rnaTokens,
       // ...the trunk's own pair, copied on the device rather than uploaded
       // again. Not on OpenDDE's path: its expander has already released it.
       ...(finalPair === undefined || structural !== undefined ? {} : {
@@ -1552,6 +1562,7 @@ async function foldHolding(device, batch, weights, options, held) {
   let meanPlddt;
   let atoms = 0;
   let ptm;
+  let ptmRna;
   let iptm;
   let chainPairIptm;
   let chainPtm;
@@ -1594,8 +1605,9 @@ async function foldHolding(device, batch, weights, options, held) {
       if (scores.tmInterface === undefined) {
         throw new Error("the confidence head returned no interface TM term");
       }
-      ({ ptm, iptm, chainPairIptm, chainPtm, chainIptm } = af3TmScores({
+      ({ ptm, ptmRna, iptm, chainPairIptm, chainPtm, chainIptm } = af3TmScores({
         tmAdjusted: scores.tmAdjusted, tmInterface: scores.tmInterface,
+        tmRna: scores.tmRna, isRna: batch.isRna,
         tokens, asymId, seqMask, frame,
       }));
     }
@@ -1615,7 +1627,7 @@ async function foldHolding(device, batch, weights, options, held) {
   }
 
   return {
-    positions, trunk, targetFeat, scores, ptm, iptm, chainPairIptm,
+    positions, trunk, targetFeat, scores, ptm, ...(ptmRna === undefined ? {} : { ptmRna }), iptm, chainPairIptm,
     // ...and which tokens have a frame: the archive's chain_pair_pae_min takes its rows from these alone
     tokenFrame,
     // Per pass, how far the single and pair moved from the pass before. The

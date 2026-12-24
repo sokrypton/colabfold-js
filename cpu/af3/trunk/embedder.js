@@ -221,11 +221,14 @@ export function embed(input, weights) {
     ? input.templateEmbedding(pair)
     : input.templateEmbedding;
   if (template === undefined) {
-    throw new Error("templateEmbedding is required: AF3's template embedder"
-      + " contributes even with no templates, so omitting it is not the same as"
-      + " passing zeros");
+    if (weights.dialect?.noTemplateEmbedder !== true) {
+      throw new Error("templateEmbedding is required: AF3's template embedder"
+        + " contributes even with no templates, so omitting it is not the same as"
+        + " passing zeros");
+    }
+  } else {
+    for (let index = 0; index < pair.length; index += 1) pair[index] += template[index];
   }
-  for (let index = 0; index < pair.length; index += 1) pair[index] += template[index];
 
   const rows = sequences * tokens;
   // The width is the WEIGHT's, not a constant: boltz2's is 35 and everyone

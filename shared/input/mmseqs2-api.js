@@ -719,7 +719,7 @@ export function singleSequenceA3m(sequences, model) {
     : mergeSearchedChains({ sequences, chainA3ms: sequences.map((sequence) => `>101\n${sequence}\n`), model }).a3m;
 }
 
-export function mergeSearchedChains({ sequences, chainA3ms, pairedA3ms, model }) {
+export function mergeSearchedChains({ sequences, chainA3ms, pairedA3ms, model, anyLetter = false }) {
   const merge = CHAIN_MERGES[model];
   if (merge === undefined) {
     throw new RangeError(`unknown model ${model}:`
@@ -734,10 +734,11 @@ export function mergeSearchedChains({ sequences, chainA3ms, pairedA3ms, model })
   // - after the deduplication below, which AlphaFold's pair_and_merge also runs first - to what is left of 2048.
   // The query is row 0 of both and counts in both, as it does there; the merge then skips each chain's own.
   const crop = graphFamily(model) === "multimer";
+  const parseOpts = anyLetter ? { anyLetter: true } : undefined;
   const pairedFor = (sequence) => (crop ? cropA3mRows(pairedA3ms.get(sequence), MULTIMER_MSA_CROP / 2)
     : pairedA3ms.get(sequence));
   const paired = !hasPairing ? undefined
-    : mergeRowAlignedChainA3ms(sequences.map(pairedFor));
+    : mergeRowAlignedChainA3ms(sequences.map(pairedFor), parseOpts);
 
   // 🔴 AND THE UNPAIRED BLOCK IS DEDUPLICATED AGAINST THE PAIRED ONE FIRST,
   // per chain, before the merge - which is why the merge happens here and not
@@ -746,18 +747,18 @@ export function mergeSearchedChains({ sequences, chainA3ms, pairedA3ms, model })
   // blocks are drawn from the same databases: on the 59-mer homodimer AF3
   // drops every one of the 32 unpaired rows as a duplicate. The blocks share a
   // fixed row budget, so a duplicate evicts a sequence that carried something.
-  const unpairedProfile = merge(chainA3ms);
+  const unpairedProfile = merge(chainA3ms, parseOpts);
   const deduplicated = !hasPairing ? chainA3ms
     : sequences.map((sequence, chain) => deduplicateUnpairedAgainstPaired(
-      chainA3ms[chain], pairedA3ms.get(sequence)));
+      chainA3ms[chain], pairedA3ms.get(sequence), parseOpts));
   const unpaired = merge(!crop ? deduplicated : deduplicated.map((text, chain) => cropA3mRows(text,
-    1 + Math.max(0, MULTIMER_MSA_CROP - (hasPairing ? nonGappedRows(pairedFor(sequences[chain])) : 1)))));
+    1 + Math.max(0, MULTIMER_MSA_CROP - (hasPairing ? nonGappedRows(pairedFor(sequences[chain])) : 1)))), parseOpts);
 
   // What a single-alignment consumer reads: paired rows above unpaired ones,
   // which is the order AlphaFold-Multimer's own merge produces and what
   // ColabFold writes out.
   return {
-    a3m: paired === undefined ? unpaired : concatenateA3mBlocks(paired, unpaired),
+    a3m: paired === undefined ? unpaired : concatenateA3mBlocks(paired, unpaired, parseOpts),
     blocks: { paired: paired ?? null, unpaired, unpairedProfile },
   };
 }

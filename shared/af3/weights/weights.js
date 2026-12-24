@@ -545,6 +545,16 @@ export async function templateWeights(store, dialect = undefined, options = {}) 
   // still has it verified. Demanding the dialect outright broke three CPU
   // tests that had no business carrying one.
   const hasFused = store.manifest?.tensors?.[`${TEMPLATE}/a_proj/weights`] !== undefined;
+  const hasUnfused = store.manifest?.tensors?.[`${TEMPLATE_SINGLE}/query_embedding_norm/scale`] !== undefined;
+  if (!hasFused && !hasUnfused) {
+    if (dialect?.noTemplateEmbedder === false) {
+      throw new Error("this bundle carries no template embedder and its dialect expects one");
+    }
+    return null;
+  }
+  if (dialect?.noTemplateEmbedder === true) {
+    throw new Error("this bundle carries a template embedder and its dialect says noTemplateEmbedder");
+  }
   const fused = dialect?.fusedTemplateEmbedder ?? hasFused;
   if (dialect?.fusedTemplateEmbedder !== undefined && hasFused !== fused) {
     throw new Error(`this bundle ${hasFused ? "carries" : "does not carry"} `

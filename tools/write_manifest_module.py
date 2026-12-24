@@ -178,6 +178,12 @@ BUNDLES = {
         "module": "shared/bundles/manifests/mol1.js",
         "model": "mol1",
     },
+    # Nucleo (nucleo_post_casp v1.0.3, Apache 2.0), core template-free bundle at int5 group 32.
+    "nucleo1": {
+        "export": "model-nucleo1-int5",
+        "module": "shared/bundles/manifests/nucleo1.js",
+        "model": "nucleo1",
+    },
     # IntelliFold-2, whole, at int5 group 32. 612 MiB in twelve shards.
     #
     # 🔴 THE SMALLEST DIALECT IN THE FAMILY AND THE WIDEST BUNDLE. Its module

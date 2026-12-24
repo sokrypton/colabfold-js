@@ -47,7 +47,7 @@ export function binEdges() {
 export function distogramHead(pair, pairMask, tokens, pairChannels, weights,
                               contactClasses) {
   const half = linear(pair, tokens * tokens, pairChannels, NUM_BINS,
-                      weights.halfLogits);
+                      weights.halfLogits, weights.halfLogitsBias ?? null);
   const logits = new Float32Array(tokens * tokens * NUM_BINS);
   for (let i = 0; i < tokens; i += 1) {
     for (let j = 0; j < tokens; j += 1) {
