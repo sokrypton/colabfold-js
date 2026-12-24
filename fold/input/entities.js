@@ -727,19 +727,40 @@ export function entitiesProblem(entities) {
  */
 export function chainIdsByAsym(polymerIds, ligandIds) {
   const ids = [...polymerIds, ...ligandIds];
-  const label = (index) => {
-    let text = "";
-    for (let at = index; at >= 0; at = Math.floor(at / 26) - 1) text = String.fromCharCode(65 + (at % 26)) + text;
-    return text;
-  };
   let next = 0;
   for (let i = 0; i < ids.length; i += 1) {
     if (ids[i] !== "") continue;
     let candidate;
-    do { candidate = label(next); next += 1; } while (ids.includes(candidate));
+    do { candidate = chainLabel(next); next += 1; } while (ids.includes(candidate));
     ids[i] = candidate;
   }
   return ids;
+}
+
+/** A, B, ..., Z, AA, AB, ...: the index-th chain label. */
+function chainLabel(index) {
+  let text = "";
+  for (let at = index; at >= 0; at = Math.floor(at / 26) - 1) text = String.fromCharCode(65 + (at % 26)) + text;
+  return text;
+}
+
+/**
+ * 🔴 A CHAIN APPENDED TO A JOB'S (a command line's --ligands or --smiles) TAKES THE FIRST LABEL NO CHAIN HOLDS, as
+ * chainIdsByAsym names a chain the job leaves unnamed: labelled by its position it could take a job chain's id and be
+ * written into that chain (with the job's protein as B, an appended ATP was written as chain B). No ids (no job): every
+ * chain is labelled by its position, which then collides with nothing - so nothing is appended. colabfold-cpp job.h's
+ * appendChainIds, rule for rule.
+ */
+export function appendChainIds(ids, count) {
+  if (ids.length === 0) return ids;
+  const out = [...ids];
+  let next = 0;
+  for (let k = 0; k < count; k += 1) {
+    let candidate;
+    do { candidate = chainLabel(next); next += 1; } while (out.includes(candidate));
+    out.push(candidate);
+  }
+  return out;
 }
 
 export function expandEntities(entities) {
