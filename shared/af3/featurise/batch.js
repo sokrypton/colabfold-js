@@ -82,6 +82,7 @@ export function af3BatchFromA3m(sequence, alignment, options = {}) {
       ...(options.msaColumnKinds === undefined ? {} : { columnKinds: options.msaColumnKinds }),
       // openbind0's main-MSA cap (msa-features.js capMainMsa), each column's chain from the polymer chains' lengths
       ...(options.mainMsaCap === undefined || options.mainMsaCap === null ? {} : { mainMsaCap: options.mainMsaCap }),
+      ...(options.mainMsaKeepRepeats === true ? { mainMsaKeepRepeats: true } : {}),
       // (protenix and OpenDDE: each protein chain's paired rows in its unpaired MSA, deduplicated - pairedIntoUnpaired)
       ...(options.protenixUnpairedMsa === true ? { protenixUnpairedMsa: true } : {}),
       ...(options.rf3ProfileMsa === true ? { rf3ProfileMsa: true } : {}),

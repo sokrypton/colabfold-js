@@ -121,7 +121,7 @@ const CODES_OF_KIND = { protein: AF3_MSA_CODES, rna: AF3_RNA_MSA_CODES, dna: AF3
  * rows as the first chain's. Protein and RNA chains, as the reference; a DNA chain's rows pass through.
  * `chainOfColumn` names each column's chain; absent, every column is one chain.
  */
-export function capMainMsa(parsed, cap, chainOfColumn, columnKinds) {
+export function capMainMsa(parsed, cap, chainOfColumn, columnKinds, keepRepeats = false) {
   const length = parsed.length ?? parsed.sequences[0].length;
   const ranges = [];
   for (let column = 0; column < length; column += 1) {
@@ -138,6 +138,7 @@ export function capMainMsa(parsed, cap, chainOfColumn, columnKinds) {
       rows.push(one);
     }
     if (!capped) return rows;
+    if (keepRepeats) return rows.slice(0, cap);   // (OpenFold3 0.4.5: no deduplication - 0.5.0 added it)
     const seen = new Set();
     return rows.slice(0, cap).filter((one) => (seen.has(one.sequence) ? false : (seen.add(one.sequence), true)));
   });
@@ -315,7 +316,7 @@ export function af3MsaFromA3m(alignment, options = {}) {
   // here is dense (row k of every chain side by side), so capMainMsa cuts each chain's own columns, caps and
   // deduplicates them, and stacks them again - a chain's own query (row zero) counts as its first row.
   const capped = (parsed) => (parsed === null || !(options.mainMsaCap > 0) ? parsed
-    : capMainMsa(parsed, options.mainMsaCap, options.chainOfColumn, columnKinds));
+    : capMainMsa(parsed, options.mainMsaCap, options.chainOfColumn, columnKinds, options.mainMsaKeepRepeats === true));
   const protenix = (parsed) => (options.protenixUnpairedMsa === true
     ? pairedIntoUnpaired(parsed, parse(texts.paired), options.chainOfColumn, columnKinds) : parsed);
   let unpaired = protenix(capped(parse(texts.unpaired)));

@@ -148,6 +148,7 @@ export const ALPHAFOLD3 = Object.freeze({
   // ...or each chain's own sequences, repeats gone (intellifold2: its boltz-derived msa_valid_depths)
   if2ProfileMsa: false,
   mainMsaCap: null,
+  mainMsaKeepRepeats: false,
   msaDepth: null,   // (the trunk's rows a pass where not AF3's num_msa 1024: OpenDDE's msa_depth)
   // 🔴 THE FUSED EMBEDDER'S FEATURE LAYOUT, for the models that HAVE a fused
   // embedder. protenix2's 108 columns are 39 distogram + 1 pseudo-beta mask +
@@ -462,6 +463,9 @@ export const OPENBIND0 = Object.freeze({
   // 🔴 ITS MAIN MSA IS EACH CHAIN'S FIRST 16384 UNPAIRED ROWS, DEDUPLICATED IGNORING INSERTIONS - profile and
   // deletion mean included (OpenFold3's max_seq_counts colabfold_main; af3-any-model b84aa69). msa-features.js
   mainMsaCap: 16384,
+  // (OpenFold3 0.4.5, the openfold3 checkpoint, keeps repeated main-MSA rows: 0.5.0 added the np.unique;
+  //  colabfold-cpp's openfold3 variant turns it on - this port folds no openfold3)
+  mainMsaKeepRepeats: false,
   msaDepth: null,   // (the trunk's rows a pass where not AF3's num_msa 1024: OpenDDE's msa_depth)
   // 🔴 THE FUSED EMBEDDER'S FEATURE LAYOUT, for the models that HAVE a fused
   // embedder. protenix2's 108 columns are 39 distogram + 1 pseudo-beta mask +
@@ -662,6 +666,7 @@ export const OPENDDE = Object.freeze({
   rf3ProfileMsa: false,
   if2ProfileMsa: false,
   mainMsaCap: null,
+  mainMsaKeepRepeats: false,
   msaDepth: 1280,   // (OpenDDE 1.1.0's msa_depth, config/data.py: 1,280 rows a pass where AF3 reads 1,024)
   // 🔴 THE FUSED EMBEDDER'S FEATURE LAYOUT, for the models that HAVE a fused
   // embedder. protenix2's 108 columns are 39 distogram + 1 pseudo-beta mask +
@@ -993,6 +998,7 @@ export const PROTENIX2 = Object.freeze({
   rf3ProfileMsa: false,
   if2ProfileMsa: false,
   mainMsaCap: null,
+  mainMsaKeepRepeats: false,
   msaDepth: null,   // (the trunk's rows a pass where not AF3's num_msa 1024: OpenDDE's msa_depth)
   // 🔴 THE FUSED EMBEDDER'S FEATURE LAYOUT, for the models that HAVE a fused
   // embedder. protenix2's 108 columns are 39 distogram + 1 pseudo-beta mask +
@@ -1256,6 +1262,7 @@ export const BOLTZ2 = Object.freeze({
   rf3ProfileMsa: false,
   if2ProfileMsa: false,
   mainMsaCap: null,
+  mainMsaKeepRepeats: false,
   msaDepth: 16384,   // (genuine `boltz predict` reads its whole merged MSA, up to const.max_msa_seqs 16,384 - each chain's file capped at --max_msa_seqs 8,192 - every pass: --subsample_msa is is_flag with no default, so click passes False unless it is given, whatever its help text says)
   // 🔴 THE FUSED EMBEDDER'S FEATURE LAYOUT, for the models that HAVE a fused
   // embedder. protenix2's 108 columns are 39 distogram + 1 pseudo-beta mask +
@@ -1395,6 +1402,7 @@ export const INTELLIFOLD2 = Object.freeze({
   rf3ProfileMsa: false,
   if2ProfileMsa: true,
   mainMsaCap: null,
+  mainMsaKeepRepeats: false,
   msaDepth: null,   // (IntelliFold-2 builds a pool of up to 16,384 rows and its MSA embedder reads a random 1,024 of it every pass: randperm(...)[:msa_depth], msa_depth 1024, v2_inference_config.py)
   rosettafold3TemplateFeatures: false,
   templateFeatureMeanOnePass: false,
@@ -1629,6 +1637,7 @@ export const ROSETTAFOLD3 = Object.freeze({
   rf3ProfileMsa: true,
   if2ProfileMsa: false,
   mainMsaCap: null,
+  mainMsaKeepRepeats: false,
   msaDepth: null,   // (the trunk's rows a pass where not AF3's num_msa 1024: OpenDDE's msa_depth)
   rosettafold3TemplateFeatures: true,
   // 🔴 ONE FORWARD OVER THE MEAN OF THE PRESENT TEMPLATES' FEATURES, where
@@ -1794,6 +1803,7 @@ export const CHAI1 = Object.freeze({
   rf3ProfileMsa: false,
   if2ProfileMsa: false,
   mainMsaCap: null,
+  mainMsaKeepRepeats: false,
   msaDepth: null,   // (the trunk's rows a pass where not AF3's num_msa 1024: OpenDDE's msa_depth)
   rosettafold3TemplateFeatures: false,
   templateFeatureMeanOnePass: false,
@@ -2006,6 +2016,7 @@ export function featuriserDialect(dialect) {
     rf3ProfileMsa: dialect.rf3ProfileMsa,
     if2ProfileMsa: dialect.if2ProfileMsa,
     mainMsaCap: dialect.mainMsaCap,
+    mainMsaKeepRepeats: dialect.mainMsaKeepRepeats,
     msaDepth: dialect.msaDepth,
     paddedAtomKeys: dialect.paddedAtomKeys,
     qblockAtomKeys: dialect.qblockAtomKeys,
