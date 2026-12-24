@@ -5,7 +5,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { residuesFromCif } from "../fold/input/template-source.js";
-import { parseCIFPolySeq } from "../shared/input/mmcif-atoms.js";
+import { parseCIFAtoms, parseCIFPolySeq } from "../shared/input/mmcif-atoms.js";
 import { slotCodes, GAP_RESTYPE } from "../webgl/af3/trunk/template.js";
 import { ALPHAFOLD3, BOLTZ2, templatePolicyFor } from "../shared/af3/dialect.js";
 
@@ -82,4 +82,18 @@ test("sequence ids out of range are skipped, not read (colabfold-cpp #136)", () 
   const read = residuesFromCif(far, "A");
   assert.equal(read.residues.length, 2);
   assert.ok(read.residues.every((residue) => Number.isNaN(residue.labelSeq)));
+});
+
+// colabfold-cpp #137: the reader is templates.h's - a quoted value ends at a quote followed by whitespace, so 'C1'' is one
+// value; LOOP_ is a loop in any case; only the first _atom_site loop's first model is read
+test("an mmCIF row read as CIF has it (colabfold-cpp #137)", () => {
+  const cif = "data_t\nLOOP_\n_atom_site.group_PDB\n_atom_site.type_symbol\n_atom_site.label_atom_id\n_atom_site.label_comp_id\n"
+    + "_atom_site.label_asym_id\n_atom_site.label_seq_id\n_atom_site.Cartn_x\n_atom_site.Cartn_y\n_atom_site.Cartn_z\n"
+    + "ATOM N N ALA A 1 0.0 0.0 0.0\nATOM 'C'' CA ALA A 1 1.4 0.0 0.0\nATOM C \"C\" ALA A 1 2.0 1.4 0.0\n#\n"
+    + "loop_\n_atom_site.group_PDB\n_atom_site.label_atom_id\n_atom_site.label_comp_id\n_atom_site.label_asym_id\n"
+    + "_atom_site.label_seq_id\n_atom_site.Cartn_x\n_atom_site.Cartn_y\n_atom_site.Cartn_z\nATOM CA GLY B 1 5 5 5\n#\n";
+  const atoms = parseCIFAtoms(cif);
+  assert.deepEqual(atoms.map((atom) => atom.name), ["N", "CA", "C"]);
+  assert.deepEqual(atoms.map((atom) => atom.element), ["N", "C'", "C"]);
+  assert.ok(atoms.every((atom) => atom.chain === "A" && atom.resName === "ALA"));
 });
