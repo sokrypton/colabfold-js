@@ -1,6 +1,6 @@
 import { describe, expect, it } from "./harness.js";
 import { colabFoldChainTexts, colabFoldComplexProblem } from "../shared/af3/featurise/colabfold-a3m.js";
-import { parseA3m } from "../shared/input/a3m.js";
+import { parseA3m, unixLineEnds } from "../shared/input/a3m.js";
 
 // ColabFold's complex A3M: `#<lengths>\t<copies>`, the paired block from `>101\t102`, then each chain's own rows
 // padded with gaps (colabfold 1.6.3 input.py:51-86). test:featurise holds shared/af3/featurise/colabfold-a3m.js to cf-af3's
@@ -42,6 +42,12 @@ describe("ColabFold complex A3M", () => {
       expect(pairedA3ms.map((one) => parseA3m(one).sequences)).toEqual([
         [A, "ACDEFA", "ACDEFC"], [B, "KLMQ", "KLMA"]]);
     }
+  });
+
+  // (colabfold-cpp #115: behind a "\r" the block markers were not found and the paired rows read as unpaired)
+  it("reads a file saved on Windows as its twin", () => {
+    expect(colabFoldChainTexts(FILE.replaceAll("\n", "\r\n"), [A, B])).toEqual(colabFoldChainTexts(FILE, [A, B]));
+    expect(unixLineEnds(">q\r\nA\rC\r\n")).toBe(">q\nA\rC\n");
   });
 
   it("leaves any other file alone", () => {

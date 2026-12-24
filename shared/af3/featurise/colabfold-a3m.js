@@ -12,7 +12,7 @@
  * the profile. And its `#` line is skipped by `parseA3m`, so the same file over ONE row folded a heterodimer as one
  * fused chain.
  */
-import { parseA3m } from "../../input/a3m.js";
+import { parseA3m, unixLineEnds } from "../../input/a3m.js";
 import { splitMerged } from "./family-msa.js";
 
 /** the first record's aligned sequence (af3_export.h a3mQuery) */
@@ -64,8 +64,11 @@ export function spreadOverCopies(a3ms, held, proteins) {
  * the file has no paired block - or null where it is not a ColabFold complex A3M over more than one chain (the caller
  * reads it as it always has). Mirrors af3_export.h's --a3m branch.
  */
-export function colabFoldComplex(text, proteins) {
-  if (proteins.length < 2 || text[0] !== "#") return null;
+export function colabFoldComplex(original, proteins) {
+  if (proteins.length < 2 || original[0] !== "#") return null;
+  // (a file saved on Windows read as its twin: behind a "\r" its `>101\t102` and `>101` markers were not found and the
+  // paired block was read as unpaired rows - colabfold-cpp #115)
+  const text = unixLineEnds(original);
   const held = colabFoldChains(text, proteins);
   const split = splitColabFoldA3m(text, held);
   const unpaired = spreadOverCopies(split === null ? [text] : split.unpaired, held, proteins);

@@ -58,6 +58,15 @@ const ANY_LETTER = (() => {
   return table;
 })();
 
+/**
+ * An alignment's text with its line ends '\n': a file saved on Windows, its "\r\n" read as "\n" (a lone "\r" kept).
+ * colabfold-cpp ccd.h `readAlignment` (#115) - the readers that split on "\n" and look for markers such as ColabFold's
+ * ">101" did not recognise them behind a "\r", and a stray carriage return became a residue or changed the profile.
+ */
+export function unixLineEnds(text) {
+  return text.includes("\r\n") ? text.replaceAll("\r\n", "\n") : text;
+}
+
 export function parseA3m(text, { anyLetter = false } = {}) {
   const allowed = anyLetter ? ANY_LETTER : ALIGNED_CODE;
   const descriptions = [];
