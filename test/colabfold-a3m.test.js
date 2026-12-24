@@ -34,6 +34,16 @@ describe("ColabFold complex A3M", () => {
     expect(parseA3m(pairedA3ms[2]).query).toBe(B);
   });
 
+  // a file that is all paired block - no ">101" unpaired block - keeps each row with its partner
+  it("keeps a paired-only file's rows paired", () => {
+    const paired = ["#6,4\t1,1", ">101\t102", A + B, ">p1", "ACDEFA" + "KLMQ", ">p2", "ACDEFC" + "KLMA"].join("\n") + "\n";
+    for (const text of [paired, paired.slice(0, -1)]) {
+      const { pairedA3ms } = colabFoldChainTexts(text, [A, B]);
+      expect(pairedA3ms.map((one) => parseA3m(one).sequences)).toEqual([
+        [A, "ACDEFA", "ACDEFC"], [B, "KLMQ", "KLMA"]]);
+    }
+  });
+
   it("leaves any other file alone", () => {
     expect(colabFoldChainTexts(`>q\n${A}${B}\n`, [A, B])).toBe(null);
     expect(colabFoldChainTexts(FILE, [A + B])).toBe(null);

@@ -30,12 +30,16 @@ export function colabFoldChains(text, proteins) {
 
 /**
  * The paired block and one alignment a held chain, or null (and nothing read) for any other file. The chains are the
- * ones its query covers - not the header's lengths, which a trimmed file may keep.
+ * ones its query covers - not the header's lengths, which a trimmed file may keep. A file with no `>101` block is the
+ * paired block alone, each chain's own alignment its query (ColabFold's unserialize_msa reads it so): read as one
+ * unpaired text, each chain's rows were deduplicated apart and the pairing shifted (af3_export.h twin)
  */
-export function splitColabFoldA3m(text, held) {
+export function splitColabFoldA3m(original, held) {
+  const own = original.indexOf("\n>101\n");
+  const text = own >= 0 || original === "" || original.endsWith("\n") ? original : `${original}\n`;
   const header = text.search(/[^#0-9,\t]/);
-  const at = text.indexOf("\n>101\n");
-  if (at < 0 || text[0] !== "#" || text.indexOf("\n>101\t102") !== header) return null;
+  if (text === "" || text[0] !== "#" || text.indexOf("\n>101\t102") !== header) return null;
+  const at = own >= 0 ? own : text.length - 1;
   const query = a3mQuery(text);
   const lengths = [], ids = [];
   for (let c = 0, columns = 0; c < held.length && columns < query.length; c += 1) {
