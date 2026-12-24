@@ -139,7 +139,9 @@ function stereo0DOf(input) {
     const nb = view.atomBonds[i].map((b) => (view.bonds[b].a === i ? view.bonds[b].b : view.bonds[b].a))
       .filter((x) => x < n);
     const total = view.atomBonds[i].length;
-    if (total < 3 || total > 4) continue;
+    // (and three or four heavy neighbours: a chiral secondary phosphine, two and a bracket H, has no entry - colabfold-cpp
+    // #134, inchi_order.h stereo0DOf)
+    if (total < 3 || total > 4 || nb.length < 3 || nb.length > 4) continue;
     const neighbor = nb.length === 3 ? [i, ...nb] : nb;
     const parity = nb.length === 4 ? (tag === 1 ? "even" : "odd") : (tag === 2 ? "even" : "odd");
     out.push({ type: "t", central: i, neighbor, parity });

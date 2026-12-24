@@ -6212,8 +6212,10 @@ function ingestStereo0D(at, stereo0D) {
     const inParity = PARITY_OF[s.parity];
     if (!inParity) continue;
     const nb = s.neighbor;
+    if (nb.length < 4) continue;     // (colabfold-cpp #134: a short list, and a centre out of range, are no entry)
     if (s.type === "t") {
       const a2 = s.central;
+      if (!(a2 >= 0 && a2 < n)) continue;
       let j;
       let kPrev = -1;
       for (j = 0; j < 4; j += 1) {
