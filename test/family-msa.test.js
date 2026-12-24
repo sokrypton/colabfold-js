@@ -85,6 +85,17 @@ test("Protenix-2 (and Mol-1, OpenDDE): ColabFold's paired rows row for row, not 
   /row-aligned/);
 });
 
+test("Protenix-2: an RNA chain's alignment is pooled when it is the only one (colabfold-cpp #131)", () => {
+  const b = toyBatch([5, 5]);
+  b.residueOfToken = Int32Array.from({ length: 10 }, (_, t) => t);
+  b.msa = new Int8Array(10);
+  assert.equal(applyProtenixMsa(b, [{ sequence: "ACDEF", kind: "protein", paired: "", unpaired: "" },
+                                    { sequence: "ACGUA", kind: "rna", paired: "", unpaired: ">q\nACGUA\n>r\nACGUU\n" }]), true);
+  assert.ok(b.msa.length > 10, "the RNA rows reach the MSA");
+  assert.equal(applyProtenixMsa(toyBatch([5, 5]), [{ sequence: "ACDEF", kind: "protein", paired: "", unpaired: "" },
+                                                   { sequence: "ACGUA", kind: "rna", paired: "", unpaired: ">q\nACGUA\n" }]), false);
+});
+
 test("a merged paired block splits back per chain with every row kept (its row index is the key)", () => {
   const [one, two] = splitMerged(">1:q 2:q\nACKL\n>1:a 2:b\nAD--\n", [2, 2], [1, 2], true);
   assert.equal(one, ">q\nAC\n>a\nAD\n");

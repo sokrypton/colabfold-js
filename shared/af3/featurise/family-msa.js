@@ -536,11 +536,12 @@ function pxFeaturize(m, kind) {
 
 /**
  * Replaces the batch's MSA with Protenix's; `chains` one per fold chain: {sequence, kind, paired, unpaired}. False, the
- * batch untouched, when no protein chain has an alignment.
+ * batch untouched, when no protein or RNA chain has an alignment (an RNA chain's alone is pooled too - colabfold-cpp #131).
  */
 export function applyProtenixMsa(b, chains) {
   const T = b.tokens, C = chains.length, RESTYPES = b.profile.length / T;
-  if (!chains.some((c) => c.kind === "protein" && (pxParse(c.unpaired).seqs.length > 1 || pxParse(c.paired).seqs.length > 1))) return false;
+  if (!chains.some((c) => (c.kind === "protein" && (pxParse(c.unpaired).seqs.length > 1 || pxParse(c.paired).seqs.length > 1))
+                          || (c.kind === "rna" && pxParse(c.unpaired).seqs.length > 1))) return false;
   const needPairing = new Set(chains.filter((c) => c.kind === "protein").map((c) => c.sequence)).size > 1;
   const MAX = 16384, MAXP = MAX / 2;
   const up = [], pp = [], prof = [], delMean = [];
