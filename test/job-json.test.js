@@ -9,7 +9,7 @@
  * OUT, with every field-by-field test passing.
  */
 import { describe, expect, it } from "./harness.js";
-import { jobFromJson, jobInputJson, jobRequestJson } from "../fold/input/job-json.js";
+import { jobFromJson, jobInputJson, jobRequestJson, liftJobTemplates } from "../fold/input/job-json.js";
 
 const server = (sequences, extra = {}) => JSON.stringify([{
   name: "j", modelSeeds: ["7"], sequences,
@@ -583,5 +583,22 @@ describe("typed bonds, as colabfold-jax's folding_input reads them", () => {
     expect(() => jobFromJson(typed({ bondedAtomOrders: ["single", "sing"] }))).toThrow(/"single" is not one of sing/);
     expect(() => jobFromJson(typed({ bondedAtomPairs: [[["A", 6, "NZ"], ["C", 2, "PG"]]] })))
       .toThrow(/Invalid residue ID\(s\) in bond - ligand C has 1 residue, not 2/);
+  });
+});
+
+describe("templates lifted out of a job (colabfold-cpp #127)", () => {
+  const withTemplate = (kind, extra) => ({ sequences: [{ [kind]: { id: "A", sequence: "ACGU",
+    templates: [{ mmcif: "data_T\n", ...extra }] } }] });
+  it("lifts a protein chain's only, leaving an RNA chain's for the reader to refuse", () => {
+    const job = withTemplate("rna", {});
+    expect(liftJobTemplates(job)).toEqual([]);
+    expect(job.sequences[0].rna.templates.length).toBe(1);
+    expect(liftJobTemplates(withTemplate("protein", {}))[0][0].chain).toBe(0);
+  });
+  it("refuses an index list that is not whole numbers from 0", () => {
+    for (const [q, t] of [[[-1], [0]], [["x"], [0]], [[0], [1.5]]]) {
+      expect(() => liftJobTemplates(withTemplate("protein", { queryIndices: q, templateIndices: t })))
+        .toThrow(/queryIndices and templateIndices hold whole numbers from 0/);
+    }
   });
 });

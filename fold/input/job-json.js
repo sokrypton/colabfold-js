@@ -653,14 +653,22 @@ export function liftJobTemplates(raw) {
     const [kind, body] = Object.entries(entry)[0] ?? [];
     if (!["protein", "rna", "dna"].includes(kind) || body === undefined) continue;
     const copies = Array.isArray(body.id) ? body.id.length : 1;
+    // 🔴 A PROTEIN CHAIN'S ONLY: an RNA or DNA chain's templates stay on the job, where the reader refuses them by name -
+    // lifted, they were dropped unsaid (colabfold-cpp #127)
+    if (kind !== "protein") { polymerCopy += copies; continue; }
     for (let c = 0; c < copies; c += 1) {
       for (const [k, t] of (Array.isArray(body.templates) ? body.templates : []).slice(0, 4).entries()) {
         if (typeof t.mmcif !== "string") throw new Error(`template ${k} of chain ${polymerCopy}: give the mmCIF inline`);
         const q = t.queryIndices;
         // AlphaFold < 3.0.4's empty map, `templateIndices: null`, reads as [] (alphafold3 2546145)
         const ti = t.templateIndices === null && Array.isArray(q) && q.length === 0 ? [] : t.templateIndices;
-        if ((q === undefined) !== (ti === undefined) || (q && (q.length !== ti.length))) {
+        if ((q === undefined) !== (ti === undefined)
+            || (q !== undefined && (!Array.isArray(q) || !Array.isArray(ti) || q.length !== ti.length))) {
           throw new Error(`template ${k} of chain ${polymerCopy}: queryIndices and templateIndices are two lists of one length`);
+        }
+        // (an index negative, fractional or text is refused, not taken as a number - colabfold-cpp #127)
+        if (q !== undefined && ![...q, ...ti].every((v) => Number.isInteger(v) && v >= 0 && v <= 2147483647)) {
+          throw new Error(`template ${k} of chain ${polymerCopy}: queryIndices and templateIndices hold whole numbers from 0`);
         }
         (lifted[k] ??= []).push({ text: t.mmcif, chain: polymerCopy, label: `job template ${k}`,
                                   ...(q === undefined ? {} : { mapping: q.map((v, i) => [v, ti[i]]) }) });
