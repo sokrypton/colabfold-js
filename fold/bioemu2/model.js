@@ -146,9 +146,14 @@ export async function bioemu2Features(jobJson, { alignment = null, pairedAlignme
                                             ...(maxMsa === null ? {} : { maxMsa }) }) };
 }
 
+const WATERS = new Set(["HOH", "WAT", "DOD", "H2O"]);
+
 /**
  * A starting frame for propagation out of a PDB, in the featuriser's atom order: every atom key (chain, residue,
  * name) must be in the file - a structure from a different job is refused by name rather than read partially.
+ * 🔴 A WATER IS NEVER AN ATOM OF THE INPUT, AND A COORDINATE MUST BE ONE (colabfold-cpp #89): a HOH numbered where a
+ * residue is would lend that residue its oxygen, and a blank or non-numeric field read as 0 or NaN - NaN then spread
+ * over every centred coordinate - so each coordinate read is refused unless it is a finite float.
  */
 export function x0FromPdb(text, atomKeys) {
   const where = new Map();
@@ -156,15 +161,23 @@ export function x0FromPdb(text, atomKeys) {
     if (!line.startsWith("ATOM") && !line.startsWith("HETATM")) continue;
     const alt = line[16];
     if (alt !== " " && alt !== "A" && alt !== undefined) continue;
+    if (WATERS.has(line.slice(17, 20).trim())) continue;
     const key = `${line[21]}|${Number(line.slice(22, 26))}|${line.slice(12, 16).trim()}`;
-    if (!where.has(key)) where.set(key, [Number(line.slice(30, 38)), Number(line.slice(38, 46)), Number(line.slice(46, 54))]);
+    if (!where.has(key)) where.set(key, [line.slice(30, 38), line.slice(38, 46), line.slice(46, 54)]);
   }
   const x0 = new Float32Array(atomKeys.length * 3);
   const missing = [];
   atomKeys.forEach(([chain, residue, name], at) => {
     const xyz = where.get(`${chain}|${residue}|${name}`);
     if (xyz === undefined) { missing.push(`${chain}${residue}:${name}`); return; }
-    x0.set(xyz, at * 3);
+    xyz.forEach((field, axis) => {
+      const s = field.trim();
+      const value = s === "" || /[^0-9+\-.eE]/.test(s) ? NaN : Number(s);
+      if (!Number.isFinite(value) || Math.abs(value) > 3.4028234663852886e38) {
+        throw new Error(`that structure's ${"xyz"[axis]} coordinate for ${chain}${residue}:${name} is not a number`);
+      }
+      x0[at * 3 + axis] = value;
+    });
   });
   if (missing.length > 0) {
     throw new Error(`that structure lacks ${missing.length} atom${missing.length === 1 ? "" : "s"} of this job,`
