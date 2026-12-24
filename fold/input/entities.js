@@ -722,8 +722,9 @@ export function entitiesProblem(entities) {
 /**
  * The chains' ids in asym order: the job's own, and for a chain it names none the first of A, B, ..., Z, AA, ... no
  * other chain holds - what AlphaFold 3 writes, so an output's chains are the input's. colabfold-cpp job.h's
- * chainIdsByAsym, rule for rule; a crosslinker's ligand (added after these) has none, and the writers name it by
- * position as before.
+ * chainIdsByAsym, rule for rule; a crosslinker's ligand (added after these) keeps its place with "", so it takes the
+ * first label no other chain holds rather than none - with ids that are not positional, labelled by its position it
+ * could share a letter with a job chain (colabfold-cpp #126).
  */
 export function chainIdsByAsym(polymerIds, ligandIds) {
   const ids = [...polymerIds, ...ligandIds];
@@ -917,6 +918,7 @@ export function expandEntities(entities) {
       return { asym, residue: side.residue, atom };
     });
     ligandCodes.push(xl.code);
+    ligandIds.push("");
     ends.forEach((residueEnd, k) => bonds.push({ from: residueEnd,
                                                  to: { asym: ligandAsym, residue: 1, atom: xl.attach[k] } }));
   }

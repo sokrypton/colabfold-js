@@ -448,6 +448,12 @@ describe("chain ids (colabfold-cpp job.h chainIdsByAsym)", () => {
     expect(job.entities.some((entity) => "ids" in entity)).toBe(false);
     expect(expandEntities(job.entities).chainIds).toEqual(["A", "E", "B", "Z"]);
   });
+  it("gives a crosslink's bridge ligand the first free letter, not a job chain's (colabfold-cpp #126)", () => {
+    const job = jobFromJson(JSON.stringify({ dialect: "alphafold3", version: 2, name: "t", modelSeeds: [1], sequences: [
+      { protein: { id: "C", sequence: "KACDEFGHIK" } }, { protein: { id: "B", sequence: "KACDEFGHIK" } }] }));
+    const entities = [...job.entities, { type: "crosslink", value: "DSSO: A1 - B1", copies: 1 }];
+    expect(expandEntities(entities).chainIds).toEqual(["C", "B", "A"]);
+  });
   it("reads no letter at a modified base, as AlphaFold 3 writes DI's I", () => {
     const dna = { type: "dna", value: "ACIGT", copies: 1, modifications: [{ position: 3, code: "DI" }] };
     expect(entitiesProblem([dna])).toBe(null);
