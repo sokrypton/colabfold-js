@@ -506,7 +506,8 @@ export function residuesFromCif(text, chain, policy = {}) {
   // selenomethionine out of the middle of a chain, and keeping every one makes
   // the waters into residues.
   // (and a modified amino acid - its CCD parent standard - in the polymer: see keepsHetero in template-input.js)
-  const labelled = (atom) => Number.isInteger(atom.labelSeq);
+  // (a label position is a whole number within int32 - colabfold-cpp #136 - and may be 0 or below, as AlphaFold 3 counts it)
+  const labelled = (atom) => Number.isInteger(atom.labelSeq) && Math.abs(atom.labelSeq) < 2147483647;
   const parsed = parseCIFAtoms(text);
   // (AF3 counts unresolved residues only where the file lists its sequence; otherwise a chain's i-th residue is its
   // number i - colabfold-cpp 2580d57, alphafold3 structure/parsing.py:1212-1225)
@@ -521,8 +522,7 @@ export function residuesFromCif(text, chain, policy = {}) {
     }
   }
   const atoms = parsed.filter((atom) =>
-    (!atom.hetero || atom.resName === "MSE" || (keepsHetero(atom.resName) && atom.labelSeq !== undefined
-                                               && Number.isInteger(atom.labelSeq)))
+    (!atom.hetero || atom.resName === "MSE" || (keepsHetero(atom.resName) && labelled(atom)))
     && Number.isFinite(atom.x));
   // (an atom at occupancy 0 is still a template atom, as AlphaFold 3 has it - its template atom mask is 1 for every atom
   // present - and occupancy only chooses between alternate locations; colabfold-cpp#3, twin of templates.h)
@@ -539,7 +539,8 @@ export function residuesFromCif(text, chain, policy = {}) {
     if (!byNumber.has(number)) {
       const residue = {
         number,
-        labelSeq: atom.labelSeq,
+        // (none - NaN - unless it is a label position, as templates.h's hasLabel)
+        labelSeq: labelled(atom) ? atom.labelSeq : NaN,
         code: residueCode(atom.resName),
         resName: atom.resName,
         atoms: new Map(),

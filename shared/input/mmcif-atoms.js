@@ -95,7 +95,7 @@ export function parseCIFAtoms(text) {
  * `_entity_poly_seq`: each entity's whole sequence, unresolved residues included - {entity: [[num, monId]]}, the first
  * monomer where a position is heterogeneous. AlphaFold 3's template reader takes this sequence, not only the residues the
  * structure has atoms for (fold/input/template-source.js residuesFromCif, policy.wholeSequence); cpp templates.h parseCifPolySeq
- * is its twin.
+ * is its twin. A `num` that is not a whole number from 1 within int32 is skipped (colabfold-cpp #136).
  * @returns {Map<string, Array<[number, string]>>}
  */
 export function parseCIFPolySeq(text) {
@@ -120,6 +120,7 @@ export function parseCIFPolySeq(text) {
       const row = line.match(/'[^']*'|"[^"]*"|\S+/g);
       if (!row || row.length < columns.length) continue;
       const num = parseInt(row[cn], 10);
+      if (!Number.isFinite(num) || num < 1 || num > 2147483647) continue;     // (colabfold-cpp #136)
       if (seen.has(`${row[ce]} ${num}`)) continue;
       seen.add(`${row[ce]} ${num}`);
       if (!out.has(row[ce])) out.set(row[ce], []);

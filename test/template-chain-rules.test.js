@@ -65,3 +65,21 @@ test("a chain a template does not cover: zeros for AF3, the gap where the family
   const partial = { ...template, aatype: [0, GAP_RESTYPE, GAP_RESTYPE, GAP_RESTYPE] };
   assert.deepEqual(Array.from(slotCodes({ ...input, template: partial })), [0, GAP_RESTYPE, 0, 0]);
 });
+
+// colabfold-cpp #136: a poly_seq num that is not a whole number from 1 within int32 is skipped, and a label_seq_id past
+// int32 is no label position (cpp template_seqid_ub_test.cpp, cases 1 and 2)
+test("sequence ids out of range are skipped, not read (colabfold-cpp #136)", () => {
+  const atom = (name, comp, seq, x) => `ATOM ${name} ${comp} A 1 ${seq} ${x} 0.0 0.0`;
+  const head = "loop_\n_atom_site.group_PDB\n_atom_site.label_atom_id\n_atom_site.label_comp_id\n_atom_site.label_asym_id\n"
+    + "_atom_site.label_entity_id\n_atom_site.label_seq_id\n_atom_site.Cartn_x\n_atom_site.Cartn_y\n_atom_site.Cartn_z\n";
+  const polySeq = "data_t1\nloop_\n_entity_poly_seq.entity_id\n_entity_poly_seq.num\n_entity_poly_seq.mon_id\n"
+    + "1 ? TRP\n1 3000000000 TYR\n1 0 PHE\n1 1 ALA\n1 2 GLY\n#\n" + head
+    + [atom("N", "ALA", 1, 0), atom("CA", "ALA", 1, 1.4), atom("C", "ALA", 1, 2),
+       atom("N", "GLY", 2, 3.3), atom("CA", "GLY", 2, 4), atom("C", "GLY", 2, 5.4)].join("\n") + "\n#\n";
+  assert.deepEqual(parseCIFPolySeq(polySeq).get("1"), [[1, "ALA"], [2, "GLY"]]);
+  assert.equal(residuesFromCif(polySeq, "A", templatePolicyFor(ALPHAFOLD3)).sequence, "AG");
+  const far = "data_t2\n" + head + [atom("CA", "ALA", 3000000000, 0), atom("CA", "GLY", -2147483648, 1)].join("\n") + "\n#\n";
+  const read = residuesFromCif(far, "A");
+  assert.equal(read.residues.length, 2);
+  assert.ok(read.residues.every((residue) => Number.isNaN(residue.labelSeq)));
+});
