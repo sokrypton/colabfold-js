@@ -1373,6 +1373,11 @@ export function featuriseProtein(sequence, options = {}) {
     const where = `bond ${index + 1}`;
     // (resolved first, whichever way the rule goes: an endpoint this batch does not have is refused by name)
     const from = tokenOfEndpoint(bond.from, `${where} from`), to = tokenOfEndpoint(bond.to, `${where} to`);
+    // openbind0: OpenFold3 drops a bond to a metal before tokenising, and its token bonds join atomised tokens alone
+    // (cleanup.py filter_fully_atomized_bonds) - so a declared bond to a metal atom is no token bond, as the residue it
+    // names stays one token (above). Kept, it collapsed a calcium-bonded Asp onto itself (featurise.h)
+    if (options.atomizedBackboneBonds === "both"
+        && ((isLigandEnd(bond.from) && !nonMetal(bond.from)) || (isLigandEnd(bond.to) && !nonMetal(bond.to)))) continue;
     if (declaredBondMatrix !== undefined) declaredBondMatrix[from * tokens + to] = 1;
     const fromLigand = isLigandEnd(bond.from), toLigand = isLigandEnd(bond.to);
     let added;

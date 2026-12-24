@@ -412,3 +412,18 @@ it("IntelliFold2 reads explicit polymer links like Boltz-2", () => {
     assert.equal(matrix("alphafold3"), undefined);
   }
 });
+
+it("OpenBind-0 carries no token bond to a metal, and keeps the residue one token", () => {
+  // OpenFold3 drops a bond to a metal before tokenising and joins atomised tokens alone (cleanup.py
+  // filter_fully_atomized_bonds); kept, the bond collapsed onto the Asp's own token. AlphaFold 3 keeps it
+  const calcium = { code: "CA", atoms: [{ name: "CA", element: 20, charge: 2, x: 0, y: 0, z: 0 }], bonds: [] };
+  const bonds = [{ from: { asym: 0, residue: 3, atom: "OD1" }, to: { asym: 1, residue: 1, atom: "CA" } }];
+  const batch = (name) => af3BatchFromA3m("GWDTE", null, {
+    ...featuriserDialect(dialectFor(name)), ligands: [calcium], bonds }).batch;
+  const openbind = batch("openbind0");
+  assert.equal(openbind.tokens, 6);
+  assert.ok(openbind.bondMatrix === undefined || openbind.bondMatrix.every((value) => value === 0));
+  const af3 = batch("alphafold3");
+  assert.equal(af3.tokens, 6);
+  assert.equal(af3.bondMatrix[2 * 6 + 5], 1);
+});
