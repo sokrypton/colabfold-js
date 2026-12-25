@@ -68,6 +68,7 @@ import { Af3DiffusionHeadGpu } from "./diffusion/diffusion-head.js";
  * keeps saying so.
  */
 import { ALPHAFOLD3 } from "../../shared/af3/dialect.js";
+import { isNucleicOf, unknownMaskedTokens } from "../../shared/af3/featurise/template-input.js";
 import { chiralCentres } from "../../shared/af3/featurise/template-features.js";
 import { keepResidentAffordable } from "../runtime/device-memory.js";
 import { deviceDerivationsAllowed } from "../runtime/device-profile.js";
@@ -1061,6 +1062,8 @@ async function foldHolding(device, batch, weights, options, held) {
       // handing over a residue-indexed array would put a template's geometry
       // one place to the left of everything after the first ligand.
       templateSlots: options.templateSlots,
+      ...(weights.trunk.dialect?.unknownMasked === true
+        ? { unknownMasked: unknownMaskedTokens(batch), isNucleic: isNucleicOf(batch) } : {}),
       pairMask, seqMask, previousPair, previousSingle,
       // 🔴 WHAT EACH TOKEN IS, so the distogram head can say what a contact
       // means for it. Eight angstroms is a pseudo-beta convention and AF3

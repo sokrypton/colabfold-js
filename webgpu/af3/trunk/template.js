@@ -89,7 +89,9 @@ const FUSED_ORDER = [
 const TEMPLATE_EMBED_ROWS = 4;
 
 import { fusedTemplateFeatures, emptyTemplateColumns, SPARSE_PAD, sparseTemplateFeatures, fusedTemplateFeaturesSparse } from "../../../shared/af3/featurise/template-fused-features.js";
-import { geometrySlot, protenixSlotPadding } from "../../../shared/af3/featurise/template-input.js";
+import {
+  geometrySlot, maskUnknownTemplateSlot, protenixSlotPadding,
+} from "../../../shared/af3/featurise/template-input.js";
 import { templatePolicyFor } from "../../../shared/af3/dialect.js";
 export { fusedTemplateFeatures, emptyTemplateColumns, SPARSE_PAD, sparseTemplateFeatures, fusedTemplateFeaturesSparse } from "../../../shared/af3/featurise/template-fused-features.js";
 
@@ -488,6 +490,10 @@ export class Af3TemplateEmbedderGpu {
       let at = 0;
       slots = given.map((one) => (one === undefined || one === null ? one : padded[at++]));
     }
+    if (dialect?.unknownMasked === true && input.unknownMasked?.length > 0) {
+      slots = slots.map((one) => (one === undefined || one === null
+        ? one : maskUnknownTemplateSlot(one, input.unknownMasked, input.isNucleic)));
+    }
     if (slots.length > templates) {
       throw new RangeError(`${slots.length} templates for ${templates} slots`);
     }
@@ -736,6 +742,9 @@ export class Af3TemplateEmbedderGpu {
       // (openbind0: every empty slot GAP, not the first alone - templateGapWhereNoAtoms)
       if (emptySlots > 0 && dialect.templateGapWhereNoAtoms === true) {
         passes.push({ template: undefined, repeat: emptySlots, emptyAatype: 21 });
+      } else if (emptySlots > 0 && emptySlots === templates && dialect.emptyTemplateGapAll === true) {
+        // (opendde_v2: no template at all -> every empty slot carries GAP)
+        passes.push({ template: undefined, repeat: emptySlots, emptyAatype: 21 });
       } else if (emptySlots > 0 && gap !== null
                  && (emptySlots === templates || dialect.protenixTemplateSlots !== true)) {
         // (Protenix: the GAP slot only with no template at all - after a template, zero slots; protenixSlotPadding)
@@ -755,7 +764,11 @@ export class Af3TemplateEmbedderGpu {
         // nothing - that is half of why an empty slot is not a no-op - and
         // WHICH row is the dialect's. See the note on `gap` above.
         const aatypeData = new Int32Array(tokens).fill(emptyAatype ?? 0);
-        if (template !== undefined && template !== null) {
+        if (template === undefined || template === null) {
+          if (dialect.unknownMasked === true && input.unknownMasked) {
+            for (const t of input.unknownMasked) if (!input.isNucleic?.[t]) aatypeData[t] = 20;
+          }
+        } else {
           // (openbind0: a token the template has no atoms for reads GAP - templateGapWhereNoAtoms)
           const dense = template.atomMask.length / tokens;
           const uncovered = (t) => {

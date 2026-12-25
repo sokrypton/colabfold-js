@@ -29,6 +29,9 @@
  */
 import { templatePolicyFor } from "../../../shared/af3/dialect.js";
 import {
+  geometrySlot, maskUnknownTemplateSlot, protenixSlotPadding,
+} from "../../../shared/af3/featurise/template-input.js";
+import {
   gridSelfAttention, layerNorm, linear, transition, triangleMultiplication,
 } from "./pairformer.js";
 import {
@@ -225,7 +228,18 @@ export function templateEmbedding(input, weights, dialect) {
   const CHANNELS = stackChannels(weights);
   const { tokens, pair, pairMask, templates } = input;
   const pairs = tokens * tokens;
-  const slots = input.slots ?? [];
+  // (Protenix, Mol-1, OpenDDE: each chain padded with zero slots after its templates - protenixSlotPadding)
+  const given = input.slots ?? [];
+  let slots = given;
+  if (dialect?.protenixTemplateSlots === true && input.asymId !== undefined) {
+    const padded = protenixSlotPadding(given.filter((one) => one !== undefined && one !== null), input.asymId);
+    let at = 0;
+    slots = given.map((one) => (one === undefined || one === null ? one : padded[at++]));
+  }
+  if (dialect?.unknownMasked === true && input.unknownMasked?.length > 0) {
+    slots = slots.map((one) => (one === undefined || one === null
+      ? one : maskUnknownTemplateSlot(one, input.unknownMasked, input.isNucleic)));
+  }
   if (slots.length > templates) {
     throw new RangeError(`${slots.length} templates for ${templates} slots`);
   }
@@ -298,16 +312,37 @@ export function templateEmbedding(input, weights, dialect) {
     // featuriser's "one empty template" is the first unoccupied one.
     const firstEmpty = slots.filter(Boolean).length;
     // (openbind0: every empty slot GAP, and a real template's tokens without atoms - templateGapWhereNoAtoms)
+    // (opendde_v2: with no template at all, every empty slot GAP - emptyTemplateGapAll)
+    // (Protenix: the GAP slot only with no template at all - after a template, zero slots; protenixSlotPadding)
     const gapWhereNoAtoms = dialect?.templateGapWhereNoAtoms === true;
-    const emptyCode = gapWhereNoAtoms ? 21 : gap !== null && slot === firstEmpty ? gap : 0;
-    const dense = template ? template.atomMask.length / tokens : 0;
-    const uncovered = (token) => {
-      for (let a = 0; a < dense; a += 1) if (template.atomMask[token * dense + a] > 0) return false;
-      return true;
-    };
+    const emptyCode = gapWhereNoAtoms || (dialect?.emptyTemplateGapAll === true && firstEmpty === 0)
+      ? 21
+      : (gap !== null && slot === firstEmpty && (firstEmpty === 0 || dialect?.protenixTemplateSlots !== true) ? gap : 0);
+    const codes = new Int32Array(tokens);
+    if (template === undefined || template === null) {
+      codes.fill(emptyCode);
+      if (dialect?.unknownMasked === true && input.unknownMasked) {
+        for (const t of input.unknownMasked) if (!input.isNucleic?.[t]) codes[t] = 20;
+      }
+    } else {
+      const dense = template.atomMask.length / tokens;
+      const uncovered = (token) => {
+        for (let a = 0; a < dense; a += 1) if (template.atomMask[token * dense + a] > 0) return false;
+        return true;
+      };
+      for (let token = 0; token < tokens; token += 1) {
+        codes[token] = gapWhereNoAtoms && uncovered(token) ? 21 : template.aatype[token];
+      }
+      // (AF3: a chain this template does not cover reads zeros, not the gap - unless templateUncoveredChainGap is on)
+      if (dialect?.templateUncoveredChainGap !== true && input.asymId !== undefined) {
+        const coveredChains = new Set();
+        for (let token = 0; token < tokens; token += 1) if (template.aatype[token] !== 21) coveredChains.add(input.asymId[token]);
+        for (let token = 0; token < tokens; token += 1) if (!coveredChains.has(input.asymId[token])) codes[token] = 0;
+      }
+    }
     const oneHot = new Float32Array(tokens * RESTYPES);
     for (let token = 0; token < tokens; token += 1) {
-      const code = template ? (gapWhereNoAtoms && uncovered(token) ? 21 : template.aatype[token]) : emptyCode;
+      const code = codes[token];
       if (code >= 0 && code < RESTYPES) oneHot[token * RESTYPES + code] = 1;
     }
     const row = linear(oneHot, tokens, RESTYPES, CHANNELS,
@@ -331,8 +366,9 @@ export function templateEmbedding(input, weights, dialect) {
     // themselves two of the features - so an empty slot skips the work rather
     // than computing zeros.
     if (template !== undefined && template !== null) {
-      const geometry = templateGeometry(template, chainMaskFor(template), tokens,
-        undefined, templatePolicyFor(dialect));
+      const policy = templatePolicyFor(dialect);
+      const geometry = templateGeometry(geometrySlot(template, policy), chainMaskFor(template), tokens,
+        undefined, policy);
       for (let index = 0; index < pairs; index += 1) {
         const base = index * CHANNELS;
         for (let bin = 0; bin < DGRAM_BINS; bin += 1) {

@@ -44,7 +44,7 @@
  * went unnoticed because every check had a ONE-CHAIN query, where all-ones and
  * per-chain are the same array."
  */
-import { geometrySlot } from "../../../shared/af3/featurise/template-input.js";
+import { geometrySlot, maskUnknownTemplateSlot } from "../../../shared/af3/featurise/template-input.js";
 import { ONE_TARGET, PRELUDE, sized, memoSource } from "../../runtime/execution.js";
 import { drain } from "../../runtime/steps.js";
 import { add, relu, scale } from "../../runtime/elementwise.js";
@@ -173,19 +173,26 @@ export function slotCodes(input) {
     // 🔴 THE FIRST EMPTY SLOT, NOT SLOT ZERO: "with a real template in slot 0
     // the featuriser's 'one empty template' is the first unoccupied one".
     const gap = input.emptyTemplateAatype ?? null;
+    // (opendde_v2: with no template at all, every empty slot carries GAP - emptyTemplateGapAll)
     // (Protenix's per-chain padding: the GAP slot only when no slot has a template - protenixSlotPadding)
-    const code = input.templateGapWhereNoAtoms === true
+    const code = input.templateGapWhereNoAtoms === true || (input.emptyTemplateGapAll === true && firstEmpty === 0)
       ? GAP_RESTYPE
       : (gap !== null && slot === firstEmpty && (firstEmpty === 0 || input.protenixTemplateSlots !== true) ? gap : 0);
-    return out.fill(code);
+    out.fill(code);
+    if (input.unknownMasked) {
+      for (const t of input.unknownMasked) if (!input.isNucleic?.[t]) out[t] = 20;
+    }
+    return out;
   }
-  const dense = template.atomMask.length / tokens;
+  const masked = input.unknownMasked?.length > 0
+    ? maskUnknownTemplateSlot(template, input.unknownMasked, input.isNucleic) : template;
+  const dense = masked.atomMask.length / tokens;
   for (let token = 0; token < tokens; token += 1) {
-    let code = template.aatype[token];
+    let code = masked.aatype[token];
     if (input.templateGapWhereNoAtoms === true) {
       let covered = false;
       for (let atom = 0; atom < dense; atom += 1) {
-        if (template.atomMask[token * dense + atom] > 0) { covered = true; break; }
+        if (masked.atomMask[token * dense + atom] > 0) { covered = true; break; }
       }
       if (!covered) code = GAP_RESTYPE;
     }
@@ -195,7 +202,7 @@ export function slotCodes(input) {
   // templateUncoveredChainGap; webgpu/af3/trunk/template.js and cpp af3_export.h are its twins)
   if (input.templateUncoveredChainGap !== true && input.asymId !== undefined) {
     const coveredChains = new Set();
-    for (let token = 0; token < tokens; token += 1) if (template.aatype[token] !== GAP_RESTYPE) coveredChains.add(input.asymId[token]);
+    for (let token = 0; token < tokens; token += 1) if (masked.aatype[token] !== GAP_RESTYPE) coveredChains.add(input.asymId[token]);
     for (let token = 0; token < tokens; token += 1) if (!coveredChains.has(input.asymId[token])) out[token] = 0;
   }
   return out;
@@ -211,8 +218,10 @@ export function slotCodes(input) {
  * of the features".
  */
 export function slotGeometry(input) {
-  const { template, tokens } = input;
-  if (template === undefined || template === null) return undefined;
+  const { tokens } = input;
+  if (input.template === undefined || input.template === null) return undefined;
+  const template = input.unknownMasked?.length > 0
+    ? maskUnknownTemplateSlot(input.template, input.unknownMasked, input.isNucleic) : input.template;
   const chainMask = input.multichainMask2d ?? (() => {
     if (input.asymId === undefined) {
       throw new Error(

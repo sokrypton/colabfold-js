@@ -447,6 +447,55 @@ export function protenixSlotPadding(slots, asymId) {
   });
 }
 
+/**
+ * OpenDDE-v2 masked design positions (`dialect.unknownMasked`): protein, RNA or DNA tokens whose
+ * residue is the unknown one (UNK 20, N/DN 30), excluding ligands, modified residues, and padded
+ * tokens (colabfold-cpp af3_export.h unknownMaskedTokens).
+ *
+ * @param {{tokens?: number, aatype: ArrayLike<number>, isLigand: ArrayLike<number>,
+ *   isModified: ArrayLike<number>, isRna: ArrayLike<number>, isDna: ArrayLike<number>,
+ *   seqMask: ArrayLike<number>}} batch
+ * @returns {number[]}
+ */
+export function unknownMaskedTokens(batch) {
+  const tokens = batch.tokens ?? batch.aatype.length;
+  const out = [];
+  for (let t = 0; t < tokens; t += 1) {
+    if (batch.isLigand[t] || batch.isModified[t] || batch.seqMask[t] === 0) continue;
+    const nucleic = Boolean(batch.isRna[t] || batch.isDna[t]);
+    if (nucleic ? batch.aatype[t] === 30 : batch.aatype[t] === 20) out.push(t);
+  }
+  return out;
+}
+
+/** Per-token nucleic flag (`isRna[t] || isDna[t]`), paired with `unknownMaskedTokens`. */
+export function isNucleicOf(batch) {
+  const tokens = batch.tokens ?? batch.aatype.length;
+  const out = new Uint8Array(tokens);
+  for (let t = 0; t < tokens; t += 1) if (batch.isRna[t] || batch.isDna[t]) out[t] = 1;
+  return out;
+}
+
+/**
+ * OpenDDE-v2 template sanitisation at masked design positions (`dialect.unknownMasked`): clears
+ * every template atom at each masked token, and sets non-nucleic (protein) masked tokens' restype
+ * to UNK (20) (colabfold-cpp af3_export.h:350-356). Returns a new slot when masked is non-empty.
+ */
+export function maskUnknownTemplateSlot(slot, masked, isNucleic) {
+  if (!masked || masked.length === 0) return slot;
+  const tokens = slot.aatype.length;
+  const dense = slot.atomMask.length / tokens;
+  const aatype = Int32Array.from(slot.aatype);
+  const atomMask = Float32Array.from(slot.atomMask);
+  const atomPositions = Float32Array.from(slot.atomPositions);
+  for (const t of masked) {
+    atomMask.fill(0, t * dense, (t + 1) * dense);
+    atomPositions.fill(0, t * dense * 3, (t + 1) * dense * 3);
+    if (!isNucleic?.[t]) aatype[t] = 20;
+  }
+  return { ...slot, aatype, atomMask, atomPositions };
+}
+
 export function mergeTemplateSlots(slots) {
   if (slots.length === 0) throw new Error("no template slots to merge");
   if (slots.length === 1) return slots[0];

@@ -64,7 +64,9 @@ import { mcDropoutApplies, mcDropoutKey, mcDropoutThreshold, markPairedCodes } f
 import { chiralCentres, coverageOf, multichainMaskFor } from "../../../shared/af3/featurise/template-features.js";
 import { boltz2ContactTable } from "../../../shared/af3/featurise/constraints.js";
 import { fusedTemplateFeatures } from "../../../shared/af3/featurise/template-fused-features.js";
-import { protenixSlotPadding } from "../../../shared/af3/featurise/template-input.js";
+import {
+  isNucleicOf, maskUnknownTemplateSlot, protenixSlotPadding, unknownMaskedTokens,
+} from "../../../shared/af3/featurise/template-input.js";
 import { templatePolicyFor } from "../../../shared/af3/dialect.js";
 import { Execution, memoSource } from "../../runtime/execution.js";
 import { atomCrossAttentionEncoder } from "../diffusion/atom-encoder.js";
@@ -802,16 +804,30 @@ export function* foldAf3Steps(execution, call) {
 
   // The template slots, built once: they do not depend on the pass.
   // (Protenix, Mol-1, OpenDDE: each chain padded with zero slots after its templates - protenixSlotPadding)
-  const templateSlots = weights.dialect?.protenixTemplateSlots === true && call.templateSlots !== undefined
-    ? protenixSlotPadding(call.templateSlots, batch.asymId) : call.templateSlots;
+  const unknownMasked = weights.dialect?.unknownMasked === true ? unknownMaskedTokens(batch) : undefined;
+  const isNucleic = unknownMasked?.length > 0 ? isNucleicOf(batch) : undefined;
+  let templateSlots = call.templateSlots;
+  if (weights.dialect?.protenixTemplateSlots === true && templateSlots !== undefined) {
+    const padded = protenixSlotPadding(templateSlots.filter((one) => one !== undefined && one !== null), batch.asymId);
+    let at = 0;
+    templateSlots = templateSlots.map((one) => (one === undefined || one === null ? one : padded[at++]));
+  }
+  if (unknownMasked?.length > 0 && templateSlots !== undefined) {
+    templateSlots = templateSlots.map((one) => (one === undefined || one === null
+      ? one : maskUnknownTemplateSlot(one, unknownMasked, isNucleic)));
+  }
+  const firstEmpty = templateSlots?.filter(Boolean).length ?? 0;
   const slotInput = (slot) => ({
     template: templateSlots?.[slot] ?? null,
-    tokens, slot, firstEmpty: call.templateSlots?.length ?? 0,
+    tokens, slot, firstEmpty,
     asymId: batch.asymId,
     emptyTemplateAatype: weights.dialect?.emptyTemplateAatype ?? null,
+    emptyTemplateGapAll: weights.dialect?.emptyTemplateGapAll === true,
     templateGapWhereNoAtoms: weights.dialect?.templateGapWhereNoAtoms === true,
     templateUncoveredChainGap: weights.dialect?.templateUncoveredChainGap === true,
     protenixTemplateSlots: weights.dialect?.protenixTemplateSlots === true,
+    unknownMasked,
+    isNucleic,
     policy: templatePolicyFor(weights.dialect),
   });
   const hostCodes = Array.from({ length: templates }, (_, slot) => slotCodes(slotInput(slot)));

@@ -10,6 +10,33 @@ import { featuriseProtein } from "./featurise.js";
 import { applyChaiMsa, chaiTables } from "./chai-msa.js";
 import { applyBoltzMsa, applyProtenixMsa, applyRf3Msa, boltzChainMsa, perChainTexts, rf3ModificationKeys } from "./family-msa.js";
 import { applyConstraints } from "./constraints.js";
+import { unknownMaskedTokens } from "./template-input.js";
+
+/**
+ * OpenDDE-v2 (`dialect.unknownMasked`): clear MSA identity at masked unknown polymer tokens
+ * (colabfold-cpp af3_export.h clearUnknownMsa): every row GAP (21) except the query row, which
+ * keeps its unknown code; profile rebuilt from that column weighted by msaMask; deletions zeroed.
+ */
+function clearUnknownMsa(batch, masked) {
+  if (masked.length === 0) return;
+  const tokens = batch.tokens;
+  const depth = batch.msa.length / tokens;
+  const width = batch.profile.length / tokens;
+  for (const t of masked) {
+    const count = new Float32Array(width);
+    let weight = 0;
+    for (let row = 0; row < depth; row += 1) {
+      const at = row * tokens + t;
+      const code = row === 0 ? batch.aatype[t] : 21;
+      batch.msa[at] = code;
+      batch.deletionMatrix[at] = 0;
+      if (batch.msaMask[at]) { count[code] += 1; weight += 1; }
+    }
+    const inv = 1 / Math.max(weight, 1);
+    for (let k = 0; k < width; k += 1) batch.profile[t * width + k] = count[k] * inv;
+    batch.deletionMean[t] = 0;
+  }
+}
 
 /**
  * A sequence plus an A3M, as the batch AF3's graph is actually fed.
@@ -95,11 +122,29 @@ export function af3BatchFromA3m(sequence, alignment, options = {}) {
         || (options.chainKinds?.[index] ?? "protein") === "protein" ? Array(chain.length).fill(index) : [])),
     });
   // (UNK on an X, as a job made from an mmCIF may list it, modifies nothing: the labs' code reads it as the plain X -
-  // unless a bond names its CB or CG, which an X may lack; colabfold-cpp af02576)
+  // unless a bond names its CB or CG, which an X may lack; keeping UNK on opendde_v2 would atomise X and skip masking)
   const modifications = options.modifications?.filter((mod) => !(
     mod.code === "UNK" && sequence.split(":").filter((chain) => chain !== "")[mod.chain]?.[mod.position - 1] === "X"
     && !(options.bonds ?? []).some((bond) => [bond.from, bond.to].some((end) =>
       end.asym === mod.chain && end.residue === mod.position && (end.atom === "CB" || end.atom === "CG")))));
+  // opendde_v2: OpenDDE 2.0.0 tokenises a free UNK, N or DN as one masked design position (UNK's backbone alone, a
+  // nucleotide without its OP3) - refused rather than folded with 1.1.0's atoms (colabfold-cpp af3_export.h:1051)
+  if (options.unknownMasked === true && options.ccdRestype === true) {
+    const polymerCount = sequence.split(":").filter((chain) => chain !== "").length;
+    const ligands = options.ligands ?? [];
+    const bonds = options.bonds ?? [];
+    for (let k = 0; k < ligands.length; k += 1) {
+      const ligand = ligands[k];
+      if ((ligand.residues?.length ?? 0) > 0 || Boolean(ligand.smiles)
+          || (ligand.code !== "UNK" && ligand.code !== "N" && ligand.code !== "DN")) continue;
+      const asym = polymerCount + k;
+      const bonded = bonds.some((bond) => bond.from.asym === asym || bond.to.asym === asym);
+      if (!bonded) {
+        throw new Error(`opendde_v2 takes no free ${ligand.code} ligand yet: OpenDDE 2.0.0 makes it a masked`
+          + " design position, which is not written");
+      }
+    }
+  }
   const batch = featuriseProtein(sequence, {
     // (boltz2, intellifold2: a SMILES ligand's atoms named element + RDKit canonical rank - canon-rank.js)
     ...(options.ligands === undefined ? {} : { ligands: options.canonicalSmilesNames === true
@@ -278,6 +323,8 @@ export function af3BatchFromA3m(sequence, alignment, options = {}) {
       batch.profile[token * width + batch.aatype[token]] = 1;
     }
   }
+  // opendde_v2 (unknownMasked): after every family's MSA rows and OpenDDE's single-sequence fill, before DN -> 31
+  if (options.unknownMasked === true) clearUnknownMsa(batch, unknownMaskedTokens(batch));
   // 🔴 AND UNKNOWN DNA IN THE MSA IS SLOT 31, NOT 30 (Protenix-2, Mol-1, OpenDDE): their alphabet keeps DN (30) apart
   // from RNA's N (25), and the converted one-hot puts DN at 31 - an unused slot of AF3's 32 - where AF3 folds both
   // into 30. The profile and the restype stay at 30 (31 classes; both unknowns still share it there). After the fill

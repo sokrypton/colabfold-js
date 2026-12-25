@@ -1925,6 +1925,25 @@ export const DIALECTS = Object.freeze({
 });
 
 /**
+ * OpenDDE-v2 (OpenDDE 2.0.0, 2026-12): OpenDDE's network at c_s = c_z = 512,
+ * with its three featuriser/template overrides over OpenDDE 1.1.0 (colabfold-cpp variants.h):
+ *   - emptyTemplateGapAll: when no template is supplied, every empty slot carries GAP (21)
+ *   - unknownMasked: unknown polymer residues (UNK 20, N/DN 30) are masked design positions
+ *   - ccdUnknownResidue: false (backbone-only unknown residue)
+ */
+export const OPENDDE_V2 = Object.freeze({
+  ...OPENDDE,
+  emptyTemplateGapAll: true,
+  unknownMasked: true,
+  ccdUnknownResidue: false,
+});
+
+/** Family variants kept beside `DIALECTS` so `DIALECTS` stays the 9 base families of dialects.inc. */
+export const DIALECT_VARIANTS = Object.freeze({
+  opendde_v2: OPENDDE_V2,
+});
+
+/**
  * Names a bundle may carry that mean one of the dialects above.
  *
  * 🔴 UPSTREAM PUBLISHES THE BLOB AS `openbind`, and its own registry calls the
@@ -2029,7 +2048,8 @@ export function featuriserDialect(dialect) {
     // (the Protenix lineage's MSA alphabet keeps unknown DNA (DN) apart from unknown RNA: its one-hot slot 31 - batch.js)
     dnaUnknownMsaSlot: dialect.protenixDnClass === true,
     // (OpenDDE with no alignment: make_dummy_feature's query row and profile are the restype itself - batch.js)
-    restypeQueryWithoutMsa: dialect === OPENDDE,
+    restypeQueryWithoutMsa: dialect === OPENDDE || dialect === OPENDDE_V2,
+    unknownMasked: dialect.unknownMasked === true,
     nativeNonproteinMsa: dialect.nativeNonproteinMsa,
     atomizedElementNames: dialect.atomizedElementNames,
     atomizedUnknownRestype: dialect.atomizedUnknownRestype,
@@ -2063,10 +2083,11 @@ export const DIALECT_ALIASES = Object.freeze({
  * wrong one - rather than an error.
  */
 export function dialectFor(model) {
-  const dialect = DIALECTS[DIALECT_ALIASES[model] ?? model];
+  const key = DIALECT_ALIASES[model] ?? model;
+  const dialect = DIALECTS[key] ?? DIALECT_VARIANTS[key];
   if (dialect === undefined) {
     throw new Error(`no AF3 dialect for model ${JSON.stringify(model)}; `
-      + `known: ${Object.keys(DIALECTS).join(", ")}`);
+      + `known: ${[...Object.keys(DIALECTS), ...Object.keys(DIALECT_VARIANTS)].join(", ")}`);
   }
   return dialect;
 }
@@ -2164,7 +2185,7 @@ export function singleCondPaddingWgsl(padding, fill = null) {
 export function templatePolicyFor(dialect) {
   if (dialect === undefined || dialect === null) return {};
   const frameEpsilon = dialect === INTELLIFOLD2 || dialect === OPENDDE
-    || dialect === PROTENIX2 || dialect === MOL1;
+    || dialect === OPENDDE_V2 || dialect === PROTENIX2 || dialect === MOL1;
   return { ...(frameEpsilon ? { frameEpsilon: 1e-6 } : {}),
            ...(dialect.templateModified ? { modified: dialect.templateModified } : {}),
            ...(dialect.templateAltlocFirst === true ? { altloc: "first" } : {}),
