@@ -489,8 +489,8 @@ function encodeRows(rows) {
 function msaFeatures(chainInfo, residueOfAtom, tokenOfAtom, T, maxSeqs = MAX_SEQS) {
   const protein = chainInfo.map((info, i) => (info.kind === "protein" ? i : -1)).filter((i) => i >= 0);
   const seqs = new Map(protein.map((i) => [i, chainInfo[i].payload]));
-  const unpairedRows = (i) => {
-    const a3m = chainInfo[i].chain.unpairedMsa;
+  const rowsFor = (i, field) => {
+    const a3m = chainInfo[i].chain[field];
     let rows = a3m ? a3mRows(a3m) : [];
     if (rows.length === 0) rows = [seqs.get(i)];
     if (queryOf(rows[0]) !== seqs.get(i).toUpperCase()) {
@@ -507,10 +507,10 @@ function msaFeatures(chainInfo, residueOfAtom, tokenOfAtom, T, maxSeqs = MAX_SEQ
   const all = (value) => Array.from({ length: nChains }, () => value);
   if (heteromeric) {
     const pairedRows = new Map(protein.map((i) => [i, chainInfo[i].chain.pairedMsa
-      ? a3mRows(chainInfo[i].chain.pairedMsa)
+      ? rowsFor(i, "pairedMsa")
         .slice(0, MAX_PAIRED_SEQS + 1).slice(1).filter((r) => r.replaceAll("-", "")).slice(0, MAX_PAIRED_SEQS)
       : []]));
-    const unpaired = new Map(protein.map((i) => [i, unpairedRows(i).slice(0, maxSeqs)]));
+    const unpaired = new Map(protein.map((i) => [i, rowsFor(i, "unpairedMsa").slice(0, maxSeqs)]));
     const depth = Math.min(Math.min(...protein.map((i) => pairedRows.get(i).length)), maxSeqs - 1);
     for (const i of protein) {
       const combined = [seqs.get(i), ...pairedRows.get(i).slice(0, depth)];
@@ -534,7 +534,7 @@ function msaFeatures(chainInfo, residueOfAtom, tokenOfAtom, T, maxSeqs = MAX_SEQ
       if (pairing.length >= maxSeqs) break;
     }
   } else {
-    for (const i of protein) msas.set(i, encodeRows(unpairedRows(i).slice(0, maxSeqs)));
+    for (const i of protein) msas.set(i, encodeRows(rowsFor(i, "unpairedMsa").slice(0, maxSeqs)));
     const homomeric = distinct.size === 1 && protein.length > 1;
     const nSeqs = Math.min(protein.length ? Math.min(...protein.map((c) => msas.get(c).length)) : 1, maxSeqs);
     for (let k = 0; k < nSeqs; k += 1) {
@@ -740,7 +740,7 @@ export function bioemu2JobFromAf3Json(json, { a3mGiven = false, pairedA3mGiven =
     const chain = chains.find((c) => c.id === id);
     if (chain?.kind !== "ligand") return;
     const residues = chain.smiles !== null && chain.smiles !== undefined ? 1 : (chain.ccdCodes ?? []).length;
-    if (residue > residues) {
+    if (!Number.isInteger(residue) || residue < 1 || residue > residues) {
       throw new Error(`bondedAtomPairs[${i}] ${side === 0 ? "from" : "to"}: Invalid residue ID(s) in bond - ligand ${id}`
         + ` has ${residues} residue${residues === 1 ? "" : "s"}, not ${residue}`);
     }
@@ -764,6 +764,15 @@ function readModelResidueNumbering(json) {
   const numbering = json[field];
   if (numbering === undefined || numbering === null) return null;
   if (typeof numbering !== "object" || Array.isArray(numbering)) throw new Error(`${field} must map chain IDs to residue numbers`);
+  const knownPolymer = new Set();
+  for (const entry of json.sequences) {
+    const [[kind, e]] = Object.entries(entry);
+    if (kind !== "protein" && kind !== "rna" && kind !== "dna") continue;
+    for (const id of Array.isArray(e.id) ? e.id : [e.id]) knownPolymer.add(id);
+  }
+  for (const id of Object.keys(numbering)) {
+    if (!knownPolymer.has(id)) throw new Error(`${field} names unknown or non-polymer chain ${id}`);
+  }
   const out = {};
   for (const entry of json.sequences) {
     const [[kind, e]] = Object.entries(entry);

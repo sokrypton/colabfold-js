@@ -97,6 +97,7 @@ export class BioEmu2Graph {
     // atom labels: (reference residue name, atom name)
     this.labels = new Array(n);
     this.residue = new Array(n);
+    this.modelPos = Array.from(positions);
     this.mol = Array.from(mol);
     this.ordinaryX = new Set();
     for (const [lo, hi] of residues) {
@@ -130,7 +131,7 @@ export class BioEmu2Graph {
       && this.residue[i][0] === this.residue[j][0] && this.mol[i] === PROTEIN && this.mol[j] === PROTEIN
       && new Set([this.labels[i][1], this.labels[j][1]]).size === 2
       && [this.labels[i][1], this.labels[j][1]].includes("C") && [this.labels[i][1], this.labels[j][1]].includes("N")
-      && Math.abs(this.residue[i][1] - this.residue[j][1]) === 1).map(([i, j]) => `${i},${j}`));
+      && Math.abs(this.modelPos[i] - this.modelPos[j]) === 1).map(([i, j]) => `${i},${j}`));
   }
 
   sameResidue(i, j) {
@@ -154,7 +155,7 @@ export class BioEmu2Graph {
     const names = [this.labels[i][1], this.labels[j][1]];
     return !this.sameResidue(i, j) && this.mol[i] === this.mol[j] && (this.mol[i] === DNA || this.mol[i] === RNA)
       && names.includes("O3'") && names.includes("P") && names[0] !== names[1]
-      && this.residue[i][0] === this.residue[j][0] && Math.abs(this.residue[i][1] - this.residue[j][1]) === 1;
+      && this.residue[i][0] === this.residue[j][0] && Math.abs(this.modelPos[i] - this.modelPos[j]) === 1;
   }
 
   isDisulfide(i, j) {

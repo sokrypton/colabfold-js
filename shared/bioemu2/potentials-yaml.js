@@ -118,8 +118,8 @@ export function parseSimpleYaml(text) {
         at += 1;
         out.push(at < lines.length && lines[at].indent > indent ? block(lines[at].indent) : null);
       } else if (/:(\s|$)/.test(rest) && !rest.startsWith("[") && !/^['"]/.test(rest)) {
-        // `- key: value` opens a mapping whose further keys sit two columns in
-        const childIndent = indent + 2 + (rest.length - rest.trimStart().length);
+        // Sibling keys align with the first key after the dash.
+        const childIndent = indent + line.text.length - rest.length;
         lines[at] = { ...line, indent: childIndent, text: rest };
         out.push(mapping(childIndent));
       } else {

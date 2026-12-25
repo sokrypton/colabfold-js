@@ -87,8 +87,9 @@ export function potentialSpecs(raw) {
       }
     }
     for (const need of REQUIRED[kind] ?? []) if (!(need in params)) throw new Error(`${kind} needs parameters[${need}]`);
-    if ((kind === "BondLengthPotential" || kind === "BondAnglePotential") && !("sigma_tolerance" in rest)) {
-      throw new Error(`${kind} needs sigma_tolerance`);
+    if ((kind === "BondLengthPotential" || kind === "BondAnglePotential")
+        && (!Number.isFinite(rest.sigma_tolerance) || rest.sigma_tolerance < 0)) {
+      throw new Error(`${kind} needs finite nonnegative sigma_tolerance`);
     }
     const extra = Object.keys(rest).filter((k) => k !== "sigma_tolerance");
     if (extra.length) throw new Error(`${kind} takes no ${extra}`);

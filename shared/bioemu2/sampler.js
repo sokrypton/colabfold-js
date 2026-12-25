@@ -67,11 +67,12 @@ const rotateOnly = (x, rot) => {
 export function groupedSoftmax(logw, group) {
   const out = new Float64Array(logw.length);
   for (let g = 0; g < logw.length; g += group) {
+    const end = Math.min(g + group, logw.length);
     let max = -Infinity;
-    for (let i = g; i < g + group; i += 1) max = Math.max(max, logw[i]);
+    for (let i = g; i < end; i += 1) max = Math.max(max, logw[i]);
     let sum = 0;
-    for (let i = g; i < g + group; i += 1) { out[i] = Math.exp(logw[i] - max); sum += out[i]; }
-    for (let i = g; i < g + group; i += 1) out[i] /= sum;
+    for (let i = g; i < end; i += 1) { out[i] = Math.exp(logw[i] - max); sum += out[i]; }
+    for (let i = g; i < end; i += 1) out[i] /= sum;
   }
   return out;
 }
@@ -80,14 +81,15 @@ export function groupedSoftmax(logw, group) {
 export function systematicResample(w, group, u) {
   const out = new Int32Array(w.length);
   for (let g = 0; g < w.length / group; g += 1) {
+    const n = Math.min(group, w.length - g * group);
     const cum = [];
     let s = 0;
-    for (let i = 0; i < group; i += 1) { s += w[g * group + i]; cum.push(s); }
-    for (let i = 0; i < group; i += 1) {
-      const pos = (i + u[g]) / group;
+    for (let i = 0; i < n; i += 1) { s += w[g * group + i]; cum.push(s); }
+    for (let i = 0; i < n; i += 1) {
+      const pos = (i + u[g]) / n;
       let idx = 0;
-      while (idx < group && cum[idx] < pos) idx += 1;               // searchsorted, side='left'
-      out[g * group + i] = Math.min(idx, group - 1) + g * group;
+      while (idx < n && cum[idx] < pos) idx += 1;               // searchsorted, side='left'
+      out[g * group + i] = Math.min(idx, n - 1) + g * group;
     }
   }
   return out;
@@ -167,7 +169,7 @@ export async function steeredSample({ denoise, tables, mask, particles: P, draws
       x0 = x0.map((v, p) => Float64Array.from(v, (a, i) => a + upd[p][i]));
       sgu = upd.map((u) => Float64Array.from(u, (v) => v * factor));
     }
-    const idx = resample ? systematicResample(w, group, draws.uniform(uniformIndex, P / group)) : Int32Array.from({ length: P }, (_, i) => i);
+    const idx = resample ? systematicResample(w, group, draws.uniform(uniformIndex, Math.ceil(P / group))) : Int32Array.from({ length: P }, (_, i) => i);
     trace?.push({ k, resample, w: Array.from(w), idx: Array.from(idx), energy: Array.from(energy) });
     x = Array.from(idx, (i) => x[i]);
     noisy = Array.from(idx, (i) => noisy[i]);
@@ -264,11 +266,12 @@ export async function fkcSample({ denoiseWithGrad, tables, mask, particles: P, d
     const w = groupedSoftmax(logw, group);
     let resample = k === nt - 1;
     for (let g0 = 0; g0 < P; g0 += group) {
+      const n = Math.min(group, P - g0);
       let sq = 0;
-      for (let i = g0; i < g0 + group; i += 1) sq += w[i] ** 2;
-      if (1 / (group * sq) < essThreshold) resample = true;
+      for (let i = g0; i < g0 + n; i += 1) sq += w[i] ** 2;
+      if (1 / (n * sq) < essThreshold) resample = true;
     }
-    const idx = resample ? systematicResample(w, group, draws.uniform(k, P / group)) : Int32Array.from({ length: P }, (_, i) => i);
+    const idx = resample ? systematicResample(w, group, draws.uniform(k, Math.ceil(P / group))) : Int32Array.from({ length: P }, (_, i) => i);
     x = Array.from(idx, (i) => next[i]);
     if (comp) comp = Array.from(idx, (i) => comp[i]);
     if (resample) logw = new Float64Array(P);

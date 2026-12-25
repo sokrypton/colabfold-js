@@ -16,7 +16,8 @@
 import { HttpTensorStore } from "../../shared/bundles/http-tensor-store.js";
 import { readTensor } from "../../shared/weights/dtype.js";
 import { bundleBaseUrl, loadManifest } from "../../shared/bundles/manifests/index.js";
-import { bioemu2JobFromAf3Json, featuriseBioemu2, parseContacts } from "../../shared/bioemu2/featurise.js";
+import { parseCIFAtoms } from "../../shared/input/mmcif-atoms.js";
+import { a3mRows, bioemu2JobFromAf3Json, featuriseBioemu2, parseContacts } from "../../shared/bioemu2/featurise.js";
 import { fetchComponents, smilesTemplates, splitA3mByChains } from "../../shared/bioemu2/inputs.js";
 import { Bioemu2Gpu } from "../../webgpu/bioemu2/network.js";
 import { BIOEMU2_SAMPLER } from "../../shared/bioemu2/weights.js";
@@ -128,8 +129,15 @@ export async function bioemu2Features(jobJson, { alignment = null, pairedAlignme
     const lengths = proteinChains.map((chain) => chain.length);
     const unpaired = splitA3mByChains(alignment, lengths);
     const paired = pairedAlignment === null ? null : splitA3mByChains(pairedAlignment, lengths);
-    const bySequence = new Map(proteinChains.map((chain, at) => [chain.toUpperCase(),
-      { unpaired: unpaired[at], paired: paired?.[at] ?? null }]));
+    const bySequence = new Map();
+    const hasHits = (msa) => a3mRows(msa).slice(1).some((row) => /[A-Z]/.test(row));
+    proteinChains.forEach((chain, at) => {
+      const key = chain.toUpperCase(), prev = bySequence.get(key);
+      bySequence.set(key, prev === undefined ? { unpaired: unpaired[at], paired: paired?.[at] ?? null } : {
+        unpaired: hasHits(prev.unpaired) ? prev.unpaired : unpaired[at],
+        paired: prev.paired && hasHits(prev.paired) ? prev.paired : paired?.[at] ?? null,
+      });
+    });
     for (const chain of job.chains) {
       if (chain.kind !== "protein") continue;
       const found = bySequence.get(chain.sequence.toUpperCase());
@@ -149,7 +157,7 @@ export async function bioemu2Features(jobJson, { alignment = null, pairedAlignme
 const WATERS = new Set(["HOH", "WAT", "DOD", "H2O"]);
 
 /**
- * A starting frame for propagation out of a PDB, in the featuriser's atom order: every atom key (chain, residue,
+ * A starting frame for propagation out of a PDB or mmCIF, in the featuriser's atom order: every atom key (chain, residue,
  * name) must be in the file - a structure from a different job is refused by name rather than read partially.
  * 🔴 A WATER IS NEVER AN ATOM OF THE INPUT, AND A COORDINATE MUST BE ONE (colabfold-cpp #89): a HOH numbered where a
  * residue is would lend that residue its oxygen, and a blank or non-numeric field read as 0 or NaN - NaN then spread
@@ -157,7 +165,14 @@ const WATERS = new Set(["HOH", "WAT", "DOD", "H2O"]);
  */
 export function x0FromPdb(text, atomKeys) {
   const where = new Map();
-  for (const line of text.split(/\r?\n/)) {
+  if (/^\s*_atom_site\./m.test(text)) {
+    for (const atom of parseCIFAtoms(text)) {
+      if (atom.altLoc && atom.altLoc !== "A") continue;
+      if (WATERS.has(atom.resName)) continue;
+      const key = `${atom.chain}|${atom.resSeq}|${atom.name}`;
+      if (!where.has(key)) where.set(key, [atom.x, atom.y, atom.z]);
+    }
+  } else for (const line of text.split(/\r?\n/)) {
     if (!line.startsWith("ATOM") && !line.startsWith("HETATM")) continue;
     const alt = line[16];
     if (alt !== " " && alt !== "A" && alt !== undefined) continue;
@@ -171,8 +186,13 @@ export function x0FromPdb(text, atomKeys) {
     const xyz = where.get(`${chain}|${residue}|${name}`);
     if (xyz === undefined) { missing.push(`${chain}${residue}:${name}`); return; }
     xyz.forEach((field, axis) => {
-      const s = field.trim();
-      const value = s === "" || /[^0-9+\-.eE]/.test(s) ? NaN : Number(s);
+      let value;
+      if (typeof field === "number") {
+        value = field;
+      } else {
+        const s = String(field).trim();
+        value = s === "" || /[^0-9+\-.eE]/.test(s) ? NaN : Number(s);
+      }
       if (!Number.isFinite(value) || Math.abs(value) > 3.4028234663852886e38) {
         throw new Error(`that structure's ${"xyz"[axis]} coordinate for ${chain}${residue}:${name} is not a number`);
       }
