@@ -660,16 +660,18 @@ export function boltz2TemplateFeatures(template, asymMask2d, tokens) {
   const rotation = new Float32Array(tokens * 9);
   const translation = new Float32Array(tokens * 3);
   const frameMask = new Float32Array(tokens);
-  const covered = new Float32Array(tokens);
   const ca = new Float32Array(tokens * 3);
   for (let token = 0; token < tokens; token += 1) {
-    let any = 0;
-    for (let slot = 0; slot < slots; slot += 1) any += atomMask[token * slots + slot];
-    covered[token] = any > 0 ? 1 : 0;
     const bb = slotOf(BACKBONE_SLOTS, aatype[token]);       // (C, CA, N)
     const at = (slot, axis) => atomPositions[(token * slots + slot) * 3 + axis];
     frameMask[token] = atomMask[token * slots + bb[0]] * atomMask[token * slots + bb[1]]
       * atomMask[token * slots + bb[2]];
+    for (let d = 0; d < 3; d += 1) ca[token * 3 + d] = at(bb[1], d);
+    if (aatype[token] >= 20 || !frameMask[token]) {
+      frameMask[token] = 0;
+      for (let d = 0; d < 3; d += 1) rotation[token * 9 + d * 4] = 1;
+      continue;
+    }
     const v1 = [0, 1, 2].map((axis) => at(bb[0], axis) - at(bb[1], axis));   // C - CA
     const v2 = [0, 1, 2].map((axis) => at(bb[2], axis) - at(bb[1], axis));   // N - CA
     const norm = (v) => Math.sqrt(v[0] ** 2 + v[1] ** 2 + v[2] ** 2) + 1e-10;
@@ -687,11 +689,10 @@ export function boltz2TemplateFeatures(template, asymMask2d, tokens) {
     }
     for (let axis = 0; axis < 3; axis += 1) {
       translation[token * 3 + axis] = at(bb[1], axis);
-      ca[token * 3 + axis] = at(bb[1], axis);
     }
   }
 
-  const edges = Array.from({ length: 37 }, (_, i) => 3.25 + (50.75 - 3.25) * i / 36);
+  const edges = Float32Array.from({ length: 37 }, (_, i) => 3.25 + (50.75 - 3.25) * i / 36);
   const features = new Float32Array(tokens * tokens * WIDTH);
   const restypeAt = BINS + 1 + 3 + 1;
   for (let i = 0; i < tokens; i += 1) {
@@ -699,11 +700,11 @@ export function boltz2TemplateFeatures(template, asymMask2d, tokens) {
       const pair = i * tokens + j;
       const base = pair * WIDTH;
       const asym = asymMask2d[pair];
-      let squared = 1e-10;
+      let squared = 0;
       for (let axis = 0; axis < 3; axis += 1) {
         squared += (cb[i * 3 + axis] - cb[j * 3 + axis]) ** 2;
       }
-      const distance = Math.sqrt(squared);
+      const distance = Math.fround(Math.sqrt(squared));
       let bin = 0;
       for (const edge of edges) if (distance > edge) bin += 1;
       features[base + bin] = asym;
@@ -717,8 +718,8 @@ export function boltz2TemplateFeatures(template, asymMask2d, tokens) {
         features[base + BINS + 1 + k] = Math.sign(value) * asym;
       }
       features[base + BINS + 4] = frameMask[i] * frameMask[j] * asym;
-      const ti = covered[i] ? aatype[i] + 2 : 0;
-      const tj = covered[j] ? aatype[j] + 2 : 0;
+      const ti = aatype[i] !== 21 ? aatype[i] + 2 : 0;
+      const tj = aatype[j] !== 21 ? aatype[j] + 2 : 0;
       if (ti >= 0 && ti < RESTYPES) features[base + restypeAt + ti] = 1;
       if (tj >= 0 && tj < RESTYPES) features[base + restypeAt + RESTYPES + tj] = 1;
     }

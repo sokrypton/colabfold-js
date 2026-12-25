@@ -234,7 +234,7 @@ export function templateSlot({ structure, tokens, map, offset = 0, tokenOf, poli
     // (a residue outside the 20 by its raw name, as a model's template policy reads it - templatePolicyFor)
     const name = residue.resName;
     const nonStandard = name !== undefined && !isStandardAmino(name);
-    if (nonStandard && policy.modified === "unk_n" && name !== "MSE" && name !== "UNK") {
+    if (nonStandard && policy.modified === "unk_n" && (name !== "MSE" || policy.protenix) && name !== "UNK") {
       // boltz, protenix, OpenDDE: an UNK holding only its N - which AF3's dense layout for UNK puts in every slot
       const n = residue.atoms.get("N");
       aatype[token] = 20;
@@ -465,14 +465,14 @@ export function mergeTemplateSlots(slots) {
         + ` against ${tokens}`);
     }
     for (let token = 0; token < tokens; token += 1) {
-      // A token this slot does not cover contributes nothing - and "covers" is
-      // the ATOM MASK and not the aatype, because a residue whose atoms were
-      // all dropped is uncovered however it is typed.
       let any = false;
       for (let slotIndex = 0; slotIndex < NUM_DENSE; slotIndex += 1) {
         if (slot.atomMask[token * NUM_DENSE + slotIndex] > 0) { any = true; break; }
       }
-      if (!any) continue;
+      if (!any) {
+        if (!taken[token] && slot.aatype[token] !== GAP_AATYPE) merged.aatype[token] = slot.aatype[token];
+        continue;
+      }
       if (taken[token]) throw new Error(`two template slots both cover token ${token}`);
       taken[token] = 1;
       merged.aatype[token] = slot.aatype[token];

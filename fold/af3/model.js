@@ -398,10 +398,11 @@ export function packTemplateSlots(built) {
   }
   const packed = [];
   for (let k = 0; k < AF3_TEMPLATE_SLOTS; k += 1) {
-    const layer = [...byChain.values()].map((slots) => slots[k]).filter((slot) => slot !== undefined);
+    const parts = [...byChain].filter(([, slots]) => slots[k] !== undefined);
+    const layer = parts.map(([, slots]) => slots[k]);
     if (layer.length === 0) break;
     const merged = mergeTemplateSlots(layer);
-    packed.push(layer.length === 1 ? merged : { ...merged, spanChains: false });
+    packed.push({ ...merged, spanChains: false, presentChains: parts.map(([chain]) => chain + 1) });
   }
   const slots = [...packed, ...spanning];
   if (slots.length > AF3_TEMPLATE_SLOTS) {
@@ -652,13 +653,19 @@ export async function foldAf3(options) {
     const chain = batch.chainOfResidue?.[residue] ?? 0;
     (residuesOfChain[chain] ??= []).push(residue);
   }
+  const templateTokenCounts = [];
+  if (templateSources.length) {
+    for (const id of batch.outputAsymId ?? batch.asymId) {
+      templateTokenCounts[id - 1] = (templateTokenCounts[id - 1] ?? 0) + 1;
+    }
+  }
   const templateSlots = options.templateSlots ?? (templateSources.length === 0
     ? undefined
     : packTemplateSlots(templateSources.map((template) => buildTemplate({
       text: template.text,
       chain: template.chainId,
       query: sequence.split(":")[template.chain] ?? "",
-      tokens: batch.tokens,
+      tokens: batch.tokens, queryTokens: templateTokenCounts[template.chain],
       minConfidence: template.minConfidence ?? 0,
       spanChains: template.spanChains === true,
       ...(template.mapping === undefined ? {} : { mapping: template.mapping }),

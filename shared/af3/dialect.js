@@ -2165,7 +2165,9 @@ export function templatePolicyFor(dialect) {
   if (dialect === undefined || dialect === null) return {};
   const frameEpsilon = dialect === INTELLIFOLD2 || dialect === OPENDDE
     || dialect === PROTENIX2 || dialect === MOL1;
-  return { ...(frameEpsilon ? { frameEpsilon: 1e-6 } : {}),
+  return { ...(dialect === ALPHAFOLD3 ? { af3: true } : {}),
+           ...(dialect === PROTENIX2 || dialect === MOL1 ? { protenix: true } : {}),
+           ...(frameEpsilon ? { frameEpsilon: 1e-6 } : {}),
            ...(dialect.templateModified ? { modified: dialect.templateModified } : {}),
            ...(dialect.templateAltlocFirst === true ? { altloc: "first" } : {}),
            ...(dialect.templateBoltzOffsets === true ? { realign: "boltz_offset" } : {}),
