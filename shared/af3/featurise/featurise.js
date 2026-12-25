@@ -1090,8 +1090,9 @@ export function featuriseProtein(sequence, options = {}) {
     // (a span per COMPONENT, each with its own bonds: a writer names and numbers residues by them)
     const oneToken = freeResidue(index);
     for (const part of partsOf(ligand)) {
-      if (oneToken) { ligandSpans.push({ from: ligandToken, count: 1, code: part.code, bonds: [] }); break; }
-      ligandSpans.push({ from: ligandToken + part.from, count: part.count, code: part.code,
+      const atomNames = ligand.atoms.slice(part.from, part.from + part.count).map((a) => a.name);
+      if (oneToken) { ligandSpans.push({ from: ligandToken, count: 1, code: part.code, atomNames, bonds: [] }); break; }
+      ligandSpans.push({ from: ligandToken + part.from, count: part.count, code: part.code, atomNames,
                          bonds: ligand.bonds
                            .filter((b) => b.from >= part.from && b.from < part.from + part.count)
                            .map((b) => ({ ...b, from: b.from - part.from, to: b.to - part.from })) });

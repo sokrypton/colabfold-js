@@ -133,7 +133,8 @@ const constraintDistance = (text) => {
   const at = text.lastIndexOf("@");
   if (at < 0) return { body: text, maxDistance: DEFAULT_CONSTRAINT_DISTANCE };
   const value = Number(text.slice(at + 1).trim());
-  return Number.isFinite(value) && value > 0 ? { body: text.slice(0, at), maxDistance: value } : null;
+  return Number.isFinite(value) && value > 0 && Number.isFinite(Math.fround(value))
+    ? { body: text.slice(0, at), maxDistance: value } : null;
 };
 /** A constraint row's distance when it names none: boltz's own pocket default. */
 export const DEFAULT_CONSTRAINT_DISTANCE = 6;

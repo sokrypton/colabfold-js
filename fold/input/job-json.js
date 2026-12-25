@@ -980,7 +980,12 @@ export function jobFromJson(text) {
     checkKeys(body, kind[0] === "pocket" ? ["binder", "contacts", "maxDistance", "force"]
       : ["token1", "token2", "maxDistance", "force"], where);
     const d = body.maxDistance;
-    if (typeof d !== "number" || !(d > 0)) refuse(`${where}: maxDistance must be a positive number of Angstrom`);
+    if (typeof d !== "number" || !Number.isFinite(d) || !(d > 0) || !Number.isFinite(Math.fround(d))) {
+      refuse(`${where}: maxDistance must be a finite positive float32 number of Angstrom`);
+    }
+    if (body.force !== undefined && typeof body.force !== "boolean") {
+      refuse(`${where}: force must be a boolean`);
+    }
     if (body.force === true) {
       refuse(`${where}: force (steering the sampler toward the constraint) is not implemented here`);
     }

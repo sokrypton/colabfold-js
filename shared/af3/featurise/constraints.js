@@ -28,18 +28,33 @@ const PROTEIN_LETTERS = "ARNDCQEGHILKMFPSTWYVX";
 function constraintTokens(batch) {
   const tokens = batch.asymId.length;
   const dense = batch.refMask.length / tokens;
+  // Full atom names from ligandSpans avoid 4-char truncation (e.g. "C100A") on atomised ligands.
+  const fullLigandNames = new Map();
+  for (const span of batch.ligandSpans ?? []) {
+    if (!Array.isArray(span.atomNames)) continue;
+    if (span.count === 1 && span.atomNames.length > 1) {
+      fullLigandNames.set(span.from, new Set(span.atomNames));
+    } else {
+      for (let i = 0; i < span.count && i < span.atomNames.length; i += 1) {
+        fullLigandNames.set(span.from + i, new Set([span.atomNames[i]]));
+      }
+    }
+  }
   const out = [];
   for (let t = 0; t < tokens; t += 1) {
-    const names = new Set();
-    for (let slot = 0; slot < dense; slot += 1) {
-      const flat = t * dense + slot;
-      if (batch.refMask[flat] === 0) continue;
-      let name = "";
-      for (let c = 0; c < 4; c += 1) {
-        const v = batch.refAtomNameChars[flat * 4 + c];
-        if (v > 0 && v < 64) name += String.fromCharCode(v + 32);
+    let names = fullLigandNames.get(t);
+    if (names === undefined) {
+      names = new Set();
+      for (let slot = 0; slot < dense; slot += 1) {
+        const flat = t * dense + slot;
+        if (batch.refMask[flat] === 0) continue;
+        let name = "";
+        for (let c = 0; c < 4; c += 1) {
+          const v = batch.refAtomNameChars[flat * 4 + c];
+          if (v > 0 && v < 95) name += String.fromCharCode(v + 32);
+        }
+        names.add(name.trim());
       }
-      names.add(name.trim());
     }
     out.push([names.size === 0 ? -1 : batch.asymId[t] - 1, batch.residueIndex[t], names]);
   }
@@ -62,13 +77,19 @@ function boltzTokens(tokens, batch, end, where) {
     if (asym === end.asym && residue === end.residue && (!ligand || names.has(end.atom))) hit.push(t);
   });
   if (hit.length === 0) throw new Error(`${where} ${describe(end)} names no token of the input`);
+  if (ligand && hit.length > 1) {
+    throw new Error(`${where} ${describe(end)} matches ${hit.length} ligand tokens (ambiguous atom name)`);
+  }
   return hit;
 }
 
 function checkCommon(constraint, where) {
   const d = constraint.maxDistance;
-  if (typeof d !== "number" || !(d > 0)) {
-    throw new Error(`${where}: maxDistance must be a positive number of Angstrom`);
+  if (typeof d !== "number" || !Number.isFinite(d) || !(d > 0) || !Number.isFinite(Math.fround(d))) {
+    throw new Error(`${where}: maxDistance must be a finite positive float32 number of Angstrom`);
+  }
+  if (constraint.force !== undefined && typeof constraint.force !== "boolean") {
+    throw new Error(`${where}: force must be a boolean`);
   }
   if (constraint.force === true) {
     throw new Error(`${where}: force (steering the sampler toward the constraint) is not implemented;`
@@ -224,6 +245,9 @@ export function boltz2ContactTable(classes, threshold, w) {
     if (cls < 0) return;                                          // padding: a zero one-hot, no term
     if (cls === CONTACT_CLASSES.UNSPECIFIED) { out.set(w.unspecified); return; }
     if (cls === CONTACT_CLASSES.UNSELECTED) { out.set(w.unselected); return; }
+    if (!Number.isFinite(d) || !Number.isFinite(Math.fround(d))) {
+      throw new RangeError(`boltz2ContactTable: contact threshold must be a finite float32 number, got ${d}`);
+    }
     const tn = (d - 4) / 16;
     const x = new Float64Array(3 + 1 + C);
     x[cls - 2] = 1;
