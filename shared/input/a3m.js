@@ -228,10 +228,27 @@ export function blankChainColumns(a3mText, chains, off) {
   }
   if (spans.length === 0) return a3mText;
   const blanked = (column) => spans.some(([from, to]) => column >= from && column < to);
-  const rewrite = (row) => {
-    let column = 0;
+  const lines = a3mText.split("\n");
+  let seen = 0;
+  let column = 0;
+  let headerSeen = false;
+  return lines.map((line) => {
+    const trimmed = line.trim();
+    if (trimmed.length === 0 || trimmed.startsWith("#")) return line;
+    if (trimmed.startsWith(">")) {
+      headerSeen = true;
+      seen += 1;
+      column = 0;
+      return line;
+    }
+    if (!headerSeen) {
+      seen += 1;
+      column = 0;
+    }
+    if (seen === 1) return line;                     // ...the query stands
     let out = "";
-    for (const character of row) {
+    for (const character of line) {
+      if (/\s/.test(character)) { out += character; continue; }
       if (character >= "a" && character <= "z") {
         // an insertion: it belongs to the column it sits before
         if (!blanked(column)) out += character;
@@ -241,12 +258,5 @@ export function blankChainColumns(a3mText, chains, off) {
       column += 1;
     }
     return out;
-  };
-  const lines = a3mText.split("\n");
-  let seen = 0;
-  return lines.map((line) => {
-    if (line.startsWith(">") || line.trim().length === 0) return line;
-    seen += 1;
-    return seen === 1 ? line : rewrite(line);      // ...the query stands
   }).join("\n");
 }
