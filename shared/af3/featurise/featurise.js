@@ -682,9 +682,10 @@ export function featuriseProtein(sequence, options = {}) {
       if (source !== null && !protein && options.modifiedNucleotideKeepsOp3 === true) {
         source = { ...source, atoms: source.atoms.map((atom) => (atom.name === "OP3" ? { ...atom, leaving: false } : atom)) };
       }
-      // (ESMFold2, `modifiedTerminalLast`: esm's prepare_input keeps a modified residue's leaving atoms only where it ENDS
-      // the chain, a nucleotide's too - a 5' 2-methylguanosine loses its OP3)
-      const endsHere = options.modifiedTerminalLast === true ? at === chain.length - 1
+      // (ESMFold2, `modifiedTerminalLast`: keep OXT on the C-terminal protein residue; for nucleotides, OP3 is a 5'
+      // leaving atom so a residue at at > 0 is already 5'-bonded and only a lone 1-residue nucleotide keeps OP3)
+      const endsHere = options.modifiedTerminalLast === true
+        ? (protein ? at === chain.length - 1 : at === 0 && chain.length === 1)
         : protein ? at === chain.length - 1 : at === 0;
       const modification = asked === null ? null
         : polymerResidue(source, endsHere && !dropsTerminal

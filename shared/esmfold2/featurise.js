@@ -205,6 +205,15 @@ export function featuriseForEsmfold2(input, options = {}) {
   // back through this permutation to be written - and re-deriving it at the far
   // end means a second copy of the packing rule, which is exactly the kind of
   // thing that agrees for a monomer and not for a ligand.
+  const atomisedResidue = new Uint8Array(tokens);
+  for (const span of batch.modifiedSpans ?? []) {
+    // A one-token modified residue is a RESIDUE and keeps its restype; only the
+    // atomised form is a row of single atoms. See `modifiedAsOneToken`.
+    if (span.oneToken === true) continue;
+    for (let token = span.from; token < span.from + span.count; token += 1) {
+      atomisedResidue[token] = 1;
+    }
+  }
   const denseSlot = new Int32Array(atoms).fill(-1);
   let at = 0;
   for (let token = 0; token < tokens; token += 1) {
@@ -213,8 +222,9 @@ export function featuriseForEsmfold2(input, options = {}) {
       if (batch.refMask[from] === 0) continue;
       // 🔴 AN UNKNOWN NUCLEOTIDE'S BACKBONE SITS AT THE ORIGIN: `esm`'s tokenize_nucleotide gives it its backbone atoms
       // with `ref_pos = _ZERO_POS` ("No idealized positions for UNK"), and res_type 27 / 32 (below) - where AF3 builds its
-      // CCD backbone
-      const unknownNucleotide = batch.aatype[token] === 30 && (molType[token] === MOL_DNA || molType[token] === MOL_RNA);
+      // CCD backbone. Atomised modified nucleotides keep their own CCD conformer coordinates.
+      const unknownNucleotide = !atomisedResidue[token] && batch.aatype[token] === 30
+        && (molType[token] === MOL_DNA || molType[token] === MOL_RNA);
       refPos[at * 3] = unknownNucleotide ? 0 : batch.refPos[from * 3];
       refPos[at * 3 + 1] = unknownNucleotide ? 0 : batch.refPos[from * 3 + 1];
       refPos[at * 3 + 2] = unknownNucleotide ? 0 : batch.refPos[from * 3 + 2];
@@ -258,15 +268,6 @@ export function featuriseForEsmfold2(input, options = {}) {
   // atomised residue is not that - it is a row of single atoms, and the tower
   // sees what it sees for a ligand. Two unknowns, two tokens, and the note on
   // AATYPE_TO_ESM_ID is right about its own case.
-  const atomisedResidue = new Uint8Array(tokens);
-  for (const span of batch.modifiedSpans ?? []) {
-    // A one-token modified residue is a RESIDUE and keeps its restype; only the
-    // atomised form is a row of single atoms. See `modifiedAsOneToken`.
-    if (span.oneToken === true) continue;
-    for (let token = span.from; token < span.from + span.count; token += 1) {
-      atomisedResidue[token] = 1;
-    }
-  }
   for (let token = 0; token < tokens; token += 1) {
     // (AF3's unknown nucleotide, 30, is ESMFold2's RNA unknown 27 or DNA unknown 32 - its alphabet has both, where AF3
     // has one; a table over AF3's restype alone cannot say which, so the chain's kind does)
