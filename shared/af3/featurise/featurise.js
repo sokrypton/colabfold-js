@@ -302,7 +302,7 @@ function ccdRestype(component) {
 export function componentStereoCentres(graph, atoms, from, count) {
   const out = atoms.map(() => false);
   const isH = (e) => ["H", "D"].includes(e.toUpperCase());
-  const heavyOnly = !graph.elements.some((e) => e.toUpperCase() === "H");   // (as _cif_centres asks it)
+  const heavyOnly = !graph.elements.some((e) => isH(e));   // (as _cif_centres asks it)
   const heavyOf = [];
   const molecule = { atoms: [], bonds: [] };
   graph.names.forEach((_, k) => {
@@ -329,7 +329,8 @@ export function componentStereoCentres(graph, atoms, from, count) {
     molecule.atoms.forEach((atom, i) => {
       const allowed = VALENCES[atom.symbol];
       if (allowed === undefined) return;
-      const shift = atom.symbol === "B" ? -atom.charge : atom.charge;
+      const shift = atom.symbol === "B" ? -atom.charge
+        : atom.symbol === "C" ? -Math.abs(atom.charge) : atom.charge;
       const v = allowed.find((one) => one + shift >= valence[i]);
       if (v !== undefined) atom.hydrogens = v + shift - valence[i];
     });
@@ -591,8 +592,14 @@ export function featuriseProtein(sequence, options = {}) {
   const NON_METAL = new Set([5, 6, 7, 8, 9, 14, 15, 16, 17, 33, 34, 35, 53]);
   const nonMetal = (end) => {
     const ligand = ligands[end.asym - chains.length];
-    const atom = ligand?.atoms.find((one) => one.name === end.atom);
-    return atom !== undefined && NON_METAL.has(atom.element);
+    if (ligand === undefined) return false;
+    const parts = ligand.residues ?? [{ from: 0, count: ligand.atoms.length }];
+    const part = parts[(end.residue ?? 1) - 1];
+    if (part === undefined) return false;
+    for (let i = part.from; i < part.from + part.count; i += 1) {
+      if (ligand.atoms[i].name === end.atom) return NON_METAL.has(ligand.atoms[i].element);
+    }
+    return false;
   };
   if (options.atomizeLigandBonded === true || options.atomizedBackboneBonds === "both") {
     for (const bond of options.bonds ?? []) {
@@ -1390,6 +1397,7 @@ export function featuriseProtein(sequence, options = {}) {
     const where = `bond ${index + 1}`;
     // (resolved first, whichever way the rule goes: an endpoint this batch does not have is refused by name)
     const from = tokenOfEndpoint(bond.from, `${where} from`), to = tokenOfEndpoint(bond.to, `${where} to`);
+    refuseAdjacentPolymerBond(bond, where);
     // openbind0: OpenFold3 drops a bond to a metal before tokenising, and its token bonds join atomised tokens alone
     // (cleanup.py filter_fully_atomized_bonds) - so a declared bond to a metal atom is no token bond, as the residue it
     // names stays one token (above). Kept, it collapsed a calcium-bonded Asp onto itself (featurise.h)
@@ -1412,7 +1420,7 @@ export function featuriseProtein(sequence, options = {}) {
     // 🔴 A DECLARED BOND IS COVALENT (code 5), not single: AF3's `_bond_orders_for_layout`
     // gives every link between two residues BOND_ORDER_COVALENT - a glycosidic bond and a
     // covalent inhibitor's alike - and boltz2's bond-type plane reads it
-    if (added && from === to) continue;
+    if (from === to) continue;
     declaredBonds.push({ from, to, order: added ? 5 : bond.order ?? 5, bothWays: added });
   }
   // ...and protenix and OpenDDE bond a terminal ACE or NME cap to its chain (_add_bonds_to_terminal_residues), and keep
@@ -1604,8 +1612,10 @@ export function featuriseProtein(sequence, options = {}) {
   // ONE self-bond whose type is its LAST bond between atoms it keeps - z_init's bond terms read it at (t, t)
   const selfBonds = modifiedSpans.filter((span) => span.oneToken === true && span.bonds.length > 0)
     .map((span) => ({ token: span.from, order: span.bonds[span.bonds.length - 1].order ?? 1 }));
+  const hasAtomizedBackbone = (options.atomizedBackboneBonds === true || options.atomizedBackboneBonds === "both")
+    && modifiedSpans.length > 0;
   if (bondedGroups.some((group) => group.bonds.length > 0)
-      || declaredBonds.length > 0 || selfBonds.length > 0) {
+      || declaredBonds.length > 0 || selfBonds.length > 0 || hasAtomizedBackbone) {
     bondMatrix = new Float32Array(tokens * tokens);
     bondOrderMatrix = new Float32Array(tokens * tokens);
     for (const { base, bonds } of bondedGroups) {
@@ -1652,12 +1662,16 @@ export function featuriseProtein(sequence, options = {}) {
         // 12-6, where the nine internal SEP bonds appear once each.
         const link = (a, b) => {
           if (a < 0 || b < 0 || a >= tokens || b >= tokens) return;
-          bondMatrix[a * tokens + b] = 1;
-          bondMatrix[b * tokens + a] = 1;
           // A peptide bond is a single bond. rf3 has no bond-order embedding,
           // so this changes nothing for it and is right rather than blank.
-          bondOrderMatrix[a * tokens + b] = 1;
-          bondOrderMatrix[b * tokens + a] = 1;
+          if (bondMatrix[a * tokens + b] === 0) {
+            bondMatrix[a * tokens + b] = 1;
+            bondOrderMatrix[a * tokens + b] = 1;
+          }
+          if (bondMatrix[b * tokens + a] === 0) {
+            bondMatrix[b * tokens + a] = 1;
+            bondOrderMatrix[b * tokens + a] = 1;
+          }
         };
         // The neighbouring residue's token is the one adjacent to the span - while that neighbour is
         // one token. 🔴 AN ATOMISED NEIGHBOUR IS MANY: the token before this span is then the previous
@@ -2181,9 +2195,8 @@ export function featuriseProtein(sequence, options = {}) {
     };
     for (const span of modifiedSpans) restore(span.from, span.atoms);
     for (let index = 0; index < ligands.length; index += 1) {
-      const base = polymerTokens + ligands.slice(0, index)
-        .reduce((sum, earlier) => sum + earlier.atoms.length, 0);
-      restore(base, ligands[index].atoms);
+      if (freeResidue(index)) continue;
+      restore(ligandStart[index], ligands[index].atoms);
     }
   }
 
@@ -2473,10 +2486,12 @@ export function featuriseProtein(sequence, options = {}) {
     if (options.unresolvedLeavingAtoms !== true) return refMask;
     const mask = Float32Array.from(refMask);
     const groups = declaredLigandLeavingAtoms(chains.length, ligands, options.bonds);
-    let base = polymerTokens;
     ligands.forEach((ligand, k) => {
-      for (const atom of groups[k]) mask[(base + atom) * DENSE] = 0;
-      base += ligand.atoms.length;
+      if (freeResidue(k)) {
+        for (const atom of groups[k]) mask[ligandStart[k] * DENSE + atom] = 0;
+      } else {
+        for (const atom of groups[k]) mask[(ligandStart[k] + atom) * DENSE] = 0;
+      }
     });
     return mask;
   }
