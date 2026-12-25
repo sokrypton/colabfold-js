@@ -33,6 +33,7 @@
  * of tokens that need that constant instead of a tower output.
  */
 import { canonicallyNamedLigand } from "../af3/featurise/batch.js";
+import { appendEsmContext } from "../af3/featurise/esm2-input.js";
 import { featuriseProtein } from "../af3/featurise/featurise.js";
 
 /** ESM-C's alphabet, which is what the language model is tokenised in. */
@@ -305,6 +306,8 @@ export function featuriseForEsmfold2(input, options = {}) {
     tokenBonds: batch.bondMatrix ?? new Float32Array(tokens * tokens),
     tokenMask: new Float32Array(tokens).fill(1),
     sequence: batch.sequence, chains: batch.chains, chainKinds: batch.chainKinds,
+    ...((options.proteinContexts ?? request.proteinContexts) === undefined
+      ? {} : { proteinContexts: options.proteinContexts ?? request.proteinContexts }),
   };
 }
 
@@ -328,7 +331,7 @@ export function featuriseForEsmfold2(input, options = {}) {
  *   `tokenToRow[token]` indexes the tower's output, or -1 for a token the
  *   tower never saw - which is every non-protein one.
  */
-export function languageModelInput(features) {
+export function languageModelInput(features, proteinContexts = features.proteinContexts) {
   const { tokens, molType, asymId, residueIndex, inputIds } = features;
   const rows = [];
   const rowOfKey = new Map();
@@ -356,14 +359,18 @@ export function languageModelInput(features) {
   chainOrder.forEach((chain, index) => {
     ids.push(ESM_BOS);
     sequenceId.push(index);
-    for (let row = 0; row < rows.length; row += 1) {
-      if (rows[row].chain !== chain) continue;
-      positionOfRow[row] = ids.length;
-      ids.push(rows[row].id);
-      sequenceId.push(index);
+    const first = ids.length;
+    const retained = [];
+    for (let row = 0; row < rows.length; row += 1) if (rows[row].chain === chain) retained.push(row);
+    const context = appendEsmContext(ids, proteinContexts, chain, retained.length, false);
+    for (let i = 0; i < retained.length; i += 1) {
+      const row = retained[i];
+      positionOfRow[row] = first + (context ? context.indices[i] : i);
+      if (context) ids[positionOfRow[row]] = rows[row].id;
+      else ids.push(rows[row].id);
     }
     ids.push(ESM_EOS);
-    sequenceId.push(index);
+    while (sequenceId.length < ids.length) sequenceId.push(index);
   });
   for (let token = 0; token < tokens; token += 1) {
     if (tokenToRow[token] >= 0) tokenToRow[token] = positionOfRow[tokenToRow[token]];

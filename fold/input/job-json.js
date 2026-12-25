@@ -76,6 +76,7 @@ export function jobRequestJson({ name, seed, entities }) {
   // `ligand` code cannot hold.
   if ((entities ?? []).some((entity) => (entity.type === "smiles" || entity.type === "bond"
     || entity.type === "crosslink" || CONSTRAINT_TYPES.includes(entity.type)
+    || entity.proteinContext !== undefined
     || (entity.type === "ligand" && (entity.value ?? "").includes(",")))
     && (entity.value ?? "").trim() !== "")) {
     return openDialectJson({ name, seed, entities });
@@ -187,7 +188,8 @@ function openDialectJson({ name, seed, entities }) {
           ptmPosition: modification.position,
         }));
       sequences.push({ protein: { id, sequence: cleanSequence(value),
-        ...(modifications.length === 0 ? {} : { modifications }) } });
+        ...(modifications.length === 0 ? {} : { modifications }),
+        ...(entity.proteinContext === undefined ? {} : { proteinContext: entity.proteinContext }) } });
     } else if (entity.type === "dna" || entity.type === "rna") {
       const modifications = (entity.modifications ?? [])
         .filter((modification) => (modification.code ?? "").trim() !== "")
@@ -339,7 +341,8 @@ const ALLOWED_KEYS = {
   },
   alphafold3: {
     protein: ["id", "sequence", "modifications", "description", "unpairedMsa",
-              "unpairedMsaPath", "pairedMsa", "pairedMsaPath", "templates"],
+              "unpairedMsaPath", "pairedMsa", "pairedMsaPath", "templates",
+              "proteinContext"],
     dna: ["id", "sequence", "modifications", "description"],
     rna: ["id", "sequence", "modifications", "description", "unpairedMsa",
           "unpairedMsaPath"],
@@ -491,6 +494,42 @@ function readTemplates(body, where) {
            ...(mapping === undefined ? {} : { mapping }) };
 }
 
+const PROTEIN_CODES = Object.freeze({
+  A: "ALA", R: "ARG", N: "ASN", D: "ASP", C: "CYS", Q: "GLN", E: "GLU", G: "GLY",
+  H: "HIS", I: "ILE", L: "LEU", K: "LYS", M: "MET", F: "PHE", P: "PRO", S: "SER",
+  T: "THR", W: "TRP", Y: "TYR", V: "VAL",
+});
+
+/**
+ * Uncropped CCD residue sequence and zero-based retained indices for a cropped protein chain
+ * (twin of colabfold-cpp featurise/job.h readProteinContext).
+ */
+function readProteinContext(context, retained, where) {
+  const error = `${where}: invalid proteinContext`;
+  if (context === null || typeof context !== "object" || Array.isArray(context)) refuse(error);
+  const keys = Object.keys(context);
+  if (keys.length !== 2 || !Object.hasOwn(context, "residues") || !Object.hasOwn(context, "indices")) refuse(error);
+  const { residues, indices } = context;
+  if (!Array.isArray(residues) || !Array.isArray(indices) || indices.length !== retained.length) refuse(error);
+  const fullResidues = [];
+  for (const code of residues) {
+    if (typeof code !== "string" || !/^[A-Z0-9]{1,5}$/.test(code)) refuse(`${error} CCD code`);
+    fullResidues.push(code);
+  }
+  const fullIndices = [];
+  for (const index of indices) {
+    if (typeof index !== "number" || !Number.isInteger(index) || index < 0 || index >= fullResidues.length
+        || (fullIndices.length > 0 && index <= fullIndices[fullIndices.length - 1])) {
+      refuse(`${error} indices`);
+    }
+    if (fullResidues[index] !== retained[fullIndices.length]) {
+      refuse(`${error}: retained residue does not match the structure`);
+    }
+    fullIndices.push(index);
+  }
+  return { residues: fullResidues, indices: fullIndices };
+}
+
 /** One `sequences` entry, as an entity. */
 function readEntry(entry, index, state) {
   const keys = Object.keys(entry ?? {});
@@ -588,9 +627,22 @@ function readEntry(entry, index, state) {
   }
   const inlineMsa = readAlignment(body, where, state);
   const template = type === "protein" ? readTemplates(body, where) : undefined;
-  return { type, value: sequence.trim().toUpperCase(), copies, modifications,
+  const value = sequence.trim().toUpperCase();
+  let proteinContext;
+  if (type === "protein" && body.proteinContext !== undefined) {
+    const retained = Array.from(value, (letter) => PROTEIN_CODES[letter] ?? "UNK");
+    for (const modification of modifications) {
+      if (modification.position < 1 || modification.position > retained.length) {
+        refuse(`${where}: invalid modification position`);
+      }
+      retained[modification.position - 1] = modification.code;
+    }
+    proteinContext = readProteinContext(body.proteinContext, retained, where);
+  }
+  return { type, value, copies, modifications,
            ids: idsOf(body), inlineMsa,
-           ...(template === undefined ? {} : { template }) };
+           ...(template === undefined ? {} : { template }),
+           ...(proteinContext === undefined ? {} : { proteinContext }) };
 }
 
 /**
