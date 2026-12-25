@@ -99,39 +99,130 @@ export function loopOf(text, prefix) {
   let fields = [];   // (the row so far: it may run over several lines)
   let inHeader = false;
   let inBody = false;
-  for (const line of lines) {
+  let sawLoop = false;
+  let pendingItem = null;
+  for (let i = 0; i < lines.length; i += 1) {
+    const line = lines[i];
+    // An mmCIF semicolon text field begins with `;` in column 0 and runs until the next line starting with `;`.
+    if (line[0] === ";") {
+      const parts = [line.slice(1)];
+      let closed = false;
+      while (i + 1 < lines.length) {
+        i += 1;
+        if (lines[i][0] === ";") { closed = true; break; }
+        parts.push(lines[i]);
+      }
+      if (!closed) throw new Error(`${prefix}: unterminated multiline mmCIF text block`);
+      const block = (parts.length > 1 && parts[0] === "" ? parts.slice(1) : parts).join("\n");
+      if (!inHeader) continue;
+      if (pendingItem !== null) {
+        single.set(pendingItem, block);
+        pendingItem = null;
+        continue;
+      }
+      if (single.size > 0) continue;
+      fields.push(block);
+      inBody = true;
+      if (fields.length > columns.length) break;
+      if (fields.length === columns.length) { rows.push(fields); fields = []; }
+      continue;
+    }
     const trimmed = line.trim();
     if (trimmed.startsWith(`${prefix}.`)) {
       if (inBody) break;              // a second loop with the same prefix
-      const [item, ...value] = trimmed.slice(prefix.length + 1).split(/\s+/);
+      const parts = cifFields(trimmed.slice(prefix.length + 1));
+      const item = parts[0];
       columns.push(item);
-      if (value.length > 0 && value[0][0] !== "#") single.set(item, value.join(" "));
+      if (parts.length > 1 && parts[1][0] !== "#") {
+        single.set(item, stripQuotes(parts[1]));
+        pendingItem = null;
+      } else if (pendingItem !== null) {
+        // Two consecutive bare headers without values can only be a loop (even if `loop_` was omitted).
+        sawLoop = true;
+        pendingItem = null;
+      } else {
+        pendingItem = sawLoop ? null : item;
+      }
       inHeader = true;
       continue;
     }
-    if (!inHeader || trimmed === "" || trimmed[0] === "#") continue;
     const keyword = trimmed.slice(0, 5).toUpperCase();
+    if (!inHeader) {
+      if (keyword === "LOOP_") sawLoop = true;
+      else if (trimmed !== "" && trimmed[0] !== "#") sawLoop = false;
+      continue;
+    }
+    if (trimmed === "" || trimmed[0] === "#") continue;
     if (keyword === "LOOP_") {
-      if (inBody) break;
+      if (inBody || single.size > 0) break;
       continue;
     }
     if (trimmed[0] === "_" || keyword === "DATA_") break;
+    if (pendingItem !== null) {
+      const nextFields = [];
+      for (const field of cifFields(trimmed)) {
+        if (field[0] === "#") break;
+        nextFields.push(field);
+      }
+      if (nextFields.length === 1) {
+        single.set(pendingItem, stripQuotes(nextFields[0]));
+        pendingItem = null;
+        continue;
+      }
+      pendingItem = null;
+    }
     if (single.size > 0) continue;
     for (const field of cifFields(trimmed)) {
       if (field[0] === "#") break;
       fields.push(stripQuotes(field));
+      if (fields.length === columns.length) { rows.push(fields); fields = []; }
     }
     inBody = true;
-    if (fields.length > columns.length) break;
-    if (fields.length === columns.length) { rows.push(fields); fields = []; }
   }
   if (fields.length > 0) {
     throw new Error(`${prefix} row ${rows.length + 1} does not have one value for each of the ${columns.length} columns`);
   }
   if (rows.length === 0 && single.size > 0) {
-    rows.push(columns.map((item) => stripQuotes(single.get(item) ?? "")));
+    rows.push(columns.map((item) => single.get(item) ?? ""));
   }
   return { columns, rows };
+}
+
+/** Read `_chem_comp.id` from either a tag-value pair or a `loop_` `_chem_comp` table. */
+function chemCompId(text) {
+  const table = loopOf(text, "_chem_comp");
+  const idx = table.columns.indexOf("id");
+  const raw = idx >= 0 && table.rows.length > 0 ? table.rows[0][idx] : undefined;
+  return raw !== undefined && raw !== "" ? raw : undefined;
+}
+
+/**
+ * The components a job's `userCCD` defines, keyed by upper-cased `_chem_comp.id` -> its `data_` mmCIF block.
+ *
+ * @param {string | null | undefined} text
+ * @returns {Map<string, string>}
+ */
+export function userCcdMap(text) {
+  const out = new Map();
+  if (typeof text !== "string" || text.trim() === "") return out;
+  for (const block of text.split(/^(?=data_)/im)) {
+    if (!/^data_/i.test(block.trim())) continue;
+    const raw = chemCompId(block);
+    if (raw !== undefined) out.set(raw.toUpperCase(), block);
+  }
+  return out;
+}
+
+/**
+ * The components a job's `userCCD` defines (each `data_` block one, named by its
+ * `_chem_comp.id`, as parseCcdComponent reads it), upper-cased - the codes AlphaFold 3
+ * takes from it whatever their characters.
+ *
+ * @param {string} text
+ * @returns {string[]}
+ */
+export function userCcdCodes(text) {
+  return [...userCcdMap(text).keys()];
 }
 
 /**
@@ -146,19 +237,6 @@ export function loopOf(text, prefix) {
  *            x: number, y: number, z: number}[],
  *           bonds: {from: number, to: number, order: number}[]}}
  */
-/**
- * The components a job's `userCCD` defines (each `data_` block one, named by its
- * `_chem_comp.id`, as parseCcdComponent reads it), upper-cased - the codes AlphaFold 3
- * takes from it whatever their characters.
- *
- * @param {string} text
- * @returns {string[]}
- */
-export function userCcdCodes(text) {
-  return text.split(/^(?=data_)/m).filter((b) => b.trim().startsWith("data_"))
-    .map((block) => block.match(/_chem_comp\.id\s+(\S+)/)?.[1]?.replace(/['"]/g, ""))
-    .filter((code) => code !== undefined).map((code) => code.toUpperCase());
-}
 
 // Python's int(float(text)) for a CCD charge, 0 where float() refuses it (strtod's grammar: a decimal or exponent number)
 function ccdCharge(text) {
@@ -168,7 +246,7 @@ function ccdCharge(text) {
 }
 
 export function parseCcdComponent(text) {
-  const code = text.match(/_chem_comp\.id\s+(\S+)/)?.[1]?.replace(/['"]/g, "");
+  const code = chemCompId(text);
   if (code === undefined) throw new Error("this mmCIF has no _chem_comp.id");
 
   const atomLoop = loopOf(text, "_chem_comp_atom");
@@ -204,7 +282,7 @@ export function parseCcdComponent(text) {
   const heavy = atomLoop.rows.filter(
     (row) => !["H", "D"].includes((at(row, "type_symbol") ?? "").toUpperCase()));
   const ideal = heavy.every((row) => ["x", "y", "z"].every(
-    (axis) => Number.isFinite(Number.parseFloat(at(row, `pdbx_model_Cartn_${axis}_ideal`)))));
+    (axis) => Number.isFinite(Math.fround(Number.parseFloat(at(row, `pdbx_model_Cartn_${axis}_ideal`))))));
   // 🔴 AND THE IDEAL COORDINATES ARE CENTRED TOO: about 250 entries (B12, everolimus, rifaximin's by 147 A) lie far
   // from the origin, and Boltz-2 and Chai-1, which embed the absolute position, distorted them (colabfold-cpp
   // 8d873e0; chai_lab all_atom_residue_tokenizer.py:558)
@@ -220,8 +298,18 @@ export function parseCcdComponent(text) {
     const column = ideal ? `pdbx_model_Cartn_${axis}_ideal` : `model_Cartn_${axis}`;
     const parsed = Number.parseFloat(at(row, column));
     if (monatomic) return 0;
-    if (Number.isFinite(parsed)) return Math.round((parsed - centre[axis]) * 1000) / 1000;
+    const centred = Math.round((parsed - centre[axis]) * 1000) / 1000;
+    if (Number.isFinite(Math.fround(parsed)) && Number.isFinite(Math.fround(centred))) return centred;
     throw new Error(`${code} has no usable ${axis} coordinate`);
+  };
+  const parseCharge = (row) => {
+    const raw = (at(row, "charge") ?? "").trim();
+    if (raw === "" || raw === "?" || raw === ".") return 0;
+    const parsed = Number.parseFloat(raw);
+    if (!Number.isFinite(Math.fround(parsed))) {
+      throw new Error(`${code} has non-finite charge ${raw}`);
+    }
+    return parsed || 0;
   };
 
   const byName = new Map();
@@ -234,7 +322,7 @@ export function parseCcdComponent(text) {
     atoms.push({
       name,
       element: ELEMENT_SYMBOLS.indexOf(symbol) + 1,
-      charge: Number.parseFloat(at(row, "charge") ?? "0") || 0,
+      charge: parseCharge(row),
       // 🔴 A LEAVING ATOM IS PRESENT IN THE COMPONENT AND ABSENT FROM THE
       // POLYMER. The dictionary describes a free amino acid, so a modified
       // residue carries the OXT it would lose on forming a peptide bond -

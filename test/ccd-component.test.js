@@ -6,10 +6,11 @@
  * loops is the whole difficulty: the column list is long, it has grown over the
  * years, and the coordinates sit AFTER three flags that did not always exist.
  */
+import { readFileSync } from "node:fs";
 import { strict as assert } from "node:assert";
 import { describe, it } from "node:test";
 
-import { ccdUrl, parseCcdComponent, polymerResidue } from "../shared/af3/featurise/ccd-component.js";
+import { ccdUrl, loopOf, parseCcdComponent, polymerResidue, userCcdMap } from "../shared/af3/featurise/ccd-component.js";
 
 // GOL, as files.rcsb.org serves it. Hydrogens kept in, so the test can show
 // they are dropped; one atom name quoted, as components with primes are.
@@ -291,5 +292,64 @@ describe("CCD component", () => {
     assert.equal(ccdUrl("gol"), "https://files.rcsb.org/ligands/download/GOL.cif");
     assert.throws(() => ccdUrl("not a code"), /not a CCD code/);
     assert.throws(() => ccdUrl(""), /not a CCD code/);
+  });
+});
+
+describe("mmCIF multiline text blocks and userCcdMap", () => {
+  it("reads semicolon multiline blocks in unlooped and looped categories, and skips blocks in other categories", () => {
+    const cif6og = readFileSync(new URL("../tools/fixtures/ccd/6OG.cif", import.meta.url), "utf8");
+    const comp = loopOf(cif6og, "_chem_comp");
+    const nameCol = comp.columns.indexOf("name");
+    assert.equal(comp.rows.length, 1);
+    assert.equal(comp.rows[0][nameCol], "6-O-METHYL GUANOSINE-5'-MONOPHOSPHATE");
+
+    const ids = loopOf(cif6og, "_pdbx_chem_comp_identifier");
+    const idCol = ids.columns.indexOf("identifier");
+    assert.ok(ids.rows.length >= 2);
+    assert.ok(ids.rows.some((r) => r[idCol].includes("6-methoxy")));
+
+    // A semicolon block in an earlier category containing misleading `_chem_comp_atom.*` text must be skipped.
+    const tricky = GOL.replace(
+      "_chem_comp.name                                  GLYCEROL",
+      "_chem_comp.name\n;GLYCEROL\n_chem_comp_atom.comp_id FAKE\nloop_\n;",
+    );
+    const compTricky = loopOf(tricky, "_chem_comp");
+    assert.equal(compTricky.rows[0][compTricky.columns.indexOf("name")], "GLYCEROL\n_chem_comp_atom.comp_id FAKE\nloop_");
+    assert.deepEqual(parseCcdComponent(tricky), parseCcdComponent(GOL));
+
+    // Unterminated semicolon block is refused loudly.
+    assert.throws(() => loopOf("data_X\n_chem_comp.name\n;unterminated\n", "_chem_comp"),
+      /unterminated multiline mmCIF text block/);
+  });
+
+  it("maps each data_ block of userCCD by upper-cased _chem_comp.id", () => {
+    assert.equal(userCcdMap(null).size, 0);
+    assert.equal(userCcdMap("   ").size, 0);
+    const combined = `${GOL}\n${MG.replace("_chem_comp.id                                    MG", "_chem_comp.id\n'mg'")}`;
+    const map = userCcdMap(combined);
+    assert.deepEqual([...map.keys()], ["GOL", "MG"]);
+    assert.equal(parseCcdComponent(map.get("GOL")).code, "GOL");
+    assert.equal(parseCcdComponent(map.get("MG")).code.toUpperCase(), "MG");
+
+    // Uppercase DATA_, looped _chem_comp, and multiple loop rows on a single line.
+    const looped = `DATA_FOO
+loop_
+_chem_comp.id
+_chem_comp.name
+FOO 'Test Ligand'
+loop_
+_chem_comp_atom.atom_id
+_chem_comp_atom.type_symbol
+_chem_comp_atom.charge
+_chem_comp_atom.pdbx_model_Cartn_x_ideal
+_chem_comp_atom.pdbx_model_Cartn_y_ideal
+_chem_comp_atom.pdbx_model_Cartn_z_ideal
+C1 C 0 0 0 0 O1 O 0 1.2 0 0
+`;
+    const loopedMap = userCcdMap(looped);
+    assert.deepEqual([...loopedMap.keys()], ["FOO"]);
+    const parsed = parseCcdComponent(loopedMap.get("FOO"));
+    assert.equal(parsed.code, "FOO");
+    assert.deepEqual(parsed.atoms.map((a) => a.name), ["C1", "O1"]);
   });
 });

@@ -16,7 +16,7 @@
  */
 import { startFromPdb } from "../../shared/af3/structure/warm-start.js";
 import { motifSlots } from "../../cpu/af3/diffusion/inpaint.js";
-import { ccdUrl, parseCcdComponent, ligandChain } from "../../shared/af3/featurise/ccd-component.js";
+import { ccdUrl, parseCcdComponent, ligandChain, userCcdMap } from "../../shared/af3/featurise/ccd-component.js";
 import { smilesComponent, rdkitAromatic } from "../../shared/chem/component.js";
 import { CROSSLINKER_COMPONENTS } from "../../shared/chem/crosslinkers.js";
 import { af3BatchFromA3m } from "../../shared/af3/featurise/batch.js";
@@ -432,8 +432,15 @@ export async function foldAf3(options) {
   // reads a 515 MB CCD pickle; a fold touches only the components its ligands
   // name, and the PDB serves each as one small mmCIF. The 21 polymer components
   // stay baked in reference-conformers.js, because every fold needs those.
+  const userComponents = userCcdMap(options.userCcd);
   const componentCache = new Map();
   const component = async (code, what) => {
+    if (!componentCache.has(code)) {
+      const userBlock = userComponents.get(code.toUpperCase());
+      if (userBlock !== undefined) {
+        componentCache.set(code, parseCcdComponent(userBlock));
+      }
+    }
     // a crosslinker's bridge is built in (shared/chem/crosslinkers.js), not a PDB entry
     if (!componentCache.has(code) && CROSSLINKER_COMPONENTS[code] !== undefined) {
       componentCache.set(code, parseCcdComponent(CROSSLINKER_COMPONENTS[code]));
