@@ -515,7 +515,7 @@ export function buildTargetFeat(execution, { batch, weights, flags, onStage }) {
   onStage?.("target-feat.conditioning", conditioning);
   const encoded = atomCrossAttentionEncoder(execution, {
     conditioning,
-    atomMask: weights.batchTensors.refMask,
+    atomMask: weights.batchTensors.atomMask ?? weights.batchTensors.refMask,
     refPos: weights.batchTensors.refPos,
     refSpaceUid: weights.batchTensors.refSpaceUid,
     gathers: weights.batchTensors.gathers,
@@ -721,6 +721,7 @@ export function* foldAf3Steps(execution, call) {
   const batchTensors = {
     refPos: upload(batch.refPos, "af3.batch.ref-pos"),
     refMask: upload(batch.refMask, "af3.batch.ref-mask"),
+    atomMask: upload(batch.predDenseAtomMask ?? batch.refMask, "af3.batch.atom-mask"),
     refElement: upload(batch.refElement, "af3.batch.ref-element"),
     refCharge: upload(batch.refCharge, "af3.batch.ref-charge"),
     refAtomNameChars: upload(batch.refAtomNameChars, "af3.batch.ref-names"),
@@ -983,7 +984,7 @@ export function* foldAf3Steps(execution, call) {
   const headWeights = weights.diffusion;
   const headInput = {
     conditioning: undefined, // filled below, because the head needs its own copy
-    atomMask: batchTensors.refMask,
+    atomMask: batchTensors.atomMask,
     seqMask: batchTensors.seqMask,
     refPos: batchTensors.refPos,
     refSpaceUid: batchTensors.refSpaceUid,
@@ -1032,10 +1033,10 @@ export function* foldAf3Steps(execution, call) {
   // `call.positions` (a diagnostic): the confidence head scores these instead of what was sampled - another backend's
   // coordinates, so a confidence disagreement is separated from a sampler one
   const sampledPositions = yield* sampleOnWebGl2Steps(execution, headInput, {
-    steps, mask: batch.refMask, normal: call.normal ?? normalFrom(seed),
+    steps, mask: batch.predDenseAtomMask ?? batch.refMask, normal: call.normal ?? normalFrom(seed),
     ...SAMPLER_DEFAULTS,
-    ...(call.sampler ?? {}),
     ...(weights.dialect?.sampler ?? {}),
+    ...(call.sampler ?? {}),
     realign: weights.dialect?.realignSampler === true,
     onStep: call.onStep,
   });
@@ -1098,8 +1099,9 @@ export function* foldAf3Steps(execution, call) {
     // `_compute_ptm` reads for both - and the interface term for the chain
     // scores, d0 from the pair's own chains.
     // ...both from one sweep of the softmax (`tmTermsFromLogits`)
+    const scoreAsym = batch.outputAsymId ?? batch.asymId;
     const { adjusted: tmAdjusted, interface: tmInterface } = tmTermsFromLogits(paeLogits, tokens,
-      tmPerBinFor(centres, tmScoreD0(tokens)), chainTmInfo(batch.asymId, seqMask, centres));
+      tmPerBinFor(centres, tmScoreD0(tokens)), chainTmInfo(scoreAsym, seqMask, centres));
     // 🔴 AND THE ANCHORS ARE THE TOKENS WITH FRAMES, AF3's pae_single_mask: an
     // ion, a two-atom ligand and a colinear three-atom one align nothing. It
     // moves pTM and ipTM by almost nothing - a framed token wins the maximum
@@ -1109,7 +1111,7 @@ export function* foldAf3Steps(execution, call) {
       asymId: batch.asymId, residueIndex: batch.residueIndex,
       refPos: batch.refPos, refMask: batch.refMask });
     scores = { ...af3TmScores({ tmAdjusted, tmInterface, tokens,
-      asymId: batch.asymId, seqMask, frame }), tmAdjusted, tmInterface, frame };
+      asymId: scoreAsym, seqMask, frame }), tmAdjusted, tmInterface, frame };
     call.onStage?.("confidence", {});
   }
 
@@ -1125,8 +1127,9 @@ export function* foldAf3Steps(execution, call) {
 
   let total = 0;
   let live = 0;
+  const liveMask = batch.predDenseAtomMask ?? batch.refMask;
   for (let atom = 0; atom < atoms; atom += 1) {
-    if (!(batch.refMask[atom] > 0)) continue;
+    if (!(liveMask[atom] > 0)) continue;
     total += plddt[atom];
     live += 1;
   }

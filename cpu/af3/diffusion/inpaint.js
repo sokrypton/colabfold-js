@@ -36,7 +36,9 @@ function nameAt(chars, slot) {
  * @returns {{slots: Int32Array, xyz: Float32Array, dropped: number}}
  */
 export function motifSlots(batch, entries) {
-  const tokens = batch.asymId.length;
+  const asym = batch.outputAsymId ?? batch.asymId;
+  const chars = batch.displayAtomNameChars ?? batch.refAtomNameChars;
+  const tokens = asym.length;
   const dense = batch.predDenseAtomMask.length / tokens;
   const kept = [];
   let dropped = 0;
@@ -44,10 +46,10 @@ export function motifSlots(batch, entries) {
     if (token >= tokens) throw new Error(`a motif names token ${token} of ${tokens}`);
     const found = [];
     for (let t = token >= 0 ? token : 0; t < (token >= 0 ? token + 1 : tokens); t += 1) {
-      if (token < 0 && batch.asymId[t] !== -token) continue;
+      if (token < 0 && asym[t] !== -token) continue;
       for (let a = 0; a < dense; a += 1) {
         const slot = t * dense + a;
-        if (batch.predDenseAtomMask[slot] && nameAt(batch.refAtomNameChars, slot) === atom) found.push(slot);
+        if (batch.predDenseAtomMask[slot] && nameAt(chars, slot) === atom) found.push(slot);
       }
     }
     if (found.length === 0 && optional === true) { dropped += 1; return; }

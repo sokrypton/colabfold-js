@@ -194,7 +194,7 @@ export async function buildTargetFeat(batch, weights, device) {
 
   const shared = {
     shape: batch.shape, dialect: weights.dialect,
-    conditioning, atomMask: batch.refMask,
+    conditioning, atomMask: batch.predDenseAtomMask ?? batch.refMask,
     refPos: batch.refPos, refSpaceUid: batch.refSpaceUid,
     tokenAtomsToQueries: batch.tokenAtomsToQueries,
     queriesToKeys: batch.queriesToKeys,
@@ -1291,8 +1291,8 @@ async function foldHolding(device, batch, weights, options, held) {
     steps, stopAfter: options.stopAfter, head,
     normal: normalFrom(options.seed ?? 20260831),
     onStep,
-    ...(options.schedule ?? {}),
     ...DIFFUSION_DEFAULTS,
+    ...(options.schedule ?? {}),
     ...(options.diffusion ?? {}),
   });
 
