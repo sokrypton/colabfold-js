@@ -141,11 +141,14 @@ function stripYamlComment(line) {
   let inDouble = false;
   for (let i = 0; i < line.length; i++) {
     const ch = line[i];
+    if (inDouble && ch === '\\') {
+      i++;
+      continue;
+    }
     if (ch === "'" && !inDouble) {
       if (inSingle && line[i + 1] === "'") { i++; continue; }
       inSingle = !inSingle;
     } else if (ch === '"' && !inSingle) {
-      if (ch === '\\') { i++; continue; }
       inDouble = !inDouble;
     } else if (ch === '#' && !inSingle && !inDouble) {
       if (i === 0 || /\s/.test(line[i - 1])) {
@@ -159,7 +162,7 @@ function stripYamlComment(line) {
 function parseYamlScalar(raw) {
   const s = raw.trim();
   if (s === '') return null;
-  if ((s.startsWith('"') && s.endsWith('"')) || (s.startsWith("'") && s.endsWith("'"))) {
+  if (s.length >= 2 && ((s.startsWith('"') && s.endsWith('"')) || (s.startsWith("'") && s.endsWith("'")))) {
     const q = s[0];
     const inner = s.slice(1, -1);
     if (q === "'") return inner.replace(/''/g, "'");
@@ -169,7 +172,7 @@ function parseYamlScalar(raw) {
   if (s === 'false' || s === 'False' || s === 'FALSE') return false;
   if (s === 'null' || s === 'Null' || s === 'NULL' || s === '~') return null;
   if (/^-?\d+$/.test(s)) return parseInt(s, 10);
-  if (/^-?\d+\.\d*(?:[eE][+-]?\d+)?$/.test(s)) return parseFloat(s);
+  if (/^-?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?$/.test(s)) return parseFloat(s);
   return s;
 }
 
@@ -181,6 +184,11 @@ function splitTopLevel(str, sep) {
   let inDouble = false;
   for (let i = 0; i < str.length; i++) {
     const ch = str[i];
+    if (inDouble && ch === '\\' && i + 1 < str.length) {
+      buf += ch + str[i + 1];
+      i++;
+      continue;
+    }
     if (ch === "'" && !inDouble) {
       if (inSingle && str[i + 1] === "'") { buf += "''"; i++; continue; }
       inSingle = !inSingle;
@@ -188,7 +196,7 @@ function splitTopLevel(str, sep) {
       continue;
     }
     if (ch === '"' && !inSingle) {
-      if (str[i - 1] !== '\\') inDouble = !inDouble;
+      inDouble = !inDouble;
       buf += ch;
       continue;
     }

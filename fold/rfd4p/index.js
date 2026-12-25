@@ -95,9 +95,18 @@ import {
   encoderSeqFeatures,
 } from '../../cpu/rfd4p/encoder.js';
 import {
+  normalizeNormType,
+  resolveAutoencoderSpec,
+  resolveRfd4pModelSpec,
+  resolveTrunkSpec,
+  toCpuNormType,
+  toGpuNormType,
+} from '../../shared/rfd4p/model-spec.js';
+import {
   adaptiveLayerNorm,
   adaptiveOutputScale,
   applyNorm,
+  applyPairToSingle,
   forwardTrunkCpu,
   generateRfd4pCpu,
   layerNorm,
@@ -213,6 +222,13 @@ export {
   adaptiveLayerNorm,
   adaptiveOutputScale,
   applyNorm,
+  applyPairToSingle,
+  normalizeNormType,
+  resolveAutoencoderSpec,
+  resolveRfd4pModelSpec,
+  resolveTrunkSpec,
+  toCpuNormType,
+  toGpuNormType,
   forwardTrunkCpu,
   generateRfd4pCpu,
   layerNorm,

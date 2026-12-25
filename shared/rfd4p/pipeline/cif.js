@@ -197,6 +197,7 @@ function tokenizeCif(text) {
     // Multiline semicolon string at start of line
     if (atLineStart && text[i] === ';') {
       let end = i + 1;
+      let closed = false;
       while (end < n) {
         if ((text[end] === '\n' || text[end] === '\r') && end + 1 < n) {
           let next = end + 1;
@@ -206,12 +207,20 @@ function tokenizeCif(text) {
             tokens.push({ value: val, quoted: true });
             i = next + 1;
             atLineStart = false;
+            closed = true;
             break;
           }
         }
         end++;
       }
-      if (end >= n) break;
+      if (!closed) {
+        // Unclosed semicolon block: recover at the end of the current line instead of silently dropping the rest of the file.
+        let lineEnd = i + 1;
+        while (lineEnd < n && text[lineEnd] !== '\n' && text[lineEnd] !== '\r') lineEnd++;
+        tokens.push({ value: text.slice(i + 1, lineEnd), quoted: true });
+        i = lineEnd;
+        atLineStart = false;
+      }
       continue;
     }
 
@@ -275,9 +284,12 @@ export function parseCifBlock(cifText) {
   let i = 0;
   const n = tokens.length;
 
+  let sawData = false;
   while (i < n) {
     const tok = tokens[i];
     if (!tok.quoted && tok.value.startsWith('data_')) {
+      if (sawData) break;
+      sawData = true;
       i++;
       continue;
     }

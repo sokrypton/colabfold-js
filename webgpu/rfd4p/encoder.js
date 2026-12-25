@@ -13,18 +13,15 @@
 
 import { aeMasks } from '../../cpu/rfd4p/decoder.js';
 import { encoderPostprocess, encoderSeqFeatures } from '../../cpu/rfd4p/encoder.js';
-import { LAYER_COND_FLOATS, TokenBlocks, tokenBuffers, uploadTokenLayer } from './blocks.js';
+import { resolveAutoencoderSpec, toGpuNormType } from '../../shared/rfd4p/model-spec.js';
+import { TokenBlocks, layerCondFloats, tokenBuffers, uploadTokenLayer } from './blocks.js';
 import { Rfd4pEngine } from './engine.js';
 
 const PREFIX = 'autoencoder.encoder';
-const D = 768;
-const C = 128;
-const H = 12;
 
-function checkConfig(cfg) {
-  const want = { token_dim: D, dim_cond: C, nheads: H };
-  for (const [k, v] of Object.entries(want)) {
-    if (cfg[k] !== v) throw new Error(`rfd4p encoder: config ${k}=${cfg[k]}, kernels are built for ${v}`);
+function checkSpec(spec) {
+  if (spec.hasPairTrack) {
+    throw new Error('rfd4p encoder: WebGPU encoder does not implement the optional autoencoder pair track; use CPU or WebGL');
   }
 }
 
@@ -36,13 +33,18 @@ export class Rfd4pEncoderGpu {
    * @param {{half?: boolean}} [opts]
    */
   constructor(device, weights, cfg, opts = {}) {
-    checkConfig(cfg);
+    this.spec = resolveAutoencoderSpec('encoder', cfg, weights);
+    checkSpec(this.spec);
     this.engine = new Rfd4pEngine(device);
     this.rawWeights = weights;
     this.cfg = cfg;
     this.half = opts.half ?? false;
-    this.nlayers = cfg.nlayers;
-    this.latentDim = cfg.latent_z_dim ?? 32;
+    this.D = this.spec.D;
+    this.C = this.spec.C;
+    this.H = this.spec.H;
+    this.normType = toGpuNormType(this.spec.normType);
+    this.nlayers = this.spec.nLayers;
+    this.latentDim = this.spec.latentDim;
     this.outDim = 2 * this.latentDim;
     this.na = 0;
     this.fdim = 0;
@@ -51,25 +53,28 @@ export class Rfd4pEncoderGpu {
 
   uploadWeights(src) {
     const e = this.engine;
+    const { D, C } = this;
     const get = (k) => {
       const t = src[k];
       if (!t) throw new Error(`rfd4p encoder: missing weight ${k}`);
       return t.data ?? t;
     };
     const opt = (k) => (src[k] ? src[k].data ?? src[k] : null);
-    const mat = (k) => e.weight(k, get(k), this.half);
+    const mat = (k, inC = D) => e.weight(k, get(k), this.half && inC % 2 === 0);
     const vec = (k) => e.weight(k, get(k), false);
+    const ovec = (k) => (opt(k) ? e.weight(k, opt(k), false) : null);
     const w = {
       seqLin: e.weight(`${PREFIX}.init_repr_factory.linear_out.weight`, get(`${PREFIX}.init_repr_factory.linear_out.weight`), this.half, D),
       layers: [],
       head: {
         normW: vec(`${PREFIX}.latent_decoder_mean_n_log_scale.0.weight`),
-        normB: vec(`${PREFIX}.latent_decoder_mean_n_log_scale.0.bias`),
+        normB: ovec(`${PREFIX}.latent_decoder_mean_n_log_scale.0.bias`),
         lin: mat(`${PREFIX}.latent_decoder_mean_n_log_scale.1.weight`),
+        linB: ovec(`${PREFIX}.latent_decoder_mean_n_log_scale.1.bias`),
       },
     };
     for (let i = 0; i < this.nlayers; i += 1) {
-      w.layers.push(uploadTokenLayer(e, get, opt, `${PREFIX}.transformer_layers.${i}`, this.half, C));
+      w.layers.push(uploadTokenLayer(e, get, opt, `${PREFIX}.transformer_layers.${i}`, this.half, C, { tokenDim: D, useQkNorm: this.spec.useQkNorm }));
     }
     return w;
   }
@@ -90,34 +95,39 @@ export class Rfd4pEncoderGpu {
   async _record(na, fdim) {
     if (this.na === na && this.fdim === fdim) return;
     const e = this.engine;
+    const { D, C, H, normType } = this;
+    const condFloats = layerCondFloats(D);
     e.releaseActivations();
     this.na = na;
     this.fdim = fdim;
     const fdimPad = this.w.seqLin.stride ?? fdim;
     this.fdimPad = fdimPad;
     const OUT = this.outDim;
+    const w = this.w;
+    const swInner = Math.max(4 * D, ...w.layers.map((L) => L.swInner ?? 4 * D));
     const b = (label, floats) => e.buffer(label, floats);
     const B = (this.buf = {
       seqF: b('enc.seqF', na * fdimPad),
       cZero: b('enc.cZero', C),
-      layerCond: b('enc.layerCond', this.nlayers * LAYER_COND_FLOATS),
+      layerCond: b('enc.layerCond', this.nlayers * condFloats),
       s: b('enc.s', na * D),
-      ...tokenBuffers(e, na, C, 'enc', this.nlayers, 1),
+      ...tokenBuffers(e, na, C, 'enc', this.nlayers, 1, { tokenDim: D, nHeads: H, swInner }),
       out: b('enc.out', na * OUT),
     });
     e.write(B.cZero, new Float32Array(C));
-    const w = this.w;
-    this.blocks = new TokenBlocks(e, na, 'ln', B, 1);
+    this.blocks = new TokenBlocks(e, na, normType, B, 1, { tokenDim: D, nHeads: H });
     e.run(e.program(await this.blocks.precomputeCond(w.layers, B.cZero, B.layerCond)));
 
     const steps = [
       await e.linear({ x: B.seqF, w: w.seqLin, y: B.s, rows: na, inC: fdimPad, outC: D }),
     ];
+    const nextXnF16 = Boolean(this.half && e.hasSubgroupMatrix && na <= 512 && D % 128 === 0 && D >= 256 && D <= 1024 && D / H === 64);
     for (let i = 0; i < this.nlayers; i += 1) {
       const nextL = i + 1 < this.nlayers ? w.layers[i + 1] : null;
+      // Autoencoder output head always uses nn.LayerNorm regardless of block norm_type.
       const nextNorm = nextL
-        ? { type: 'ln', x: B.s, y: B.xn, rows: na, width: D, w: nextL.nodeNorm, b: nextL.nodeNormB,
-            adaln: { gb: B.layerCond, off: (i + 1) * LAYER_COND_FLOATS, stride: 0, postNorm: true } }
+        ? { type: normType, x: B.s, y: B.xn, rows: na, width: D, w: nextL.nodeNorm, b: nextL.nodeNormB, outF16: nextXnF16,
+            adaln: { gb: B.layerCond, off: (i + 1) * condFloats, stride: 0, postNorm: true } }
         : { type: 'ln', x: B.s, y: B.xn, rows: na, width: D, w: w.head.normW, b: w.head.normB };
       steps.push(...(await this.blocks.layer(w.layers[i], B.s, B.layerCond, i, null, [], {
         skipFirstNorm: i > 0,
@@ -125,7 +135,7 @@ export class Rfd4pEncoderGpu {
       })));
     }
     steps.push(
-      await e.linear({ x: B.xn, w: w.head.lin, y: B.out, rows: na, inC: D, outC: OUT }),
+      await e.linear({ x: B.xn, w: w.head.lin, y: B.out, rows: na, inC: D, outC: OUT, bias: w.head.linB }),
     );
     this.encodeProgram = e.program(steps);
   }

@@ -58,10 +58,26 @@ function optional(batch, key) {
   return v ? v.data ?? v : null;
 }
 
+function weightMap(weights) {
+  return weights?.tensors ?? weights;
+}
+
 function weight(weights, name) {
-  const w = weights[name];
+  const map = weightMap(weights);
+  const w = map?.[name];
   if (!w) throw new Error(`missing weight ${name}`);
   return w.data ?? w;
+}
+
+function weightWithDim(weights, name, fallbackDim) {
+  const map = weightMap(weights);
+  const w = map?.[name];
+  if (!w) throw new Error(`missing weight ${name}`);
+  const data = w.data ?? w;
+  const dim = Array.isArray(w.shape) && w.shape.length >= 2 && Number.isInteger(w.shape[1]) && w.shape[1] > 0
+    ? w.shape[1]
+    : fallbackDim;
+  return { data, dim };
 }
 
 /**
@@ -164,12 +180,17 @@ function jacobiEigen4(A0) {
  * @returns {Float32Array} `[n, 18]`
  */
 export function alignChirality(batch, n, xtBbCa, cache = null) {
-  const chir = need(batch, 'chirality');
+  const chir = optional(batch, 'chirality');
+  if (!chir) return new Float32Array(n * 18);
   const mask = need(batch, 'padding_mask');
-  const frames = need(batch, 'chiral_frame_atoms'); // [n, S, 2+K]
-  const owners = need(batch, 'chiral_slot_owner'); // [n, S]
+  const frames = optional(batch, 'chiral_frame_atoms'); // [n, S, 2+K]
+  const owners = optional(batch, 'chiral_slot_owner'); // [n, S]
+  if (!frames || !owners) return Float32Array.from(chir);
   const S = MAX_CHIRAL_SLOTS;
-  const F = batch.chiral_frame_atoms.shape.at(-1);
+  const F = Array.isArray(batch.chiral_frame_atoms?.shape)
+    ? batch.chiral_frame_atoms.shape.at(-1)
+    : (n > 0 && frames.length % (n * S) === 0 ? frames.length / (n * S) : 0);
+  if (F < 2) return Float32Array.from(chir);
   const K = F - 2;
   if (cache && !cache.chiralInit) {
     const activeFrames = [];
@@ -324,9 +345,26 @@ export function defaultRandperm(k) {
 export function trunkSeqFeatures(batch, opts) {
   const { n, xt, feats, weights, prefix = 'nn.init_repr_factory', randperm = defaultRandperm, cache = null, rowStride = 0 } = opts;
   const noiseAlignChirality = opts.noiseAlignChirality ?? true;
+  const latentDim = opts.latentDim ?? (xt?.local_latents && n > 0 ? xt.local_latents.length / n : 32);
+  if (feats.includes('xt_local_latents')) {
+    if (!Number.isInteger(latentDim) || latentDim <= 0) {
+      throw new RangeError(`trunkSeqFeatures: invalid latentDim ${latentDim}`);
+    }
+    if (!xt?.local_latents || xt.local_latents.length !== n * latentDim) {
+      throw new RangeError(
+        `trunkSeqFeatures: xt.local_latents length ${xt?.local_latents?.length ?? 0} does not match expected ${n * latentDim} (${n} * ${latentDim})`,
+      );
+    }
+  }
   const mask = need(batch, 'padding_mask');
 
-  if (cache && cache.seqData && cache.seqN === n && cache.seqStride === (rowStride || cache.seqDim)) {
+  if (
+    cache &&
+    cache.seqData &&
+    cache.seqN === n &&
+    cache.seqStride === (rowStride || cache.seqDim) &&
+    cache.seqLatentDim === latentDim
+  ) {
     const { seqData: data, seqDim: dim, seqStride: stride, caOff, latOff, grpOff, chirOff, crdUniq, crdGroups } = cache;
     const { bb_ca: ca, local_latents: lat } = xt;
     let permMap = null;
@@ -348,9 +386,9 @@ export function trunkSeqFeatures(batch, opts) {
         data[row + caOff + 2] = ca[s + 2];
       }
       if (latOff >= 0) {
-        const s = i * 32;
+        const s = i * latentDim;
         const d0 = row + latOff;
-        for (let k = 0; k < 32; k += 1) data[d0 + k] = lat[s + k];
+        for (let k = 0; k < latentDim; k += 1) data[d0 + k] = lat[s + k];
       }
       if (permMap) {
         const s = i * 37;
@@ -393,15 +431,40 @@ export function trunkSeqFeatures(batch, opts) {
   });
 
   function seqFeature(f, idx) {
-    const emb = (suffix = 'embedding') => weight(weights, `${prefix}.feat_creators.${idx}.${suffix}.weight`);
+    const emb = (suffix = 'embedding', fallbackDim = 32) =>
+      weightWithDim(weights, `${prefix}.feat_creators.${idx}.${suffix}.weight`, fallbackDim);
     switch (f) {
       case 'xt_bb_ca':
         return { dim: 3, fill: (i, d, o) => copy(xt.bb_ca, i * 3, 3, d, o) };
       case 'xt_local_latents':
-        return { dim: 32, fill: (i, d, o) => copy(xt.local_latents, i * 32, 32, d, o) };
+        return { dim: latentDim, fill: (i, d, o) => copy(xt.local_latents, i * latentDim, latentDim, d, o) };
       case 'token_type': {
-        const table = emb();
-        return { dim: 32, fill: (i, d, o) => embedRow(table, 32, tokenType[i], d, o) };
+        const { data: table, dim } = emb('embedding', 32);
+        return { dim, fill: (i, d, o) => embedRow(table, dim, tokenType[i], d, o) };
+      }
+      case 'cond_residue_type': {
+        const seq = optional(batch, COND.SEQ);
+        const wKey = `${prefix}.feat_creators.${idx}.embedding.weight`;
+        const wMap = weightMap(weights);
+        if (wMap && wMap[wKey]) {
+          const { data: table, dim } = weightWithDim(weights, wKey, opts.nResidueTypes ?? 147);
+          return {
+            dim,
+            fill: (i, d, o) => {
+              if (!seq || seq[i] === 0) return;
+              embedRow(table, dim, seq[i], d, o);
+            },
+          };
+        }
+        const dim = opts.nResidueTypes ?? 147;
+        return {
+          dim,
+          fill: (i, d, o) => {
+            if (!seq) return;
+            const tok = seq[i];
+            if (tok > 0 && tok < dim) d[o + tok] = 1;
+          },
+        };
       }
       case 'sequence_probabilities': {
         const chans = SEQUENCE_PROBABILITY_TOKENS.map((tok) => need(batch, seqProbKey(tok)));
@@ -426,9 +489,9 @@ export function trunkSeqFeatures(batch, opts) {
             if (!crd) return;
             for (let a = 0; a < 37; a += 1) {
               const b = (i * 37 + a) * 3;
-              const known = Number.isFinite(crd[b]) || Number.isFinite(crd[b + 1]) || Number.isFinite(crd[b + 2]);
+              const known = Number.isFinite(crd[b]) && Number.isFinite(crd[b + 1]) && Number.isFinite(crd[b + 2]);
               if (!known) continue;
-              for (let k = 0; k < 3; k += 1) d[o + a * 3 + k] = Number.isNaN(crd[b + k]) ? 0 : crd[b + k] / 10;
+              for (let k = 0; k < 3; k += 1) d[o + a * 3 + k] = crd[b + k] / 10;
               d[o + 111 + a] = 1;
             }
           },
@@ -445,7 +508,10 @@ export function trunkSeqFeatures(batch, opts) {
               const g = grp[i * 37 + a];
               if (g === CRDGRP_UNKNOWN || g === CRDGRP_ABSOLUTE) continue;
               const b = (i * 37 + a) * 3;
-              for (let k = 0; k < 3; k += 1) d[o + a * 3 + k] = Number.isNaN(ic[b + k]) ? 0 : ic[b + k] / 10;
+              for (let k = 0; k < 3; k += 1) {
+                const v = ic[b + k];
+                d[o + a * 3 + k] = Number.isFinite(v) ? v / 10 : 0;
+              }
               d[o + 111 + a] = 1;
             }
           },
@@ -463,8 +529,8 @@ export function trunkSeqFeatures(batch, opts) {
       }
       case 'secondary_structure': {
         const sec = optional(batch, COND.SEC);
-        const table = emb('ss_embedding');
-        return { dim: 16, fill: (i, d, o) => sec && embedRow(table, 16, sec[i], d, o) };
+        const { data: table, dim } = emb('ss_embedding', 16);
+        return { dim, fill: (i, d, o) => sec && embedRow(table, dim, sec[i], d, o) };
       }
       case 'hbond_modernized':
         return twoChannel(need(batch, COND.HB), 1, 2, 3);
@@ -496,24 +562,27 @@ export function trunkSeqFeatures(batch, opts) {
       }
       case 'atom_charge': {
         const charge = need(batch, 'charge');
-        const table = emb();
+        const { data: table, dim } = emb('embedding', 16);
         return {
-          dim: 16,
+          dim,
           fill: (i, d, o) => {
             if (tokenType[i] !== TOKEN_TYPE_ATOMIZED) return;
-            const cls = Math.min(10, Math.max(0, charge[i * 37 + 1] + 4));
-            embedRow(table, 16, cls, d, o);
+            const raw = charge[i * 37 + 1];
+            const cls = Number.isFinite(raw) ? Math.min(10, Math.max(0, Math.trunc(raw) + 4)) : 4;
+            embedRow(table, dim, cls, d, o);
           },
         };
       }
       case 'atomic_element': {
         const element = need(batch, 'element');
-        const table = emb();
+        const { data: table, dim } = emb('embedding', 16);
         return {
-          dim: 16,
+          dim,
           fill: (i, d, o) => {
             if (tokenType[i] !== TOKEN_TYPE_ATOMIZED) return;
-            embedRow(table, 16, Math.min(127, Math.max(0, element[i * 37 + 1])), d, o);
+            const raw = element[i * 37 + 1];
+            const cls = Number.isFinite(raw) ? Math.min(127, Math.max(0, Math.trunc(raw))) : 0;
+            embedRow(table, dim, cls, d, o);
           },
         };
       }
@@ -570,6 +639,7 @@ export function trunkSeqFeatures(batch, opts) {
     cache.seqDim = res.dim;
     cache.seqStride = rowStride || res.dim;
     cache.seqN = n;
+    cache.seqLatentDim = latentDim;
     cache.caOff = caOff;
     cache.latOff = latOff;
     cache.grpOff = grpOff;
@@ -665,12 +735,20 @@ export function trunkCondFeatures(batch, opts) {
       }
       case 'cath_code': {
         const p = `${prefix}.feat_creators.${idx}`;
-        const tabs = [weight(weights, `${p}.embedding_C.weight`), weight(weights, `${p}.embedding_A.weight`),
-          weight(weights, `${p}.embedding_T.weight`)];
+        const tabs = [
+          weightWithDim(weights, `${p}.embedding_C.weight`, 32),
+          weightWithDim(weights, `${p}.embedding_A.weight`, 32),
+          weightWithDim(weights, `${p}.embedding_T.weight`, 32),
+        ];
+        const totalDim = tabs[0].dim + tabs[1].dim + tabs[2].dim;
         blk = {
-          dim: 96,
+          dim: totalDim,
           fill: (i, d, o) => {
-            for (let k = 0; k < 3; k += 1) embedRow(tabs[k], 32, (cath ? cath[i * 3 + k] : -1) + 1, d, o + 32 * k);
+            let off = o;
+            for (let k = 0; k < 3; k += 1) {
+              embedRow(tabs[k].data, tabs[k].dim, (cath ? cath[i * 3 + k] : -1) + 1, d, off);
+              off += tabs[k].dim;
+            }
           },
         };
         break;
@@ -716,13 +794,32 @@ export function trunkCondFeatures(batch, opts) {
 export function pairFeatures(batch, opts) {
   const { n, caNm, feats, dist = { dim: 30, min: 0.1, max: 3 }, seqSepDim = 64, cache = null, rowStride = 0, skipPairDists = false } = opts;
   const mask = need(batch, 'padding_mask');
-  const limits = new Float32Array(dist.dim - 1);
-  for (let k = 0; k < dist.dim - 1; k += 1) {
-    limits[k] = dist.min + ((dist.max - dist.min) * k) / (dist.dim - 2);
+  const hasDistFeat = feats.some(
+    (f) => f === 'xt_bb_ca_pair_dists' || f === 'ca_coors_nm_pair_dists' || f === 'x1_bb_pair_dists_nm',
+  );
+  if (hasDistFeat && (!Number.isInteger(dist.dim) || dist.dim < 1)) {
+    throw new RangeError(`pairFeatures: dist.dim must be a positive integer when distance features are requested, got ${dist.dim}`);
   }
-  if (cache && cache.pairData && cache.pairN === n && cache.distOffset !== undefined && cache.pairStride === (rowStride || cache.pairDim)) {
-    const { pairData: data, pairDim: dim, pairStride: stride, distOffset, prevBins } = cache;
-    if (!skipPairDists) {
+  const limits = hasDistFeat ? new Float32Array(Math.max(0, dist.dim - 1)) : null;
+  if (limits) {
+    for (let k = 0; k < limits.length; k += 1) {
+      limits[k] = dist.dim > 2 ? dist.min + ((dist.max - dist.min) * k) / (dist.dim - 2) : dist.min;
+    }
+  }
+  const distKey = `${dist.dim}:${dist.min}:${dist.max}:${seqSepDim}`;
+  const featsKey = feats.join(',');
+  if (
+    cache &&
+    cache.pairData &&
+    cache.pairN === n &&
+    cache.pairStride === (rowStride || cache.pairDim) &&
+    cache.pairFeatsKey === featsKey &&
+    cache.pairDistKey === distKey &&
+    cache.pairSkipDists === skipPairDists &&
+    Array.isArray(cache.distOffsets)
+  ) {
+    const { pairData: data, pairDim: dim, pairStride: stride, distOffsets, distOffset, prevBins } = cache;
+    if (distOffsets.length > 0) {
       for (let i = 0; i < n; i += 1) {
         if (!mask[i]) continue;
         const ix = caNm[i * 3];
@@ -731,46 +828,59 @@ export function pairFeatures(batch, opts) {
         for (let j = 0; j < n; j += 1) {
           if (!mask[j]) continue;
           const ij = i * n + j;
-          const o = ij * stride + distOffset;
           const prev = prevBins[ij];
-          if (prev !== 255) data[o + prev] = 0;
           const dx = ix - caNm[j * 3];
           const dy = iy - caNm[j * 3 + 1];
           const dz = iz - caNm[j * 3 + 2];
           const r = Math.fround(Math.sqrt(Math.fround(dx * dx + dy * dy + dz * dz)));
           let bin = 0;
           while (bin < limits.length && limits[bin] < r) bin += 1;
-          data[o + bin] = 1;
+          const rowBase = ij * stride;
+          for (let dIdx = 0; dIdx < distOffsets.length; dIdx += 1) {
+            const o = rowBase + distOffsets[dIdx];
+            if (prev >= 0) data[o + prev] = 0;
+            data[o + bin] = 1;
+          }
           prevBins[ij] = bin;
         }
       }
+      cache.pairVersion = (cache.pairVersion ?? 0) + 1;
+      data._pairVersion = cache.pairVersion;
     }
-    return { data, dim };
+    return { data, dim, distOffset, version: cache.pairVersion };
   }
   let distOffset = -1;
+  const distOffsets = [];
   let curOffset = 0;
-  const prevBins = cache && !skipPairDists ? new Uint8Array(n * n).fill(255) : null;
+  const prevBins = cache ? new Int32Array(n * n).fill(-1) : null;
+  const fillDist = (i, j, d, o) => {
+    const dx = caNm[i * 3] - caNm[j * 3];
+    const dy = caNm[i * 3 + 1] - caNm[j * 3 + 1];
+    const dz = caNm[i * 3 + 2] - caNm[j * 3 + 2];
+    const r = Math.fround(Math.sqrt(Math.fround(dx * dx + dy * dy + dz * dz)));
+    let bin = 0;
+    while (bin < limits.length && limits[bin] < r) bin += 1; // torch.bucketize(right=False)
+    d[o + bin] = 1;
+    if (prevBins) prevBins[i * n + j] = bin;
+  };
   const blocks = feats.map((f) => {
     const startOff = curOffset;
     let blk;
     switch (f) {
       case 'xt_bb_ca_pair_dists':
-      case 'ca_coors_nm_pair_dists':
         distOffset = startOff;
+        if (!skipPairDists) distOffsets.push(startOff);
         blk = {
           dim: dist.dim,
-          fill: skipPairDists
-            ? () => {}
-            : (i, j, d, o) => {
-                const dx = caNm[i * 3] - caNm[j * 3];
-                const dy = caNm[i * 3 + 1] - caNm[j * 3 + 1];
-                const dz = caNm[i * 3 + 2] - caNm[j * 3 + 2];
-                const r = Math.fround(Math.sqrt(Math.fround(dx * dx + dy * dy + dz * dz)));
-                let bin = 0;
-                while (bin < limits.length && limits[bin] < r) bin += 1; // torch.bucketize(right=False)
-                d[o + bin] = 1;
-                if (prevBins) prevBins[i * n + j] = bin;
-              },
+          fill: skipPairDists ? () => {} : fillDist,
+        };
+        break;
+      case 'ca_coors_nm_pair_dists':
+      case 'x1_bb_pair_dists_nm':
+        distOffsets.push(startOff);
+        blk = {
+          dim: dist.dim,
+          fill: fillDist,
         };
         break;
       case 'bond_mask':
@@ -845,15 +955,23 @@ export function pairFeatures(batch, opts) {
       }
     }
   }
-  if (cache && distOffset >= 0 && !skipPairDists) {
+  let version = 1;
+  if (cache && (!skipPairDists || distOffset < 0)) {
+    version = (cache.pairVersion ?? 0) + 1;
     cache.pairData = data;
     cache.pairDim = dim;
     cache.pairStride = stride;
     cache.pairN = n;
+    cache.pairFeatsKey = featsKey;
+    cache.pairDistKey = distKey;
+    cache.pairSkipDists = skipPairDists;
     cache.distOffset = distOffset;
-    cache.prevBins = prevBins;
+    cache.distOffsets = distOffsets;
+    cache.prevBins = distOffsets.length > 0 ? prevBins : null;
+    cache.pairVersion = version;
+    data._pairVersion = version;
   }
-  return { data, dim, distOffset };
+  return { data, dim, distOffset, version };
 }
 
 /**

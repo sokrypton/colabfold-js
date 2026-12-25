@@ -19,16 +19,55 @@ function halfToFloat(h) {
  * @returns {{ tensors: Record<string, {shape: number[], dtype: string, data: ArrayLike<number>}>, metadata: object }}
  */
 export function parseSafetensors(buffer) {
+  if (!(buffer instanceof ArrayBuffer) || buffer.byteLength < 8) {
+    throw new RangeError(`Invalid safetensors buffer: need at least 8 bytes, got ${buffer?.byteLength ?? 0}`);
+  }
   const dv = new DataView(buffer);
-  const headerLen = Number(dv.getBigUint64(0, true));
+  const headerLenBig = dv.getBigUint64(0, true);
+  if (headerLenBig > BigInt(buffer.byteLength - 8)) {
+    throw new RangeError(`Invalid safetensors header length ${headerLenBig} for buffer of ${buffer.byteLength} bytes`);
+  }
+  const headerLen = Number(headerLenBig);
   const header = JSON.parse(new TextDecoder().decode(new Uint8Array(buffer, 8, headerLen)));
   const base = 8 + headerLen;
   const tensors = {};
   for (const [name, info] of Object.entries(header)) {
     if (name === '__metadata__') continue;
+    if (!info || !Array.isArray(info.data_offsets) || info.data_offsets.length !== 2) {
+      throw new RangeError(`${name}: missing or malformed data_offsets`);
+    }
     const [s, e] = info.data_offsets;
+    if (!Number.isInteger(s) || !Number.isInteger(e) || s < 0 || e < s || base + e > buffer.byteLength) {
+      throw new RangeError(`${name}: data_offsets [${s}, ${e}] out of bounds for buffer of ${buffer.byteLength} bytes`);
+    }
     const at = base + s;
     const bytes = e - s;
+    if (!Array.isArray(info.shape)) {
+      throw new RangeError(`${name}: missing or malformed shape`);
+    }
+    let elemCount = 1n;
+    for (const dim of info.shape) {
+      if (!Number.isInteger(dim) || dim < 0 || !Number.isSafeInteger(dim)) {
+        throw new RangeError(`${name}: invalid shape dimension ${dim}`);
+      }
+      elemCount *= BigInt(dim);
+    }
+    let dtypeBytes;
+    if (info.dtype === 'I64') {
+      dtypeBytes = 8;
+    } else if (info.dtype === 'F16' || info.dtype === 'BF16') {
+      dtypeBytes = 2;
+    } else {
+      const Ctor = CTORS[info.dtype];
+      if (!Ctor) throw new Error(`${name}: unsupported safetensors dtype ${info.dtype}`);
+      dtypeBytes = Ctor.BYTES_PER_ELEMENT;
+    }
+    const expectedBytes = elemCount * BigInt(dtypeBytes);
+    if (expectedBytes !== BigInt(bytes)) {
+      throw new RangeError(
+        `${name}: shape [${info.shape.join(', ')}] with dtype ${info.dtype} requires ${expectedBytes} bytes, got ${bytes}`,
+      );
+    }
     let data;
     if (info.dtype === 'I64') {
       const src = new DataView(buffer, at, bytes);
@@ -43,7 +82,6 @@ export function parseSafetensors(buffer) {
       }
     } else {
       const Ctor = CTORS[info.dtype];
-      if (!Ctor) throw new Error(`${name}: unsupported safetensors dtype ${info.dtype}`);
       data = at % Ctor.BYTES_PER_ELEMENT === 0
         ? new Ctor(buffer, at, bytes / Ctor.BYTES_PER_ELEMENT)
         : new Ctor(buffer.slice(at, at + bytes));
@@ -313,6 +351,7 @@ export async function fetchShardedWeights(baseDir = DEFAULT_LOCAL_SHARDED_DIR, o
   const coreShards = includeEncoder ? allShards : allShards.filter((s) => s.role !== 'encoder');
   const encoderShards = allShards.filter((s) => s.role === 'encoder');
   let encoderLoaded = includeEncoder || encoderShards.length === 0;
+  let encoderPromise = null;
 
   await downloadShardList(coreShards, onProgress);
 
@@ -337,9 +376,18 @@ export async function fetchShardedWeights(baseDir = DEFAULT_LOCAL_SHARDED_DIR, o
     },
     async loadEncoder(encProgress = onProgress) {
       if (encoderLoaded) return tensors;
-      await downloadShardList(encoderShards, encProgress);
-      encoderLoaded = true;
-      return tensors;
+      if (!encoderPromise) {
+        encoderPromise = downloadShardList(encoderShards, encProgress)
+          .then(() => {
+            encoderLoaded = true;
+            return tensors;
+          })
+          .catch((err) => {
+            encoderPromise = null;
+            throw err;
+          });
+      }
+      return encoderPromise;
     },
   };
 }
@@ -426,23 +474,29 @@ export async function fetchSafetensors(url = DEFAULT_LOCAL_WEIGHTS_URL, opts = {
   const totalBytes = Number(res.headers.get('content-length')) || 0;
   let buffer;
   if (onProgress && res.body && totalBytes > 0) {
-    const u8 = new Uint8Array(totalBytes);
+    let u8 = new Uint8Array(totalBytes);
     const reader = res.body.getReader();
     let offset = 0;
     while (true) {
       const { done, value } = await reader.read();
       if (done) break;
+      if (offset + value.byteLength > u8.byteLength) {
+        const grown = new Uint8Array(Math.max(u8.byteLength * 2, offset + value.byteLength));
+        grown.set(u8.subarray(0, offset), 0);
+        u8 = grown;
+      }
       u8.set(value, offset);
       offset += value.byteLength;
+      const denom = Math.max(totalBytes, offset);
       onProgress({
         bytesLoaded: offset,
         loadedBytes: offset,
-        totalBytes,
-        fraction: offset / totalBytes,
+        totalBytes: denom,
+        fraction: offset / denom,
         cached: false,
       });
     }
-    buffer = u8.buffer;
+    buffer = offset === u8.byteLength ? u8.buffer : u8.slice(0, offset).buffer;
   } else {
     buffer = await res.arrayBuffer();
     if (onProgress) {

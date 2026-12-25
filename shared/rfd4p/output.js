@@ -1292,22 +1292,24 @@ function formatCifAtomName(atomName) {
   return atomName;
 }
 
+const CIF_COORD_FMT = new Intl.NumberFormat('en-US', {
+  useGrouping: false,
+  minimumFractionDigits: 3,
+  maximumFractionDigits: 3,
+  roundingMode: 'halfEven',
+});
+
 /**
  * Format a coordinate float for mmCIF `_atom_site.Cartn_{x,y,z}` matching NumPy/Biotite's
  * 3-decimal round-half-to-even formatting.
  */
 function formatCifCoord(val) {
-  const f = Math.fround(val);
-  const scaled = f * 1000.0;
-  const fl = Math.floor(scaled);
-  const diff = scaled - fl;
-  let roundedInt;
-  if (Math.abs(diff - 0.5) < 1e-6) {
-    roundedInt = (fl & 1) === 0 ? fl : fl + 1;
-  } else {
-    roundedInt = Math.round(scaled);
+  const n = Number(val);
+  if (!Number.isFinite(n)) {
+    throw new Error(`Invalid mmCIF coordinate: expected finite number, got ${val}`);
   }
-  return (roundedInt / 1000.0).toFixed(3);
+  const s = CIF_COORD_FMT.format(n);
+  return s === '-0.000' ? '0.000' : s;
 }
 
 /**
@@ -1482,12 +1484,27 @@ export function toPdbString(atomsOrResult, options = {}) {
     const resName = String(a.resName || 'UNK').slice(0, 3).padStart(3, ' ');
     const resSeq = String(a.resId ?? 1).slice(-4).padStart(4, ' ');
     const insCode = String(a.insCode || ' ').slice(0, 1);
-    const xStr = Number(a.x).toFixed(3).padStart(8, ' ');
-    const yStr = Number(a.y).toFixed(3).padStart(8, ' ');
-    const zStr = Number(a.z).toFixed(3).padStart(8, ' ');
-    const occStr = (Number.isFinite(a.occupancy) ? a.occupancy : 1.0).toFixed(2).padStart(6, ' ');
-    const bVal = Number.isFinite(a.bFactor) ? a.bFactor : 0.0;
-    const bStr = bVal.toFixed(2).padStart(6, ' ');
+    const formatPdbCoord = (val, axis) => {
+      const n = Number(val);
+      if (!Number.isFinite(n)) {
+        throw new Error(`Invalid PDB ${axis} coordinate at atom ${i}: expected finite number, got ${val}`);
+      }
+      if (n < -999.999 || n > 9999.999) {
+        throw new Error(
+          `PDB ${axis} coordinate ${n} at atom ${i} exceeds fixed-width PDB range [-999.999, 9999.999]; export to mmCIF instead`,
+        );
+      }
+      return n.toFixed(3).padStart(8, ' ');
+    };
+    const formatPdbNum = (val, width, decimals, minVal, maxVal, fallback = 0) => {
+      const v = Number.isFinite(val) ? Math.min(maxVal, Math.max(minVal, val)) : fallback;
+      return v.toFixed(decimals).padStart(width, ' ');
+    };
+    const xStr = formatPdbCoord(a.x, 'x');
+    const yStr = formatPdbCoord(a.y, 'y');
+    const zStr = formatPdbCoord(a.z, 'z');
+    const occStr = formatPdbNum(a.occupancy, 6, 2, -99.99, 999.99, 1.0);
+    const bStr = formatPdbNum(a.bFactor, 6, 2, -99.99, 999.99, 0.0);
     const elemField = elem.slice(0, 2).padStart(2, ' ');
 
     lines.push(

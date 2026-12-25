@@ -160,7 +160,27 @@ export class Rfd4pGeneratorGpu {
     const baseNsteps = opts.nsteps ?? sampling.nsteps;
     const rng = opts.rng ?? seededRng(opts.seed ?? 0);
     const decodeEvery = opts.decodeEvery ?? 0;
-    const centeringScale = sampling.centering?.scale ?? 0.2;
+    const bbFmCfg = this.cfg?.product_flowmatcher?.bb_ca ?? {};
+    const centeringScale =
+      opts.centeringScale ??
+      opts.sampling?.centering?.scale ??
+      bbFmCfg.stochastic_centering_scale ??
+      sampling.centering?.scale ??
+      0.2;
+    const zeroCom =
+      opts.zeroCom ??
+      opts.sampling?.centering?.zeroCom ??
+      opts.sampling?.centering?.zero_com ??
+      bbFmCfg.zero_com_noise ??
+      sampling.centering?.zeroCom ??
+      sampling.centering?.zero_com ??
+      true;
+    const centeringScope =
+      opts.centeringScope ??
+      opts.sampling?.centering?.scope ??
+      (bbFmCfg.stochastic_centering_mode === 'none' ? 'none' : bbFmCfg.stochastic_centering_scope) ??
+      sampling.centering?.scope ??
+      'per_group';
     const coordCondMask = tensorData(batch, 'coord_cond_mask');
     const moleculeIid = tensorData(batch, 'molecule_iid');
 
@@ -185,6 +205,10 @@ export class Rfd4pGeneratorGpu {
     let targetBackbone = null;
     const resampleTargetBackbone = inverseFoldingMethod === RESAMPLED_FORWARD_MARGINAL;
 
+    const nnCfg = this.cfg.nn;
+    const latentDim = this.trunk.spec.latentDim;
+    const nResidueTypes = this.trunk.spec.nResidueTypes;
+
     if (isPartial) {
       if (partialTDict.bb_ca === undefined) partialTDict.bb_ca = 0.0;
       if (partialTDict.local_latents === undefined) partialTDict.local_latents = 0.0;
@@ -198,6 +222,9 @@ export class Rfd4pGeneratorGpu {
         moleculeIid,
         rng,
         centeringScale,
+        zeroCom,
+        centeringScope,
+        latentDim,
       });
       x = corrupted.xt;
       sched = buildPartialSchedule(partialTDict, nsteps, sampling, {
@@ -214,6 +241,8 @@ export class Rfd4pGeneratorGpu {
           moleculeIid,
           rng,
           centeringScale,
+          zeroCom,
+          centeringScope,
         });
       }
     } else {
@@ -225,13 +254,44 @@ export class Rfd4pGeneratorGpu {
         moleculeIid,
         rng,
         centeringScale,
+        zeroCom,
+        centeringScope,
+        latentDim,
       });
     }
 
-    const nnCfg = this.cfg.nn;
-    const distCfg = { dim: nnCfg.xt_pair_dist_dim, min: nnCfg.xt_pair_dist_min, max: nnCfg.xt_pair_dist_max };
+    const hasPair = this.trunk.hasPairTrack;
+    const hasPairCond = this.trunk.hasPairCond;
+    const canFusePairDists = this.trunk.canFusePairDists;
+    const pairNeedsXtDists =
+      hasPair &&
+      (nnCfg.feats_pair_repr ?? []).some(
+        (name) =>
+          name === 'xt_bb_ca_pair_dists' || name === 'ca_coors_nm_pair_dists' || name === 'x1_bb_pair_dists_nm',
+      );
+    const distCfg = hasPair
+      ? {
+          dim: nnCfg.xt_pair_dist_dim ?? this.trunk.distCfg.dim,
+          min: nnCfg.xt_pair_dist_min ?? this.trunk.distCfg.min,
+          max: nnCfg.xt_pair_dist_max ?? this.trunk.distCfg.max,
+        }
+      : null;
+    const maxCondSlots = Math.max(2, ...depths);
+    const recycleDim = this.trunk.spec.recycleConditioningDim;
+    const tEmbDim = nnCfg.t_emb_dim ?? 256;
+    const bbParam = sched.bb_ca.step?.output_parameterization ?? this.trunk.spec.outputParameterization.bb_ca;
+    const latParam = sched.local_latents.step?.output_parameterization ?? this.trunk.spec.outputParameterization.local_latents;
+    const gpuStepSupported =
+      !resampleTargetBackbone &&
+      (!pairNeedsXtDists || canFusePairDists) &&
+      (sched.bb_ca.step?.sampling_mode ?? 'vf_tsr') === 'vf_tsr' &&
+      (sched.local_latents.step?.sampling_mode ?? 'vf_tsr') === 'vf_tsr' &&
+      !sched.bb_ca.step?.center_every_step &&
+      !sched.local_latents.step?.center_every_step &&
+      bbParam === this.trunk.spec.outputParameterization.bb_ca &&
+      latParam === this.trunk.spec.outputParameterization.local_latents;
     const featCache = {};
-    const simBuf = new Float32Array(16 + n * 35);
+    const simBuf = new Float32Array(16 + n * (3 + latentDim));
     let gpuStepLoop = false;
     let lastLogits = null;
     let lastInsertion = null;
@@ -254,6 +314,7 @@ export class Rfd4pGeneratorGpu {
         bb_ca: Math.fround(sched.bb_ca.ts[s]),
         local_latents: Math.fround(sched.local_latents.ts[s]),
       };
+      const depth = depths[s];
       const isLast = s === nsteps - 1;
       const wantDecodeStep = Boolean(opts.onStep) && (
         (decodeEvery > 0 && ((s + 1) % decodeEvery === 0 || s + 1 === nsteps)) || Boolean(opts.decodeStep?.(s, nsteps)));
@@ -272,10 +333,12 @@ export class Rfd4pGeneratorGpu {
           noiseAlignChirality: nnCfg.noise_align_chirality,
           cache: featCache,
           rowStride: this.trunk.w.seqLin.stride || 0,
+          latentDim,
+          nResidueTypes,
         }).data;
         if (s === 0) {
           gpuStepLoop =
-            !resampleTargetBackbone &&
+            gpuStepSupported &&
             featCache.caOff === 0 &&
             featCache.latOff === 3 &&
             (featCache.crdUniq?.length ?? 0) <= 1 &&
@@ -284,23 +347,53 @@ export class Rfd4pGeneratorGpu {
       } else if (featCache.grpOff >= 0) {
         rng.randperm(featCache.crdUniq.length, s);
       }
+      const condCache = new Map();
+      const getCond = (rem) => {
+        const key = rem === null ? 'null' : String(Math.min(rem, recycleDim - 1));
+        if (!condCache.has(key)) {
+          condCache.set(
+            key,
+            trunkCondFeatures(batch, {
+              n,
+              t: tt,
+              recycleRemaining: rem,
+              feats: nnCfg.feats_cond_seq,
+              weights: this.weights,
+              tEmbDim,
+              recycleDim,
+              cache: featCache,
+              singleRow: true,
+            }).data,
+          );
+        }
+        return condCache.get(key);
+      };
+      const cond0 = getCond(null);
+      const condCycles = Array.from({ length: Math.max(1, depth) }, (_, cy) =>
+        getCond(cy === 0 ? null : depth - cy - 1),
+      );
+      const cond1 = depth > 1 ? condCycles[1] : null;
+      const needPair = hasPair && (s === 0 || (pairNeedsXtDists && !canFusePairDists));
+      const pairRes = needPair
+        ? pairFeatures(batch, {
+            n,
+            caNm: x.bb_ca,
+            feats: nnCfg.feats_pair_repr,
+            dist: distCfg,
+            seqSepDim: nnCfg.seq_sep_dim,
+            cache: featCache,
+            rowStride: this.trunk.w.pairLin.stride || 0,
+            skipPairDists: canFusePairDists,
+          })
+        : null;
       const f = {
         seq: seqData,
-        cond0: trunkCondFeatures(batch, {
-          n, t: tt, recycleRemaining: null, feats: nnCfg.feats_cond_seq, weights: this.weights, cache: featCache, singleRow: true,
-        }).data,
-        cond1: depths[s] > 1
-          ? trunkCondFeatures(batch, {
-              n, t: tt, recycleRemaining: 1, feats: nnCfg.feats_cond_seq, weights: this.weights, cache: featCache, singleRow: true,
-            }).data
-          : null,
-        pair: s === 0
-          ? pairFeatures(batch, {
-              n, caNm: x.bb_ca, feats: nnCfg.feats_pair_repr, dist: distCfg, seqSepDim: nnCfg.seq_sep_dim, cache: featCache,
-              rowStride: this.trunk.w.pairLin.stride || 0, skipPairDists: true,
-            }).data
-          : null,
-        pairCond: pairCondFeatures(tt, nnCfg.feats_pair_cond),
+        cond0,
+        cond1,
+        condCycles,
+        pair: pairRes?.data ?? null,
+        pairVersion: pairRes?.version ?? null,
+        pairCond: hasPair && hasPairCond ? pairCondFeatures(tt, nnCfg.feats_pair_cond, tEmbDim) : new Float32Array(0),
       };
 
       if (gpuStepLoop) {
@@ -316,7 +409,7 @@ export class Rfd4pGeneratorGpu {
           const r = t === 0 ? 0 : tsrRatio(t, stepCfg.tsr_k, stepCfg.tsr_sigma);
           const stochastic = t !== 0 && !(t > stepCfg.t_lim_ode || t < stepCfg.t_lim_ode_below);
           const std = stochastic ? Math.sqrt(2 * gt * stepCfg.sc_scale_noise * dt) : 0;
-          const len = dm === 'bb_ca' ? n * 3 : n * 32;
+          const len = dm === 'bb_ca' ? n * 3 : n * latentDim;
           simBuf[pOff] = t;
           simBuf[pOff + 1] = dt;
           simBuf[pOff + 2] = gt;
@@ -336,6 +429,7 @@ export class Rfd4pGeneratorGpu {
           emit: s === 0 ? emit : null,
           simBuf,
           readback: needReadback,
+          minCondSlots: maxCondSlots,
         });
         if (needReadback) {
           x.bb_ca.set(out.bb_ca);
@@ -343,11 +437,11 @@ export class Rfd4pGeneratorGpu {
           if (out.logits) lastLogits = out.logits;
           if (out.insertion) lastInsertion = out.insertion;
         }
-        const convergence = monitor?.observe(s, out.x1.bb_ca, sequenceForDecoder(batch, n, lastLogits)) ?? null;
+        const convergence = monitor?.observe(s, out.x1.bb_ca, sequenceForDecoder(batch, n, lastLogits, nResidueTypes)) ?? null;
         if (opts.onStep) {
           let liveDecoded = null;
           if (wantDecodeStep && (!convergence?.stop || decodeEvery > 0)) {
-            const liveSeq = sequenceForDecoder(batch, n, lastLogits);
+            const liveSeq = sequenceForDecoder(batch, n, lastLogits, nResidueTypes);
             const dec = await this.decoder.decode(batch, { n, caNm: out.x1.bb_ca, z: out.x1.local_latents, seq: liveSeq });
             liveDecoded = formatSampleLocalLatents(batch, { n, caNm: out.x1.bb_ca, decoded: dec });
           }
@@ -368,10 +462,14 @@ export class Rfd4pGeneratorGpu {
         continue;
       }
 
-      const out = await this.trunk.forward(n, f, depths[s], { insertion: wantInsertion, logits: wantLogits });
+      const out = await this.trunk.forward(n, f, depths[s], {
+        insertion: wantInsertion,
+        logits: wantLogits,
+        minCondSlots: maxCondSlots,
+      });
       for (let i = 0; i < n; i += 1) {
         if (!emit.bb_ca[i]) out.bb_ca.fill(0, i * 3, i * 3 + 3);
-        if (!emit.local_latents[i]) out.local_latents.fill(0, i * 32, i * 32 + 32);
+        if (!emit.local_latents[i]) out.local_latents.fill(0, i * latentDim, (i + 1) * latentDim);
       }
       if (out.logits) lastLogits = out.logits;
       if (out.insertion) lastInsertion = out.insertion;
@@ -386,9 +484,10 @@ export class Rfd4pGeneratorGpu {
           dt: ts[s + 1] - ts[s],
           gt: sched[dm].gt[s],
           emit: emit[dm],
-          dim: dm === 'bb_ca' ? 3 : 32,
+          dim: dm === 'bb_ca' ? 3 : latentDim,
           step: sched[dm].step,
           rng,
+          output_parameterization: sched[dm].step?.output_parameterization ?? this.trunk.spec.outputParameterization[dm],
         });
       }
 
@@ -405,16 +504,18 @@ export class Rfd4pGeneratorGpu {
             moleculeIid,
             rng,
             centeringScale,
+            zeroCom,
+            centeringScope,
           });
         }
         x1.bb_ca = Float32Array.from(targetBackbone);
       }
 
-      const convergence = monitor?.observe(s, x1.bb_ca, sequenceForDecoder(batch, n, lastLogits)) ?? null;
+      const convergence = monitor?.observe(s, x1.bb_ca, sequenceForDecoder(batch, n, lastLogits, nResidueTypes)) ?? null;
       if (opts.onStep) {
         let liveDecoded = null;
         if (wantDecodeStep && (!convergence?.stop || decodeEvery > 0)) {
-          const liveSeq = sequenceForDecoder(batch, n, lastLogits);
+          const liveSeq = sequenceForDecoder(batch, n, lastLogits, nResidueTypes);
           const dec = await this.decoder.decode(batch, { n, caNm: x1.bb_ca, z: x1.local_latents, seq: liveSeq });
           liveDecoded = formatSampleLocalLatents(batch, { n, caNm: x1.bb_ca, decoded: dec });
         }
@@ -435,7 +536,7 @@ export class Rfd4pGeneratorGpu {
       if (converged(s, x1, convergence)) break;
     }
 
-    const seq = sequenceForDecoder(batch, n, lastLogits);
+    const seq = sequenceForDecoder(batch, n, lastLogits, nResidueTypes);
     const decoded = await this.decoder.decode(batch, { n, caNm: x.bb_ca, z: x.local_latents, seq });
     const formatted = formatSampleLocalLatents(batch, { n, caNm: x.bb_ca, decoded });
     const inputAtoms = opts.inputAtoms ?? batch.__atoms ?? null;

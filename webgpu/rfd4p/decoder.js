@@ -12,18 +12,15 @@
  */
 
 import { aeMasks, decoderPostprocess, decoderSeqFeatures } from '../../cpu/rfd4p/decoder.js';
-import { LAYER_COND_FLOATS, TokenBlocks, tokenBuffers, uploadTokenLayer } from './blocks.js';
+import { resolveAutoencoderSpec, toGpuNormType } from '../../shared/rfd4p/model-spec.js';
+import { TokenBlocks, layerCondFloats, tokenBuffers, uploadTokenLayer } from './blocks.js';
 import { Rfd4pEngine } from './engine.js';
 
 const PREFIX = 'autoencoder.decoder';
-const D = 768;
-const C = 128;
-const H = 12;
 
-function checkConfig(cfg) {
-  const want = { token_dim: D, dim_cond: C, nheads: H };
-  for (const [k, v] of Object.entries(want)) {
-    if (cfg[k] !== v) throw new Error(`rfd4p decoder: config ${k}=${cfg[k]}, kernels are built for ${v}`);
+function checkSpec(spec) {
+  if (spec.hasPairTrack) {
+    throw new Error('rfd4p decoder: WebGPU decoder does not implement the optional autoencoder pair track; use CPU or WebGL');
   }
 }
 
@@ -35,14 +32,20 @@ export class Rfd4pDecoderGpu {
    * @param {{half?: boolean}} [opts]
    */
   constructor(device, weights, cfg, opts = {}) {
-    checkConfig(cfg);
+    this.spec = resolveAutoencoderSpec('decoder', cfg, weights);
+    checkSpec(this.spec);
     this.engine = new Rfd4pEngine(device);
     this.rawWeights = weights;
     this.cfg = cfg;
     this.half = opts.half ?? false;
-    this.nlayers = cfg.nlayers;
-    this.nTypes = cfg.n_residue_types ?? 147;
+    this.D = this.spec.D;
+    this.C = this.spec.C;
+    this.H = this.spec.H;
+    this.normType = toGpuNormType(this.spec.normType);
+    this.nlayers = this.spec.nLayers;
+    this.nTypes = this.spec.nResidueTypes;
     this.outDim = this.nTypes + 111 + 37;
+    this.outPad = Math.ceil(this.outDim / 4) * 4;
     this.na = 0;
     this.fdim = 0;
     // `deferUpload`: the caller uploads the weights itself, a piece at a time (`uploadSteps`).
@@ -58,6 +61,7 @@ export class Rfd4pDecoderGpu {
   /** The upload as steps, one per layer, so a caller can let the page respond between them (`this.w` at the end). */
   *uploadSteps(src) {
     const e = this.engine;
+    const { D, C } = this;
     const get = (k) => {
       const t = src[k];
       if (!t) throw new Error(`rfd4p decoder: missing weight ${k}`);
@@ -75,18 +79,19 @@ export class Rfd4pDecoderGpu {
     };
     const scaleHead = (h) => {
       const nw = get(`${PREFIX}.${h}.0.weight`);
-      const nb = get(`${PREFIX}.${h}.0.bias`);
+      const nb = opt(`${PREFIX}.${h}.0.bias`);
       const lw = get(`${PREFIX}.${h}.1.weight`);
+      const lb = opt(`${PREFIX}.${h}.1.bias`);
       const outC = lw.length / D;
       const wScaled = new Float32Array(lw.length);
       const bEff = new Float32Array(outC);
       for (let o = 0; o < outC; o += 1) {
         const base = o * D;
-        let acc = 0;
+        let acc = lb ? lb[o] : 0;
         for (let c = 0; c < D; c += 1) {
           const v = lw[base + c];
           wScaled[base + c] = v * nw[c];
-          acc += v * nb[c];
+          if (nb) acc += v * nb[c];
         }
         bEff[o] = acc;
       }
@@ -95,15 +100,16 @@ export class Rfd4pDecoderGpu {
     const hLogit = scaleHead('logit_linear');
     const hStruct = scaleHead('struct_linear');
     const hPres = scaleHead('atom_presence_linear');
-    const padRowW = new Float32Array(D);
-    const padRowB = new Float32Array(1);
+    const padRows = this.outPad - this.outDim;
+    const padRowW = new Float32Array(padRows * D);
+    const padRowB = new Float32Array(padRows);
     const w = {
       seqLin: e.weight(`${PREFIX}.init_repr_factory.linear_out.weight`, get(`${PREFIX}.init_repr_factory.linear_out.weight`), this.half, D),
       layers: [],
       headsFullLin: e.weight(
         `${PREFIX}.heads_full.lin`,
         cat(hLogit.wScaled, hStruct.wScaled, hPres.wScaled, padRowW),
-        this.half,
+        this.half && D % 2 === 0,
       ),
       headsFullBias: e.weight(
         `${PREFIX}.heads_full.bias`,
@@ -113,7 +119,7 @@ export class Rfd4pDecoderGpu {
       headsFastLin: e.weight(
         `${PREFIX}.heads_fast.lin`,
         cat(hStruct.wScaled, hPres.wScaled),
-        this.half,
+        this.half && D % 2 === 0,
       ),
       headsFastBias: e.weight(
         `${PREFIX}.heads_fast.bias`,
@@ -123,7 +129,7 @@ export class Rfd4pDecoderGpu {
     };
     for (let i = 0; i < this.nlayers; i += 1) {
       yield;
-      w.layers.push(uploadTokenLayer(e, get, opt, `${PREFIX}.transformer_layers.${i}`, this.half, C));
+      w.layers.push(uploadTokenLayer(e, get, opt, `${PREFIX}.transformer_layers.${i}`, this.half, C, { tokenDim: D, useQkNorm: this.spec.useQkNorm }));
     }
     this.w = w;
   }
@@ -144,35 +150,39 @@ export class Rfd4pDecoderGpu {
   async _record(na, fdim) {
     if (this.na === na && this.fdim === fdim) return;
     const e = this.engine;
+    const { D, C, H, normType } = this;
+    const condFloats = layerCondFloats(D);
     e.releaseActivations();
     this.na = na;
     this.fdim = fdim;
     const fdimPad = this.w.seqLin.stride ?? fdim;
     this.fdimPad = fdimPad;
-    const OUT_PAD = Math.ceil(this.outDim / 4) * 4;
-    this.outPad = OUT_PAD;
+    const OUT_PAD = this.outPad;
+    const w = this.w;
+    const swInner = Math.max(4 * D, ...w.layers.map((L) => L.swInner ?? 4 * D));
     const b = (label, floats) => e.buffer(label, floats);
     const B = (this.buf = {
       seqF: b('dec.seqF', na * fdimPad),
       cZero: b('dec.cZero', C),
-      layerCond: b('dec.layerCond', this.nlayers * LAYER_COND_FLOATS),
+      layerCond: b('dec.layerCond', this.nlayers * condFloats),
       s: b('dec.s', na * D),
-      ...tokenBuffers(e, na, C, 'dec', this.nlayers, 1),
+      ...tokenBuffers(e, na, C, 'dec', this.nlayers, 1, { tokenDim: D, nHeads: H, swInner }),
       out: b('dec.out', na * OUT_PAD),
     });
     e.write(B.cZero, new Float32Array(C));
-    const w = this.w;
-    this.blocks = new TokenBlocks(e, na, 'ln', B, 1);
+    this.blocks = new TokenBlocks(e, na, normType, B, 1, { tokenDim: D, nHeads: H });
     e.run(e.program(await this.blocks.precomputeCond(w.layers, B.cZero, B.layerCond)));
 
     const steps = [
       await e.linear({ x: B.seqF, w: w.seqLin, y: B.s, rows: na, inC: fdimPad, outC: D }),
     ];
+    const nextXnF16 = Boolean(this.half && e.hasSubgroupMatrix && na <= 512 && D % 128 === 0 && D >= 256 && D <= 1024 && D / H === 64);
     for (let i = 0; i < this.nlayers; i += 1) {
       const nextL = i + 1 < this.nlayers ? w.layers[i + 1] : null;
+      // Autoencoder output heads always use nn.LayerNorm regardless of block norm_type.
       const nextNorm = nextL
-        ? { type: 'ln', x: B.s, y: B.xn, rows: na, width: D, w: nextL.nodeNorm, b: nextL.nodeNormB,
-            adaln: { gb: B.layerCond, off: (i + 1) * LAYER_COND_FLOATS, stride: 0, postNorm: true } }
+        ? { type: normType, x: B.s, y: B.xn, rows: na, width: D, w: nextL.nodeNorm, b: nextL.nodeNormB, outF16: nextXnF16,
+            adaln: { gb: B.layerCond, off: (i + 1) * condFloats, stride: 0, postNorm: true } }
         : { type: 'ln', x: B.s, y: B.xn, rows: na, width: D };
       steps.push(...(await this.blocks.layer(w.layers[i], B.s, B.layerCond, i, null, [], {
         skipFirstNorm: i > 0,
@@ -244,7 +254,8 @@ export class Rfd4pDecoderGpu {
       }
     }
 
-    return decoderPostprocess(batch, { n, caNm, seq, logits, coorsFlat, presence, nTypes });
+    const absCoors = this.spec.absCoors ?? this.cfg?.abs_coors ?? true;
+    return decoderPostprocess(batch, { n, caNm, seq, logits, coorsFlat, presence, nTypes, absCoors });
   }
 
   destroy() {

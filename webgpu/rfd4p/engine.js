@@ -32,22 +32,22 @@ export function fold2(groups) {
  * padded to 17 and 33 vec4s per k-row to eliminate shared-memory bank conflicts.
  * `half` B: float16 packed along k (sBk = 1, even offsets); `b16`: B panel staged as vec4<f16>.
  */
-function gemmSource(half, b16 = false, pair = null, gate = false, aF16 = false, cF16 = false, gF16 = false, fullK = false, vecEpilogue = false, addOnly = false, gSigm = true, hasAlpha = false, hasBias = false, actType = 0, acc = false, inLn = false, variant = null, vecA = false, vecB = false) {
+function gemmSource(half, b16 = false, pair = null, gate = false, aF16 = false, cF16 = false, gF16 = false, fullK = false, vecEpilogue = false, addOnly = false, gSigm = true, hasAlpha = false, hasBias = false, actType = 0, acc = false, inLn = false, variant = null, vecA = false, vecB = false, noSubgroups = false, bF16 = aF16) {
   const rows = [0, 1, 2, 3];
   const EA = aF16 ? 'f16' : 'f32';
   const EB = b16 ? 'f16' : 'f32';
-  // Elementwise B shares A's type, as in `gemmSubmatSource`; packed (`half`) B is read as words.
-  const EBelem = aF16 ? 'f16' : 'f32';
+  // Elementwise B type is tracked independently of A; packed (`half`) B is read as words.
+  const EBelem = bF16 ? 'f16' : 'f32';
   const isBase = Boolean(variant?.baseline);
-  const useShufTa2 = Boolean(!isBase && (variant?.shufTa2 ?? true) && vecA);
+  const useShufTa2 = Boolean(!isBase && !noSubgroups && (variant?.shufTa2 ?? true) && vecA);
   const useShufTa = useShufTa2;
-  const useVecB = Boolean(!isBase && (variant?.vecB ?? true) && vecB && half);
+  const useVecB = Boolean(!isBase && !noSubgroups && (variant?.vecB ?? true) && vecB && half);
   const usePrefA = Boolean(!isBase && (variant?.prefAll ?? true) && useShufTa && useVecB && b16);
   const usePrefB = Boolean(!isBase && (variant?.prefAll ?? true) && useVecB && b16);
   const EC = (vecEpilogue || pair?.cVec4) ? ((pair?.cF16 ?? cF16) ? 'vec2<u32>' : 'vec4<f32>') : ((pair?.cF16 ?? cF16) ? 'f16' : 'f32');
   const EG = vecEpilogue ? (gF16 ? 'vec2<u32>' : 'vec4<f32>') : (gF16 ? 'f16' : 'f32');
-  const useF16 = b16 || aF16 || cF16 || gF16 || Boolean(pair?.cF16);
-  const useSubgroups = inLn || useShufTa || useVecB;
+  const useF16 = b16 || aF16 || bF16 || cF16 || gF16 || Boolean(pair?.cF16);
+  const useSubgroups = (inLn && !noSubgroups) || useShufTa || useVecB;
   return `${useF16 ? 'enable f16;\n' : ''}${useSubgroups ? 'enable subgroups;\n' : ''}
 struct P { m: u32, n: u32, k: u32, b1: u32,
   offA: u32, sA0: u32, sA1: u32, sAm: u32, sAk: u32,
@@ -72,6 +72,7 @@ fn bRow(v: u32) -> u32 { ${pair.bRow ?? 'return v;'} }
 ${pair.body}` : 'fn bRow(v: u32) -> u32 { return v; }'}
 var<workgroup> ta: array<vec4<${EB}>, ${16 * 17}>;
 var<workgroup> tb: array<vec4<${EB}>, ${16 * 33}>;
+${inLn && noSubgroups ? 'var<workgroup> lnRed: array<vec4<f32>, 128>;' : ''}
 @compute @workgroup_size(256)
 fn main(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_index) li: u32) {
   let tilesN = (p.n + 127u) / 128u;
@@ -273,7 +274,32 @@ fn main(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_index) 
     }` : ''}
     workgroupBarrier();
   }
-  ${inLn ? `sumA += subgroupShuffleXor(sumA, 1u);
+  ${inLn ? (noSubgroups ? `if (tx >= 8u) { lnRed[tm4 * 8u + (tx - 8u)] = sumA; }
+  workgroupBarrier();
+  if (tx < 8u) { lnRed[tm4 * 8u + tx] = sumA + lnRed[tm4 * 8u + tx]; }
+  workgroupBarrier();
+  if (tx < 4u) { lnRed[tm4 * 8u + tx] += lnRed[tm4 * 8u + tx + 4u]; }
+  workgroupBarrier();
+  if (tx < 2u) { lnRed[tm4 * 8u + tx] += lnRed[tm4 * 8u + tx + 2u]; }
+  workgroupBarrier();
+  if (tx == 0u) { lnRed[tm4 * 8u] += lnRed[tm4 * 8u + 1u]; }
+  workgroupBarrier();
+  sumA = lnRed[tm4 * 8u];
+  workgroupBarrier();
+  if (tx >= 8u) { lnRed[tm4 * 8u + (tx - 8u)] = sqSumA; }
+  workgroupBarrier();
+  if (tx < 8u) { lnRed[tm4 * 8u + tx] = sqSumA + lnRed[tm4 * 8u + tx]; }
+  workgroupBarrier();
+  if (tx < 4u) { lnRed[tm4 * 8u + tx] += lnRed[tm4 * 8u + tx + 4u]; }
+  workgroupBarrier();
+  if (tx < 2u) { lnRed[tm4 * 8u + tx] += lnRed[tm4 * 8u + tx + 2u]; }
+  workgroupBarrier();
+  if (tx == 0u) { lnRed[tm4 * 8u] += lnRed[tm4 * 8u + 1u]; }
+  workgroupBarrier();
+  sqSumA = lnRed[tm4 * 8u];
+  let invK = 1.0 / f32(p.k);
+  let mean4 = sumA * invK;
+  let invStd4 = inverseSqrt(max(sqSumA * invK - mean4 * mean4, vec4<f32>(0.0)) + vec4<f32>(1e-5));` : `sumA += subgroupShuffleXor(sumA, 1u);
   sumA += subgroupShuffleXor(sumA, 2u);
   sumA += subgroupShuffleXor(sumA, 4u);
   sumA += subgroupShuffleXor(sumA, 8u);
@@ -283,7 +309,7 @@ fn main(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_index) 
   sqSumA += subgroupShuffleXor(sqSumA, 8u);
   let invK = 1.0 / f32(p.k);
   let mean4 = sumA * invK;
-  let invStd4 = inverseSqrt(max(sqSumA * invK - mean4 * mean4, vec4<f32>(0.0)) + vec4<f32>(1e-5));` : ''}
+  let invStd4 = inverseSqrt(max(sqSumA * invK - mean4 * mean4, vec4<f32>(0.0)) + vec4<f32>(1e-5));`) : ''}
   ${pair?.epilogueBody ? `${pair.epilogueBody}\n  return;` : pair ? `if (!inBatch) { return; }
   ${rows.map((i) => `{
     let m = m0 + tm + ${i}u;
@@ -438,30 +464,40 @@ function gemmDirectSource({ pair = null, gate = false, aF16 = false, cF16 = fals
   }`).join('\n  ')}`;
   const t = triAB?.f16Out ? 'f16' : 'f32';
   const g4 = (v) => (triAB?.f16Out ? `vec2<u32>(bitcast<u32>(vec2<f16>(${v}.xy)), bitcast<u32>(vec2<f16>(${v}.zw)))` : v);
+  const triT = triAB?.T ?? 256;
+  const triP = triAB?.P ?? 384;
+  const triAbCols = 4 * triT;
+  const triACols = 2 * triT;
+  const triP4 = triP / 4;
+  const triSilu = triAB?.gate === 'silu';
+  const triGate4 = (v) => (triSilu ? `((${v}) / (vec4<f32>(1.0) + exp(-(${v}))))` : `(vec4<f32>(1.0) / (vec4<f32>(1.0) + exp(-(${v}))))`);
   const triEpi = triAB && `if (!inBatch) { return; }
-  if (n0 >= 1024u) {
-    let nColOff4 = (n0 - 1024u) / 4u + tx;
+  ${hasBias ? `let b0c = n0 + tx * 4u;
+  let bVal0 = vec4<f32>(bias[b0c], bias[b0c + 1u], bias[b0c + 2u], bias[b0c + 3u]);
+  let bVal1 = vec4<f32>(bias[b0c + 64u], bias[b0c + 65u], bias[b0c + 66u], bias[b0c + 67u]);` : ''}
+  if (n0 >= ${triAbCols}u) {
+    let nColOff4 = (n0 - ${triAbCols}u) / 4u + tx;
     ${rows.map((i) => `{
       let mRow = m0 + tm + ${i}u;
       if (mRow < p.m) {
-        let g0 = vec4<f32>(1.0) / (vec4<f32>(1.0) + exp(-acc_${i}_0));
-        let g1 = vec4<f32>(1.0) / (vec4<f32>(1.0) + exp(-acc_${i}_1));
+        let g0 = ${triGate4(hasBias ? `acc_${i}_0 + bVal0` : `acc_${i}_0`)};
+        let g1 = ${triGate4(hasBias ? `acc_${i}_1 + bVal1` : `acc_${i}_1`)};
         let mOut = select(mRow, (mRow % p.pad0) * p.pad0 + (mRow / p.pad0), p.pad0 != 0u);
-        let base4 = mOut * 96u + nColOff4;
-        gz[base4] = ${g4('g0')};
-        gz[base4 + 16u] = ${g4('g1')};
+        let base4 = mOut * ${triP4}u + nColOff4;
+        if (nColOff4 < ${triP4}u) { gz[base4] = ${g4('g0')}; }
+        if (nColOff4 + 16u < ${triP4}u) { gz[base4 + 16u] = ${g4('g1')}; }
       }
     }`).join('\n    ')}
     return;
   }
-  // a and b, channel-major (channel n0 / 2 + tx * 4 + j of aT below 512 columns, of bT above), transposed here: each
+  // a and b, channel-major (channel n0 / 2 + tx * 4 + j of aT below 2*T columns, of bT above), transposed here: each
   // thread holds four channels of four rows.
-  let isA = n0 < 512u;
-  let ch0 = select((n0 - 512u) / 2u, n0 / 2u, isA) + tx * 4u;
+  let isA = n0 < ${triACols}u;
+  let ch0 = select((n0 - ${triACols}u) / 2u, n0 / 2u, isA) + tx * 4u;
   ${rows.map((i) => `{
     let m = m0 + tm + ${i}u;
     if (m < p.m) {
-      let y = acc_${i}_0 / (vec4<f32>(1.0) + exp(-acc_${i}_1));
+      let y = (${hasBias ? `acc_${i}_0 + bVal0` : `acc_${i}_0`}) * ${triGate4(hasBias ? `acc_${i}_1 + bVal1` : `acc_${i}_1`)};
       let mg = m + p.offC;
       let mPad = select(mg, (mg / p.sCn) * p.sCm + (mg % p.sCn), p.sCm != p.sCn);
       if (isA) {
@@ -574,7 +610,8 @@ struct P { m: u32, n: u32, k: u32, b1: u32,
 @group(0) @binding(2) var<storage, read> b: array<vec2<u32>>;
 @group(0) @binding(3) var<storage, read_write> c: array<vec4<f32>>;
 @group(0) @binding(4) var<storage, read> bias: array<vec4<f32>>;
-${hasGate ? '@group(0) @binding(5) var<storage, read> gsc: array<vec4<f32>>;' : hasNormW ? '@group(0) @binding(5) var<storage, read> wNorm: array<vec4<f32>>;' : ''}
+${hasGate ? '@group(0) @binding(5) var<storage, read> gsc: array<vec4<f32>>;' : ''}
+${hasNormW ? `@group(0) @binding(${hasGate ? 6 : 5}) var<storage, read> wNorm: array<vec4<f32>>;` : ''}
 @compute @workgroup_size(128)
 fn main(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_index) li: u32) {
   let wg = wid.x + wid.y * 65535u;
@@ -618,7 +655,13 @@ fn main(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_index) 
   ${sIdx.map((s) => `a0_${s} = a0_${s} * inv0 * wNorm[lane + ${s * 32}u];`).join('\n  ')}
   let q2 = ${sIdx.map((s) => `a0_${s} * a0_${s}`).join(' + ')};
   let inv2 = inverseSqrt(r32Add(q2.x + q2.y + q2.z + q2.w) / ${K128 * 128}.0 + 1e-5);
-  ${sIdx.map((s) => `a0_${s} *= inv2;`).join(' ')}` : ''}
+  ${sIdx.map((s) => `a0_${s} *= inv2;`).join(' ')}${mRows === 2 ? `
+  let q1 = ${sIdx.map((s) => `a1_${s} * a1_${s}`).join(' + ')};
+  let inv1 = inverseSqrt(r32Add(q1.x + q1.y + q1.z + q1.w) / ${K128 * 128}.0 + 1e-5);
+  ${sIdx.map((s) => `a1_${s} = a1_${s} * inv1 * wNorm[lane + ${s * 32}u];`).join('\n  ')}
+  let q3 = ${sIdx.map((s) => `a1_${s} * a1_${s}`).join(' + ')};
+  let inv3 = inverseSqrt(r32Add(q3.x + q3.y + q3.z + q3.w) / ${K128 * 128}.0 + 1e-5);
+  ${sIdx.map((s) => `a1_${s} *= inv3;`).join(' ')}` : ''}` : ''}
   let sBn4 = p.sBn / 4u;
   let baseB = (p.offB + b0 * p.sB0 + b1 * p.sB1) / 4u + cCol0 * sBn4 + lane;
   ${[0, 1, 2, 3].map((j) => {
@@ -709,15 +752,15 @@ fn main(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_index) 
  * Small-M GEMM: 32 x 64 tile, 256 lanes of 2 x 4 (one vec4 per row), K in steps of 16.
  * Used when `m * batches <= 512` to give 4x more workgroups and higher SM occupancy on token-track projections.
  */
-function gemmSmallSource(half, b16 = false, gate = false, aF16 = false, cF16 = false, gF16 = false) {
+function gemmSmallSource(half, b16 = false, gate = false, aF16 = false, cF16 = false, gF16 = false, bF16 = aF16) {
   const rows = [0, 1];
   const EA = aF16 ? 'f16' : 'f32';
   const EB = b16 ? 'f16' : 'f32';
-  // Elementwise B shares A's type, as in `gemmSubmatSource`; packed (`half`) B is read as words.
-  const EBelem = aF16 ? 'f16' : 'f32';
+  // Elementwise B type is tracked independently of A; packed (`half`) B is read as words.
+  const EBelem = bF16 ? 'f16' : 'f32';
   const EC = cF16 ? 'f16' : 'f32';
   const EG = gF16 ? 'f16' : 'f32';
-  const useF16 = b16 || aF16 || cF16 || gF16;
+  const useF16 = b16 || aF16 || bF16 || cF16 || gF16;
   return `${useF16 ? 'enable f16;\n' : ''}
 struct P { m: u32, n: u32, k: u32, b1: u32,
   offA: u32, sA0: u32, sA1: u32, sAm: u32, sAk: u32,
@@ -917,14 +960,15 @@ fn main(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_index) 
  * Supports `tileM = 64` (4 row blocks per subgroup) and `tileM = 32` (2 row blocks per subgroup), as well as
  * packed `u32` (`vec2<f16>`) weights (`half = true`) and float32 activation `b` (`half = false`).
  */
-function gemmSubmatSource(pair = null, gate = false, half = true, tileM = 64, vecIO = false, aF16 = false, gF16 = false, cF16 = false, addOnly = false, gSigm = true, hasAlpha = false, hasBias = false, actType = 0, acc = false, vecB = vecIO, vecEpilogue = false, inLn = false, sm8 = false) {
+function gemmSubmatSource(pair = null, gate = false, half = true, tileM = 64, vecIO = false, aF16 = false, gF16 = false, cF16 = false, addOnly = false, gSigm = true, hasAlpha = false, hasBias = false, actType = 0, acc = false, vecB = vecIO, vecEpilogue = false, inLn = false, sm8 = false, bF16 = aF16) {
   const numBlocks = tileM / 16;
   const blocks = Array.from({ length: numBlocks }, (_, i) => i);
   const numPairs = tileM / 32;
   const pairs = Array.from({ length: numPairs }, (_, i) => i);
   const aPerThread = tileM / 16;
   const aThreadsPerRow = 16 / aPerThread;
-  const sm8f32 = sm8 && pair?.colMajorStore !== 'cond1024' && !addOnly && actType !== 1 && (!gate || gSigm) && !(!pair && aF16 && cF16 && !acc);
+  const colSplit = typeof pair?.colMajorStore === 'number' ? pair.colMajorStore : (pair?.colMajorStore === 'cond1024' ? 1024 : 0);
+  const sm8f32 = sm8 && !colSplit && !addOnly && actType !== 1 && (!gate || gSigm) && !(!pair && aF16 && cF16 && !acc);
   const stType = sm8f32 ? 'f32' : 'f16';
   const aVecType = aPerThread === 4 ? `vec4<${stType}>` : `vec2<${stType}>`;
   const cType = (pair?.cF16 || cF16) ? 'f16' : 'f32';
@@ -1000,7 +1044,7 @@ struct P { m: u32, n: u32, k: u32, b1: u32,
   gOff: u32, gStride: u32, gSigm: u32, pad0: u32 };
 @group(0) @binding(0) var<uniform> p: P;
 @group(0) @binding(1) var<storage, read> a: array<${vecIO ? (aF16 ? 'vec2<u32>' : 'vec4<f32>') : (aF16 ? 'f16' : 'f32')}>;
-@group(0) @binding(2) var<storage, read> b: array<${vecB ? 'vec4<u32>' : (half ? 'u32' : (aF16 ? 'f16' : 'f32'))}>;
+@group(0) @binding(2) var<storage, read> b: array<${vecB ? 'vec4<u32>' : (half ? 'u32' : (bF16 ? 'f16' : 'f32'))}>;
 @group(0) @binding(3) var<storage, read_write> c: array<${vecEpilogue ? (cF16 ? 'vec2<u32>' : 'vec4<f32>') : (pair?.cVec4 ? (cF16 ? 'vec2<u32>' : 'vec4<f32>') : cType)}>;
 @group(0) @binding(4) var<storage, read> bias: array<${vecEpilogue ? 'vec4<f32>' : 'f32'}>;
 ${gate ? `@group(0) @binding(5) var<storage, read> gsc: array<${vecEpilogue ? (gF16 ? 'vec2<u32>' : 'vec4<f32>') : (gF16 ? 'f16' : 'f32')}>;` : ''}
@@ -1270,8 +1314,8 @@ fn main(
       ${sm8 && !sm8f32 ? `lnStat[rA * 2u] = mean;
       lnStat[rA * 2u + 1u] = invStd;` : `let scIdx = ${sm8f32
         ? `${lnOff}u + rA * 2u`
-        : pair?.colMajorStore === 'cond1024'
-          ? 'select((rA / 4u) * 136u + 128u + (rA % 4u) * 2u, rA * 34u + 32u, n0 < 1024u)'
+        : colSplit
+          ? `select((rA / 4u) * 136u + 128u + (rA % 4u) * 2u, rA * 34u + 32u, n0 < ${colSplit}u)`
           : '(rA / 4u) * 136u + 128u + (rA % 4u) * 2u'};
       scratch[scIdx] = mean;
       scratch[scIdx + 1u] = invStd;`}
@@ -1297,8 +1341,8 @@ fn main(
     if (n0 + col + 64u < p.n) { bVal1 = bias[b0 * p.n + n0 + col + 64u]; }
   }`}`}
   ${sm8 && (!pair || pair.singleBlockBody) ? blocks.map((bIdx) => {
-    const storeCode = pair?.colMajorStore === 'cond1024'
-      ? `if (n0 < 1024u) {
+    const storeCode = colSplit
+      ? `if (n0 < ${colSplit}u) {
     ${storeMat16(bIdx, 'sg * 288u', true, 18)}
   } else {
     ${storeMat16(bIdx, 'sg * 16u', false, 136)}
@@ -1363,8 +1407,8 @@ fn main(
   }).join('\n  ') : pairs.map((pIdx) => {
     const i0 = pIdx * 2;
     const i1 = pIdx * 2 + 1;
-    const storeCode = pair?.colMajorStore === 'cond1024'
-      ? `if (n0 < 1024u) {
+    const storeCode = colSplit
+      ? `if (n0 < ${colSplit}u) {
     ${storeMat16(i0, 'sg * 544u', true, 34)}
     ${storeMat16(i1, 'sg * 544u + 16u', true, 34)}
   } else {
@@ -1439,10 +1483,14 @@ fn main(
  * All 8 subgroups in the workgroup are 100% utilized across the 64 columns of a single head `h`, loading `V` (`[16, 64]`)
  * with 1 coalesced `vec4<f32>` per thread and writing `att` with 128-bit `vec4<f32>` stores.
  */
-function attPvSource(vgF16 = false, sm8 = false) {
+function attPvSource(vgF16 = false, sm8 = false, H = 12, D = 768) {
   const lt = vgF16 ? 'f16' : 'f32';
   const vt = vgF16 ? 'vec2<u32>' : 'vec4<f32>';
   const stType = sm8 ? 'f32' : 'f16';
+  const D4 = D / 4;
+  const qkvRow4 = vgF16 ? 2 * D4 : 4 * D4;
+  const vOff4 = vgF16 ? 0 : 2 * D4;
+  const gOff4 = vgF16 ? D4 : 3 * D4;
   return `enable f16;
 enable subgroups;
 enable chromium_experimental_subgroup_matrix;
@@ -1469,8 +1517,8 @@ fn main(
   let tilesM = (p.n + 31u) / 32u;
   let flat = wid.x + wid.y * 65535u;
   let h = flat / tilesM;
-  let inBatch = h < 12u;
-  let hClamped = min(h, 11u);
+  let inBatch = h < ${H}u;
+  let hClamped = min(h, ${H - 1}u);
   let m0 = (flat % tilesM) * 32u;
   let sgM = sg / 4u;
   let sgN = sg % 4u;
@@ -1483,7 +1531,7 @@ fn main(
 
   let rV = li / 16u;
   let cV4 = li % 16u;
-  let vColBase4 = ${vgF16 ? '0u' : '384u'} + hClamped * 16u + cV4;
+  let vColBase4 = ${vOff4}u + hClamped * 16u + cV4;
   let bWrite = rV * 72u + cV4 * 4u;
 
   ${sm8 ? `var mAcc_00 = subgroup_matrix_result<f32, 8, 8>();
@@ -1492,7 +1540,7 @@ fn main(
   var mAcc_11 = subgroup_matrix_result<f32, 8, 8>();` : 'var mAcc = subgroup_matrix_result<f32, 16, 16>();'}
   var next_a0 = logits[aRowBase + min(kA, p.n - 1u)];
   var next_a1 = logits[aRowBase + min(kA + 1u, p.n - 1u)];
-  var next_v4 = qkv[min(rV, p.n - 1u) * ${vgF16 ? '384u' : '768u'} + vColBase4];
+  var next_v4 = qkv[min(rV, p.n - 1u) * ${qkvRow4}u + vColBase4];
   staged_a[aWrite] = select(${stType}(0.0), ${stType}(next_a0), kA < p.n);
   staged_a[aWrite + 1u] = select(${stType}(0.0), ${stType}(next_a1), kA + 1u < p.n);
   ${vgF16 ? `{
@@ -1514,7 +1562,7 @@ fn main(
     if (hasNext) {
       next_a0 = logits[aRowBase + min(kNext + kA, p.n - 1u)];
       next_a1 = logits[aRowBase + min(kNext + kA + 1u, p.n - 1u)];
-      next_v4 = qkv[min(kNext + rV, p.n - 1u) * ${vgF16 ? '384u' : '768u'} + vColBase4];
+      next_v4 = qkv[min(kNext + rV, p.n - 1u) * ${qkvRow4}u + vColBase4];
     }
     ${sm8 ? [0, 8].map((ks) => `{
       let left0 = subgroupMatrixLoad<subgroup_matrix_left<f32, 8, 8>>(&staged_a, sgM * 384u + ${ks}u, false, 24u);
@@ -1553,34 +1601,72 @@ fn main(
   workgroupBarrier();
   if (!inBatch) { return; }
 
-  let gColBase4 = ${vgF16 ? '192u' : '576u'} + hClamped * 16u + cV4;
+  let gColBase4 = ${gOff4}u + hClamped * 16u + cV4;
   let attColBase4 = hClamped * 16u + cV4;
   let r0 = m0 + rV;
   if (r0 < p.n) {
     let sb0 = rV * 72u + cV4 * 4u;
     let o0 = vec4<f32>(scratch[sb0], scratch[sb0 + 1u], scratch[sb0 + 2u], scratch[sb0 + 3u]);
-    ${vgF16 ? `let g0 = unpack4f16(qkv[r0 * 384u + gColBase4]);
-    att[r0 * 192u + attColBase4] = pack4f16(o0 * g0);` : `let g0 = qkv[r0 * 768u + gColBase4];
-    att[r0 * 192u + attColBase4] = o0 / (vec4<f32>(1.0) + exp(-g0));`}
+    ${vgF16 ? `let g0 = unpack4f16(qkv[r0 * ${qkvRow4}u + gColBase4]);
+    att[r0 * ${D4}u + attColBase4] = pack4f16(o0 * g0);` : `let g0 = qkv[r0 * ${qkvRow4}u + gColBase4];
+    att[r0 * ${D4}u + attColBase4] = o0 / (vec4<f32>(1.0) + exp(-g0));`}
   }
   let r1 = r0 + 16u;
   if (r1 < p.n) {
     let sb1 = (rV + 16u) * 72u + cV4 * 4u;
     let o1 = vec4<f32>(scratch[sb1], scratch[sb1 + 1u], scratch[sb1 + 2u], scratch[sb1 + 3u]);
-    ${vgF16 ? `let g1 = unpack4f16(qkv[r1 * 384u + gColBase4]);
-    att[r1 * 192u + attColBase4] = pack4f16(o1 * g1);` : `let g1 = qkv[r1 * 768u + gColBase4];
-    att[r1 * 192u + attColBase4] = o1 / (vec4<f32>(1.0) + exp(-g1));`}
+    ${vgF16 ? `let g1 = unpack4f16(qkv[r1 * ${qkvRow4}u + gColBase4]);
+    att[r1 * ${D4}u + attColBase4] = pack4f16(o1 * g1);` : `let g1 = qkv[r1 * ${qkvRow4}u + gColBase4];
+    att[r1 * ${D4}u + attColBase4] = o1 / (vec4<f32>(1.0) + exp(-g1));`}
   }
 }`;
 }
 
 /**
- * Fused `[256, nn] -> [rows, 256]` coalesced tile transpose + LayerNorm(width=256).
- * Processes 16 rows per 256-thread workgroup so both the global reads from `x[c * nn + r]`
- * and global writes to `y[r * 256 + c]` are 100% coalesced across 16-thread half-warps.
+ * Fused `[T, nn] -> [rows, T]` coalesced tile transpose + LayerNorm(width=T).
+ * Fast tiled path when `T % 128 === 0` (`16` rows/workgroup); general subgroup-per-row fallback otherwise.
  */
-function transposeLnOutSource(outF16 = false, inF16 = false) {
-  const k4Idx = [0, 1];
+function transposeLnOutSource(outF16 = false, inF16 = false, hasB = false, T = 256, fast = T % 128 === 0 && T <= 512) {
+  if (!fast) {
+    const xt = inF16 ? 'f16' : 'f32';
+    const yt = outF16 ? 'f16' : 'f32';
+    return `${outF16 || inF16 ? 'enable f16;\n' : ''}enable subgroups;
+struct P { rows: u32, nn: u32, r0: u32, eps: f32 };
+@group(0) @binding(0) var<uniform> p: P;
+@group(0) @binding(1) var<storage, read> x: array<${xt}>;
+@group(0) @binding(2) var<storage, read_write> y: array<${yt}>;
+@group(0) @binding(3) var<storage, read> w: array<f32>;
+${hasB ? '@group(0) @binding(4) var<storage, read> b: array<f32>;\n' : ''}@compute @workgroup_size(128)
+fn main(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_index) li: u32) {
+  let row = (wid.x + wid.y * 65535u) * 4u + (li / 32u);
+  let lane = li % 32u;
+  let live = row < p.rows;
+  let rGlobal = p.r0 + min(row, p.rows - 1u);
+  var sum = 0.0;
+  for (var c = lane; c < ${T}u; c += 32u) {
+    sum += f32(x[c * p.nn + rGlobal]);
+  }
+  let mean = r32Add(sum) / ${T}.0;
+  var sq = 0.0;
+  for (var c = lane; c < ${T}u; c += 32u) {
+    let d = f32(x[c * p.nn + rGlobal]) - mean;
+    sq += d * d;
+  }
+  let inv = inverseSqrt(r32Add(sq) / ${T}.0 + p.eps);
+  if (!live) { return; }
+  let yb = row * ${T}u;
+  for (var c = lane; c < ${T}u; c += 32u) {
+    let d = f32(x[c * p.nn + rGlobal]) - mean;
+    y[yb + c] = ${yt}(d * inv * w[c]${hasB ? ' + b[c]' : ''});
+  }
+}`;
+  }
+  const k4Count = T / 128;
+  const k4Idx = Array.from({ length: k4Count }, (_, k) => k);
+  const sSteps = T / 64;
+  const tileStride = T + 2;
+  const tileSize = 16 * tileStride;
+  const T4 = T / 4;
   const yt = outF16 ? 'vec2<u32>' : 'vec4<f32>';
   const xType = inF16 ? 'vec2<u32>' : 'vec4<f32>';
   return `${outF16 || inF16 ? 'enable f16;\n' : ''}enable subgroups;
@@ -1589,7 +1675,7 @@ struct P { rows: u32, nnStride4: u32, r0: u32, eps: f32 };
 @group(0) @binding(1) var<storage, read> x: array<${xType}>;
 @group(0) @binding(2) var<storage, read_write> y: array<${yt}>;
 @group(0) @binding(3) var<storage, read> w: array<vec4<f32>>;
-var<workgroup> tile: array<f32, 4128>;
+${hasB ? '@group(0) @binding(4) var<storage, read> b: array<vec4<f32>>;\n' : ''}var<workgroup> tile: array<f32, ${tileSize}>;
 ${inF16 ? `fn unpack4f16(u: vec2<u32>) -> vec4<f32> {
   return vec4<f32>(vec4<f16>(bitcast<vec2<f16>>(u.x), bitcast<vec2<f16>>(u.y)));
 }` : ''}
@@ -1605,8 +1691,8 @@ fn main(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_index) 
   let rLocal = baseRow + gLoad * 4u;
   let rGlobal4 = (p.r0 + rLocal) / 4u;
   let gValid = rLocal < p.rows;
-  let tb0 = (gLoad * 4u) * 258u + cLoad0;
-  for (var s = 0u; s < 4u; s += 1u) {
+  let tb0 = (gLoad * 4u) * ${tileStride}u + cLoad0;
+  for (var s = 0u; s < ${sSteps}u; s += 1u) {
     let c = s * 64u + cLoad0;
     var v4 = vec4<f32>(0.0);
     if (gValid) {
@@ -1615,30 +1701,28 @@ fn main(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_index) 
     }
     let tb = tb0 + s * 64u;
     tile[tb] = v4.x;
-    tile[tb + 258u] = v4.y;
-    tile[tb + 516u] = v4.z;
-    tile[tb + 774u] = v4.w;
+    tile[tb + ${tileStride}u] = v4.y;
+    tile[tb + ${2 * tileStride}u] = v4.z;
+    tile[tb + ${3 * tileStride}u] = v4.w;
   }
   workgroupBarrier();
 
-  let rowBase = (li / 32u) * 516u;
+  let rowBase = (li / 32u) * ${2 * tileStride}u;
   let lane = li % 32u;
-  let w0 = w[lane];
-  let w1 = w[32u + lane];
+  ${k4Idx.map((k4) => `let w${k4} = w[${k4 * 32}u + lane];`).join('\n  ')}
+  ${hasB ? k4Idx.map((k4) => `let b${k4} = b[${k4 * 32}u + lane];`).join('\n  ') : ''}
   ${[0, 1].map((r) => `let r_${r} = (li / 32u) * 2u + ${r}u;
-  let rb4_${r} = (rowBase + ${r * 258}u) + lane * 4u;
+  let rb4_${r} = (rowBase + ${r * tileStride}u) + lane * 4u;
   ${k4Idx.map((k4) => `let sb${k4}_${r} = rb4_${r} + ${k4 * 128}u;
   let v${k4}_${r} = vec4<f32>(tile[sb${k4}_${r}], tile[sb${k4}_${r} + 1u], tile[sb${k4}_${r} + 2u], tile[sb${k4}_${r} + 3u]);`).join('\n  ')}
-  let s4_${r} = v0_${r} + v1_${r};
-  let mean_${r} = r32Add(s4_${r}.x + s4_${r}.y + s4_${r}.z + s4_${r}.w) / 256.0;
-  let d0_${r} = v0_${r} - vec4<f32>(mean_${r});
-  let d1_${r} = v1_${r} - vec4<f32>(mean_${r});
-  let q4_${r} = d0_${r} * d0_${r} + d1_${r} * d1_${r};
-  let inv_${r} = inverseSqrt(r32Add(q4_${r}.x + q4_${r}.y + q4_${r}.z + q4_${r}.w) / 256.0 + p.eps);
+  let s4_${r} = ${k4Idx.map((k4) => `v${k4}_${r}`).join(' + ')};
+  let mean_${r} = r32Add(s4_${r}.x + s4_${r}.y + s4_${r}.z + s4_${r}.w) / ${T}.0;
+  ${k4Idx.map((k4) => `let d${k4}_${r} = v${k4}_${r} - vec4<f32>(mean_${r});`).join('\n  ')}
+  let q4_${r} = ${k4Idx.map((k4) => `d${k4}_${r} * d${k4}_${r}`).join(' + ')};
+  let inv_${r} = inverseSqrt(r32Add(q4_${r}.x + q4_${r}.y + q4_${r}.z + q4_${r}.w) / ${T}.0 + p.eps);
   if (baseRow + r_${r} < p.rows) {
-    let yb4 = (baseRow + r_${r}) * 64u + lane;
-    y[yb4] = ${outF16 ? `pack4f16(d0_${r} * inv_${r} * w0)` : `d0_${r} * inv_${r} * w0`};
-    y[yb4 + 32u] = ${outF16 ? `pack4f16(d1_${r} * inv_${r} * w1)` : `d1_${r} * inv_${r} * w1`};
+    let yb4 = (baseRow + r_${r}) * ${T4}u + lane;
+    ${k4Idx.map((k4) => `y[yb4 + ${k4 * 32}u] = ${outF16 ? `pack4f16(d${k4}_${r} * inv_${r} * w${k4}${hasB ? ` + b${k4}` : ''})` : `d${k4}_${r} * inv_${r} * w${k4}${hasB ? ` + b${k4}` : ''}`};`).join('\n    ')}
   }`).join('\n  ')}
   let live = baseRow < p.rows;
   if (!live) { return; }
@@ -1646,13 +1730,77 @@ fn main(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_index) 
 }
 
 /**
- * Fused `z[a, j, d] += pp[j, d] * pp[a, 384 + d]` + `zc[a, j, :] = LayerNorm_w(z[a, j, :])` (width=384).
- * Uses 4 subgroups (128 threads = 4 rows/workgroup), 128-bit `vec4<f32>` loads/stores, and `subgroupAdd` (0 barriers).
+ * Fused `z[a, j, d] += combine(pp[j, d], pp[a, P + d])` + optional `zc[a, j, :] = LayerNorm_w(z[a, j, :])`.
+ * Supports `pairWrite = 'hadamard'` (`*`) and `'sum'` (`+`) for arbitrary pair width `P`.
  */
-function pairWriteLnInSource(outF16 = false, separateZIn = false, splitPp = false, noLn = false) {
-  const kIdx = [0, 1, 2];
-  const vt = outF16 ? 'vec2<u32>' : 'vec4<f32>';
+function pairWriteLnInSource(outF16 = false, separateZIn = false, splitPp = false, noLn = false, P = 384, pairWrite = 'hadamard') {
+  if (pairWrite !== 'hadamard' && pairWrite !== 'sum') {
+    throw new Error(`pairWriteLnInSource: unsupported pairWrite ${JSON.stringify(pairWrite)}`);
+  }
+  const splits = typeof splitPp === 'number' ? splitPp : (splitPp ? 4 : 0);
+  const ppSum = (strideVar) => {
+    const pairs = [];
+    for (let k = 0; k < splits; k += 2) {
+      const a = k === 0 ? 'pp[idx]' : `pp[idx + ${k}u * ${strideVar}]`;
+      const b = k + 1 < splits ? `pp[idx + ${k + 1}u * ${strideVar}]` : null;
+      pairs.push(b ? `(${a} + ${b})` : a);
+    }
+    return pairs.join(' + ');
+  };
+  const op = pairWrite === 'sum' ? '+' : '*';
   const zSrc = separateZIn ? 'zIn' : 'z';
+  if (P % 128 !== 0 || P > 1024) {
+    const zt = outF16 ? 'f16' : 'f32';
+    return `${outF16 ? 'enable f16;\n' : ''}enable subgroups;
+struct P { rows: u32, n: u32, r0: u32, eps: f32 };
+@group(0) @binding(0) var<uniform> p: P;
+@group(0) @binding(1) var<storage, read_write> z: array<${zt}>;
+@group(0) @binding(2) var<storage, read> pp: array<f32>;
+${noLn ? (separateZIn ? `@group(0) @binding(3) var<storage, read> zIn: array<${zt}>;` : '') : `@group(0) @binding(3) var<storage, read_write> zc: array<${zt}>;
+@group(0) @binding(4) var<storage, read> w: array<f32>;
+${separateZIn ? `@group(0) @binding(5) var<storage, read> zIn: array<${zt}>;` : ''}`}
+${splits > 0 ? `fn PP(idx: u32) -> f32 {
+  let s = p.n * ${2 * P}u;
+  return ${ppSum('s')};
+}` : 'fn PP(idx: u32) -> f32 { return pp[idx]; }'}
+@compute @workgroup_size(256)
+fn main(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_index) li: u32) {
+  let r = (wid.x + wid.y * 65535u) * 8u + (li / 32u);
+  let lane = li % 32u;
+  let live = r < p.rows;
+  let row = min(r, p.rows - 1u);
+  let rGlobal = p.r0 + row;
+  let a = rGlobal / p.n;
+  let j = rGlobal % p.n;
+  let zb = rGlobal * ${P}u;
+  let jBase = j * ${2 * P}u;
+  let aBase = a * ${2 * P}u + ${P}u;
+  var sum = 0.0;
+  for (var d = lane; d < ${P}u; d += 32u) {
+    let v = f32(${zSrc}[zb + d]) + (PP(jBase + d) ${op} PP(aBase + d));
+    if (live) { z[zb + d] = ${zt}(v); }
+    sum += v;
+  }
+  ${noLn ? '' : `let mean = r32Add(sum) / ${P}.0;
+  var sq = 0.0;
+  for (var d = lane; d < ${P}u; d += 32u) {
+    let diff = f32(z[zb + d]) - mean;
+    sq += diff * diff;
+  }
+  let inv = inverseSqrt(r32Add(sq) / ${P}.0 + p.eps);
+  if (!live) { return; }
+  let yb = row * ${P}u;
+  for (var d = lane; d < ${P}u; d += 32u) {
+    let diff = f32(z[zb + d]) - mean;
+    zc[yb + d] = ${zt}(diff * inv * w[d]);
+  }`}
+}`;
+  }
+  const K = P / 128;
+  const kIdx = Array.from({ length: K }, (_, k) => k);
+  const P4 = P / 4;
+  const P2_4 = 2 * P4;
+  const vt = outF16 ? 'vec2<u32>' : 'vec4<f32>';
   return `${outF16 ? 'enable f16;\n' : ''}enable subgroups;
 struct P { rows: u32, n: u32, r0: u32, eps: f32 };
 @group(0) @binding(0) var<uniform> p: P;
@@ -1661,10 +1809,10 @@ struct P { rows: u32, n: u32, r0: u32, eps: f32 };
 ${noLn ? (separateZIn ? `@group(0) @binding(3) var<storage, read> zIn: array<${vt}>;` : '') : `@group(0) @binding(3) var<storage, read_write> zc: array<${vt}>;
 @group(0) @binding(4) var<storage, read> w: array<vec4<f32>>;
 ${separateZIn ? `@group(0) @binding(5) var<storage, read> zIn: array<${vt}>;` : ''}`}
-var<workgroup> shA: array<vec4<f32>, 192>;
-${splitPp ? `fn PP(idx: u32) -> vec4<f32> {
-  let s4 = p.n * 192u;
-  return (pp[idx] + pp[idx + s4]) + (pp[idx + 2u * s4] + pp[idx + 3u * s4]);
+var<workgroup> shA: array<vec4<f32>, ${P2_4}>;
+${splits > 0 ? `fn PP(idx: u32) -> vec4<f32> {
+  let s4 = p.n * ${P2_4}u;
+  return ${ppSum('s4')};
 }` : 'fn PP(idx: u32) -> vec4<f32> { return pp[idx]; }'}
 ${outF16 ? `fn pack4f16(v: vec4<f32>) -> vec2<u32> {
   return vec2<u32>(bitcast<u32>(vec2<f16>(v.xy)), bitcast<u32>(vec2<f16>(v.zw)));
@@ -1685,30 +1833,40 @@ fn main(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_index) 
   let j = rGlobal % p.n;
   let a0 = (p.r0 + min(rBase, p.rows - 1u)) / p.n;
   let a1 = (p.r0 + min(rBase + 7u, p.rows - 1u)) / p.n;
-  if (sg == 0u) {
-    let aBase0 = a0 * 192u + 96u + lane;
-    ${kIdx.map((k) => `shA[lane + ${k * 32}u] = PP(aBase0 + ${k * 32}u);`).join('\n    ')}
-  } else if (sg == 1u && a1 != a0) {
-    let aBase1 = a1 * 192u + 96u + lane;
-    ${kIdx.map((k) => `shA[96u + lane + ${k * 32}u] = PP(aBase1 + ${k * 32}u);`).join('\n    ')}
+  let useShA = (a1 - a0) <= 1u;
+  if (useShA) {
+    if (sg == 0u) {
+      let aBase0 = a0 * ${P2_4}u + ${P4}u + lane;
+      ${kIdx.map((k) => `shA[lane + ${k * 32}u] = PP(aBase0 + ${k * 32}u);`).join('\n      ')}
+    } else if (sg == 1u && a1 != a0) {
+      let aBase1 = a1 * ${P2_4}u + ${P4}u + lane;
+      ${kIdx.map((k) => `shA[${P4}u + lane + ${k * 32}u] = PP(aBase1 + ${k * 32}u);`).join('\n      ')}
+    }
   }
-  let xb = rGlobal * 96u + lane;
-  let jBase = j * 192u + lane;
+  let xb = rGlobal * ${P4}u + lane;
+  let jBase = j * ${P2_4}u + lane;
   ${kIdx.map((k) => `let z_${k} = ${outF16 ? `unpack4f16(${zSrc}[xb + ${k * 32}u])` : `${zSrc}[xb + ${k * 32}u]`};
   let pj_${k} = PP(jBase + ${k * 32}u);`).join('\n  ')}
   workgroupBarrier();
-  let aOff = select(0u, 96u, a != a0) + lane;
-  ${kIdx.map((k) => `let v_${k} = z_${k} + pj_${k} * shA[aOff + ${k * 32}u];`).join('\n  ')}
+  ${kIdx.map((k) => `var pa_${k}: vec4<f32>;`).join('\n  ')}
+  if (useShA) {
+    let aOff = select(0u, ${P4}u, a != a0) + lane;
+    ${kIdx.map((k) => `pa_${k} = shA[aOff + ${k * 32}u];`).join('\n    ')}
+  } else {
+    let aBaseDirect = a * ${P2_4}u + ${P4}u + lane;
+    ${kIdx.map((k) => `pa_${k} = PP(aBaseDirect + ${k * 32}u);`).join('\n    ')}
+  }
+  ${kIdx.map((k) => `let v_${k} = z_${k} + (pj_${k} ${op} pa_${k});`).join('\n  ')}
   if (live) {
     ${kIdx.map((k) => `z[xb + ${k * 32}u] = ${outF16 ? `pack4f16(v_${k})` : `v_${k}`};`).join('\n    ')}
   }
-  ${noLn ? '' : `let s4 = v_0 + v_1 + v_2;
-  let mean = r32Add(s4.x + s4.y + s4.z + s4.w) / 384.0;
+  ${noLn ? '' : `let s4 = ${kIdx.map((k) => `v_${k}`).join(' + ')};
+  let mean = r32Add(s4.x + s4.y + s4.z + s4.w) / ${P}.0;
   ${kIdx.map((k) => `let d_${k} = v_${k} - vec4<f32>(mean);`).join('\n  ')}
-  let q4 = d_0 * d_0 + d_1 * d_1 + d_2 * d_2;
-  let inv = inverseSqrt(r32Add(q4.x + q4.y + q4.z + q4.w) / 384.0 + p.eps);
+  let q4 = ${kIdx.map((k) => `d_${k} * d_${k}`).join(' + ')};
+  let inv = inverseSqrt(r32Add(q4.x + q4.y + q4.z + q4.w) / ${P}.0 + p.eps);
   if (!live) { return; }
-  let yb = row * 96u + lane;
+  let yb = row * ${P4}u + lane;
   ${kIdx.map((k) => `zc[yb + ${k * 32}u] = ${outF16 ? `pack4f16(d_${k} * inv * w[lane + ${k * 32}u])` : `d_${k} * inv * w[lane + ${k * 32}u]`};`).join('\n  ')}`}
 }`;
 }
@@ -1799,8 +1957,10 @@ fn main(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_index) 
 }`;
 }
 
-function splitReduceQkNormSource(splits = 2, rms = true, hasB = false, outF16 = false) {
-  const kIdx = [0, 1, 2, 3, 4, 5];
+function splitReduceQkNormSource(splits = 2, rms = true, hasB = false, outF16 = false, D = 768, useQkNorm = true) {
+  const K = D / 128;
+  const kIdx = Array.from({ length: K }, (_, k) => k);
+  const D4 = D / 4;
   const vt = outF16 ? 'vec2<u32>' : 'vec4<f32>';
   return `${outF16 ? 'enable f16;\n' : ''}enable subgroups;
 struct P { rows: u32, total4: u32, eps: f32, pad0: u32 };
@@ -1809,8 +1969,8 @@ struct P { rows: u32, total4: u32, eps: f32, pad0: u32 };
 @group(0) @binding(2) var<storage, read> qkvgB: array<vec4<f32>>;
 @group(0) @binding(3) var<storage, read_write> qkv: array<${vt}>;
 @group(0) @binding(4) var<storage, read_write> qk: array<${vt}>;
-@group(0) @binding(5) var<storage, read> w: array<vec4<f32>>;
-${hasB ? '@group(0) @binding(6) var<storage, read> b: array<vec4<f32>>;' : ''}
+${useQkNorm ? `@group(0) @binding(5) var<storage, read> w: array<vec4<f32>>;
+${hasB ? '@group(0) @binding(6) var<storage, read> b: array<vec4<f32>>;' : ''}` : ''}
 ${outF16 ? `fn pack4f16(v: vec4<f32>) -> vec2<u32> {
   return vec2<u32>(bitcast<u32>(vec2<f16>(v.xy)), bitcast<u32>(vec2<f16>(v.zw)));
 }` : ''}
@@ -1821,28 +1981,28 @@ fn main(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_index) 
   let row = min(r, p.rows - 1u);
   let seg = li / 32u;
   let lane = li % 32u;
-  let base4 = row * 768u + seg * 192u + lane;
-  let biasBase4 = seg * 192u + lane;
+  let base4 = row * ${4 * D4}u + seg * ${D4}u + lane;
+  let biasBase4 = seg * ${D4}u + lane;
   ${kIdx.map((k) => {
     const idx = `base4 + ${k * 32}u`;
     const sumExpr = Array.from({ length: splits }, (_, sp) => `s[${idx} + ${sp}u * p.total4]`).join(' + ');
     return `let v_${k} = (${sumExpr}) + qkvgB[biasBase4 + ${k * 32}u];`;
   }).join('\n  ')}
-  ${rms ? kIdx.map((k) => `let d_${k} = v_${k};`).join('\n  ') : `let s4 = ${kIdx.map((k) => `v_${k}`).join(' + ')};
-  let mean = r32Add(s4.x + s4.y + s4.z + s4.w) / 768.0;
+  ${useQkNorm ? `${rms ? kIdx.map((k) => `let d_${k} = v_${k};`).join('\n  ') : `let s4 = ${kIdx.map((k) => `v_${k}`).join(' + ')};
+  let mean = r32Add(s4.x + s4.y + s4.z + s4.w) / ${D}.0;
   ${kIdx.map((k) => `let d_${k} = v_${k} - vec4<f32>(mean);`).join('\n  ')}`}
   let q4 = ${kIdx.map((k) => `d_${k} * d_${k}`).join(' + ')};
-  let inv = inverseSqrt(r32Add(q4.x + q4.y + q4.z + q4.w) / 768.0 + p.eps);
+  let inv = inverseSqrt(r32Add(q4.x + q4.y + q4.z + q4.w) / ${D}.0 + p.eps);` : ''}
   if (!live) { return; }
   if (seg < 2u) {
-    let qkBase4 = row * 384u + seg * 192u + lane;
-    ${kIdx.map((k) => `{
+    let qkBase4 = row * ${2 * D4}u + seg * ${D4}u + lane;
+    ${kIdx.map((k) => useQkNorm ? `{
       let c = biasBase4 + ${k * 32}u;
       let u = d_${k} * inv * w[c]${hasB ? ' + b[c]' : ''};
       qk[qkBase4 + ${k * 32}u] = ${outF16 ? 'pack4f16(u)' : 'u'};
-    }`).join('\n    ')}
+    }` : `qk[qkBase4 + ${k * 32}u] = ${outF16 ? `pack4f16(v_${k})` : `v_${k}`};`).join('\n    ')}
   } else {
-    ${outF16 ? `let vgBase4 = row * 384u + (seg - 2u) * 192u + lane;
+    ${outF16 ? `let vgBase4 = row * ${2 * D4}u + (seg - 2u) * ${D4}u + lane;
     if (seg == 2u) {
       ${kIdx.map((k) => `qkv[vgBase4 + ${k * 32}u] = pack4f16(v_${k});`).join('\n      ')}
     } else {
@@ -2036,6 +2196,7 @@ ${inPlace ? '' : '@group(0) @binding(1) var<storage, read> x: array<f32>;'}
 @group(0) @binding(3) var<storage, read> w: array<f32>;
 @group(0) @binding(4) var<storage, read> bv: array<f32>;
 ${hasAdaln ? '@group(0) @binding(5) var<storage, read> gb: array<f32>;' : ''}
+${copyX ? '@group(0) @binding(6) var<storage, read_write> xCopy: array<f32>;' : ''}
 var<workgroup> red: array<f32, 2>;
 fn X(i: u32) -> f32 { return ${inPlace ? 'y' : 'x'}[i]; }
 fn sigm(v: f32) -> f32 { return 1.0 / (1.0 + exp(-v)); }
@@ -2043,15 +2204,26 @@ fn reduce(li: u32, val: f32) -> f32 {
   let s = r32Add(val);
   if (li % 32u == 0u) { red[li / 32u] = s; }
   workgroupBarrier();
-  return red[0] + red[1];
+  let res = red[0] + red[1];
+  workgroupBarrier();
+  return res;
 }
 @compute @workgroup_size(64)
 fn main(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_index) li: u32) {
   let r = wid.x + wid.y * 65535u;
   let live = r < p.rows;
   let row = min(r, p.rows - 1u);
-  let xRow = select(row, (row % p.pad0) * p.pad0 + (row / p.pad0), p.pad0 != 0u);
-  let xb = p.xOff + xRow * p.xStride;
+  ${dual ? `let groups = select(1u, p.pad0, p.pad0 > 1u);
+  let gRows = p.rows / groups;
+  let gIdx = row / gRows;
+  let rInG = row % gRows;
+  let halfRows = gRows / 2u;
+  let isSecond = rInG >= halfRows;
+  let rEff = select(rInG, rInG - halfRows, isSecond);
+  let wBase = (gIdx * 2u + select(0u, 1u, isSecond)) * p.width;
+  let xColOff = select(0u, select(0u, p.width, p.xStride > p.width), isSecond);
+  let xb = p.xOff + xColOff + rEff * p.xStride;` : transpose ? `let xRow = (row % p.pad0) * p.pad0 + (row / p.pad0);
+  let xb = p.xOff + xRow * p.xStride;` : `let xb = p.xOff + row * p.xStride;`}
   var mean = 0.0;
   ${rms ? '' : `var s = 0.0;
   for (var c = li; c < p.width; c += 64u) { s += X(xb + c); }
@@ -2059,7 +2231,60 @@ fn main(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_index) 
   var q = 0.0;
   for (var c = li; c < p.width; c += 64u) { let d = X(xb + c) - mean; q += d * d; }
   let inv = inverseSqrt(reduce(li, q) / f32(p.width) + p.eps);
+  ${hasAdaln && postNorm ? `let gBase = p.gbOff + row * p.gbStride;
+  var mean2 = 0.0;
+  ${rms ? '' : `var s2 = 0.0;
+  for (var c = li; c < p.width; c += 64u) {
+    let a = (X(xb + c) - mean) * inv * sigm(gb[gBase + c]) + gb[gBase + p.width + c];
+    s2 += a;
+  }
+  mean2 = reduce(li, s2) / f32(p.width);`}
+  var q2 = 0.0;
+  for (var c = li; c < p.width; c += 64u) {
+    let a = (X(xb + c) - mean) * inv * sigm(gb[gBase + c]) + gb[gBase + p.width + c];
+    let d2 = a - mean2;
+    q2 += d2 * d2;
+  }
+  let inv2 = inverseSqrt(reduce(li, q2) / f32(p.width) + p.eps);
   if (!live) { return; }
+  let yb = p.yOff + row * p.yStride;
+  for (var c = li; c < p.width; c += 64u) {
+    let xv = X(xb + c);
+    let a = (xv - mean) * inv * sigm(gb[gBase + c]) + gb[gBase + p.width + c];
+    var v = (a - mean2) * inv2;
+    if (p.hasW != 0u) { v *= w[c]; }
+    if (p.hasB != 0u) { v += bv[c]; }
+    y[yb + c] = v;
+    ${copyX ? 'xCopy[yb + c] = xv;' : ''}
+  }` : preNorm ? `var q2 = 0.0;
+  for (var c = li; c < p.width; c += 64u) {
+    let a = (X(xb + c) - mean) * inv * w[c];
+    q2 += a * a;
+  }
+  let inv2 = inverseSqrt(reduce(li, q2) / f32(p.width) + p.eps);
+  if (!live) { return; }
+  let yb = p.yOff + row * p.yStride;
+  ${hasAdaln ? `let gBase = p.gbOff + row * p.gbStride;` : ''}
+  for (var c = li; c < p.width; c += 64u) {
+    let a = (X(xb + c) - mean) * inv * w[c];
+    ${hasAdaln
+      ? 'y[yb + c] = a * inv2 * sigm(gb[gBase + c]) + gb[gBase + p.width + c];'
+      : 'var v = a * inv2; if (p.hasB != 0u) { v *= bv[c]; } y[yb + c] = v;'}
+  }` : dual ? `if (!live) { return; }
+  let yRow = select(rEff, gIdx * 3u * halfRows + rInG, p.yStride <= p.width);
+  let yb = p.yOff + select(0u, p.width, isSecond && (p.yStride > p.width)) + yRow * p.yStride;
+  ${hasAdaln ? `let gBase = p.gbOff + rEff * p.gbStride;` : ''}
+  for (var c = li; c < p.width; c += 64u) {
+    let xv = X(xb + c);
+    var v = (xv - mean) * inv;
+    if (p.hasW != 0u) { v *= w[wBase + c]; }
+    if (p.hasB != 0u) { v += bv[wBase + c]; }
+    ${hasAdaln ? `v = v * sigm(gb[gBase + c]) + gb[gBase + p.width + c];` : ''}
+    y[yb + c] = v;
+    if (isSecond && (p.yStride <= p.width)) {
+      y[yb + halfRows * p.width + c] = xv;
+    }
+  }` : `if (!live) { return; }
   let yb = p.yOff + row * p.yStride;
   ${hasAdaln ? `let gBase = p.gbOff + row * p.gbStride;` : ''}
   for (var c = li; c < p.width; c += 64u) {
@@ -2068,26 +2293,274 @@ fn main(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_index) 
     if (p.hasB != 0u) { v += bv[c]; }
     ${hasAdaln ? `v = v * sigm(gb[gBase + c]) + gb[gBase + p.width + c];` : ''}
     y[yb + c] = v;
-  }
+  }`}
 }`;
 }
 
+function distBinLimitsWgsl(dist) {
+  const nLimits = Math.max(0, dist.dim - 1);
+  const pairDistFn = `fn _add64(a: vec2<u32>, b: vec2<u32>) -> vec2<u32> {
+  let lo = a.y + b.y;
+  let c = select(0u, 1u, lo < a.y);
+  return vec2<u32>(a.x + b.x + c, lo);
+}
+fn _sub64(a: vec2<u32>, b: vec2<u32>) -> vec2<u32> {
+  let lo = a.y - b.y;
+  let bw = select(0u, 1u, a.y < b.y);
+  return vec2<u32>(a.x - b.x - bw, lo);
+}
+fn _mul32to64(a: u32, b: u32) -> vec2<u32> {
+  let a0 = a & 0xffffu; let a1 = a >> 16u;
+  let b0 = b & 0xffffu; let b1 = b >> 16u;
+  let p00 = a0 * b0; let p01 = a0 * b1; let p10 = a1 * b0; let p11 = a1 * b1;
+  let mid = p01 + p10;
+  let mc = select(0u, 0x10000u, mid < p01);
+  let lo = p00 + (mid << 16u);
+  let lc = select(0u, 1u, lo < p00);
+  return vec2<u32>(p11 + (mid >> 16u) + mc + lc, lo);
+}
+fn _shl64(v: vec2<u32>, s: u32) -> vec2<u32> {
+  if (s == 0u) { return v; }
+  if (s < 32u) { return vec2<u32>((v.x << s) | (v.y >> (32u - s)), v.y << s); }
+  if (s < 64u) { return vec2<u32>(v.y << (s - 32u), 0u); }
+  return vec2<u32>(0u);
+}
+fn _shr64Sticky(v: vec2<u32>, s: u32) -> vec3<u32> {
+  if (s == 0u) { return vec3<u32>(v.x, v.y, 0u); }
+  if (s < 32u) {
+    let st = select(0u, 1u, (v.y & ((1u << s) - 1u)) != 0u);
+    return vec3<u32>(v.x >> s, (v.x << (32u - s)) | (v.y >> s), st);
+  }
+  if (s < 64u) {
+    let s2 = s - 32u;
+    let st = select(0u, 1u, v.y != 0u || (s2 > 0u && (v.x & ((1u << s2) - 1u)) != 0u));
+    return vec3<u32>(0u, v.x >> s2, st);
+  }
+  return vec3<u32>(0u, 0u, select(0u, 1u, v.x != 0u || v.y != 0u));
+}
+fn _f32ToF64(u: u32) -> vec2<u32> {
+  let sign = u & 0x80000000u;
+  let e = (u >> 23u) & 0xffu;
+  let m = u & 0x7fffffu;
+  if (e == 0u) {
+    if (m == 0u) { return vec2<u32>(sign, 0u); }
+    let sh = countLeadingZeros(m) - 8u;
+    let mn = (m << sh) & 0x7fffffu;
+    let e64 = 897u - sh;
+    return vec2<u32>(sign | (e64 << 20u) | (mn >> 3u), mn << 29u);
+  }
+  if (e == 255u) { return vec2<u32>(sign | 0x7ff00000u | (m >> 3u), m << 29u); }
+  let e64 = e + 896u;
+  return vec2<u32>(sign | (e64 << 20u) | (m >> 3u), m << 29u);
+}
+fn _f64Pack(sign: u32, expIn: i32, mIn: vec2<u32>, rbit: u32, sticky: u32) -> vec2<u32> {
+  var m = mIn;
+  var exp = expIn;
+  if (rbit != 0u && (sticky != 0u || (m.y & 1u) != 0u)) {
+    m = _add64(m, vec2<u32>(0u, 1u));
+    if (m.x == 0x00200000u) { m = vec2<u32>(0x00100000u, 0u); exp += 1; }
+  }
+  if (exp >= 2047) { return vec2<u32>(sign | 0x7ff00000u, 0u); }
+  if (exp <= 0) { return vec2<u32>(sign, 0u); }
+  return vec2<u32>(sign | (u32(exp) << 20u) | (m.x & 0xfffffu), m.y);
+}
+fn _f64Add(a: vec2<u32>, b: vec2<u32>) -> vec2<u32> {
+  let sa = a.x & 0x80000000u; let sb = b.x & 0x80000000u;
+  let ea = (a.x >> 20u) & 0x7ffu; let eb = (b.x >> 20u) & 0x7ffu;
+  let maHi = a.x & 0xfffffu; let maLo = a.y;
+  let mbHi = b.x & 0xfffffu; let mbLo = b.y;
+  if (ea == 2047u || eb == 2047u) {
+    if (ea == 2047u && (maHi != 0u || maLo != 0u)) { return vec2<u32>(0x7ff80000u, 0u); }
+    if (eb == 2047u && (mbHi != 0u || mbLo != 0u)) { return vec2<u32>(0x7ff80000u, 0u); }
+    if (ea == 2047u && eb == 2047u && sa != sb) { return vec2<u32>(0x7ff80000u, 0u); }
+    if (ea == 2047u) { return a; }
+    return b;
+  }
+  if (ea == 0u && maHi == 0u && maLo == 0u) {
+    if (eb == 0u && mbHi == 0u && mbLo == 0u) { return vec2<u32>(sa & sb, 0u); }
+    return b;
+  }
+  if (eb == 0u && mbHi == 0u && mbLo == 0u) { return a; }
+  let aGt = ea > eb || (ea == eb && (maHi > mbHi || (maHi == mbHi && maLo >= mbLo)));
+  let sA = select(sb, sa, aGt); let sB = select(sa, sb, aGt);
+  let eA = select(eb, ea, aGt); let eB = select(ea, eb, aGt);
+  let mA = vec2<u32>(select(mbHi, maHi, aGt) | 0x00100000u, select(mbLo, maLo, aGt));
+  let mB = vec2<u32>(select(maHi, mbHi, aGt) | 0x00100000u, select(maLo, mbLo, aGt));
+  let diff = eA - eB;
+  if (sA == sB) {
+    let aS = _shl64(mA, 2u);
+    let bS = _shr64Sticky(_shl64(mB, 2u), diff);
+    var r = _add64(aS, bS.xy);
+    var st = bS.z;
+    var exp = i32(eA);
+    if ((r.x & 0x00800000u) != 0u) {
+      st |= r.y & 1u;
+      r = _shr64Sticky(r, 1u).xy;
+      exp += 1;
+    }
+    let rbit = (r.y >> 1u) & 1u;
+    let sticky = (r.y & 1u) | st;
+    return _f64Pack(sA, exp, _shr64Sticky(r, 2u).xy, rbit, sticky);
+  }
+  if (diff == 0u && mA.x == mB.x && mA.y == mB.y) { return vec2<u32>(0u); }
+  let aS = _shl64(mA, 3u);
+  let bS = _shr64Sticky(_shl64(mB, 3u), diff);
+  let bAdj = vec2<u32>(bS.x, bS.y | bS.z);
+  var r = _sub64(aS, bAdj);
+  let lz = select(32u + countLeadingZeros(r.y), countLeadingZeros(r.x), r.x != 0u);
+  var exp = i32(eA);
+  if (lz > 8u) {
+    let sh = lz - 8u;
+    r = _shl64(r, sh);
+    exp -= i32(sh);
+  }
+  let rbit = (r.y >> 2u) & 1u;
+  let sticky = select(0u, 1u, (r.y & 3u) != 0u);
+  return _f64Pack(sA, exp, _shr64Sticky(r, 3u).xy, rbit, sticky);
+}
+fn _f64Sub(a: vec2<u32>, b: vec2<u32>) -> vec2<u32> {
+  return _f64Add(a, vec2<u32>(b.x ^ 0x80000000u, b.y));
+}
+fn _f64Sq(a: vec2<u32>) -> vec2<u32> {
+  let e = (a.x >> 20u) & 0x7ffu;
+  let mHi = a.x & 0xfffffu; let mLo = a.y;
+  if (e == 2047u) {
+    if (mHi != 0u || mLo != 0u) { return vec2<u32>(0x7ff80000u, 0u); }
+    return vec2<u32>(0x7ff00000u, 0u);
+  }
+  if (e == 0u && mHi == 0u && mLo == 0u) { return vec2<u32>(0u); }
+  let ah = mHi | 0x00100000u; let al = mLo;
+  let ll = _mul32to64(al, al);
+  let hl = _mul32to64(ah, al);
+  let hh = _mul32to64(ah, ah);
+  let dhl = vec2<u32>((hl.x << 1u) | (hl.y >> 31u), hl.y << 1u);
+  let t1 = _add64(vec2<u32>(0u, ll.x), dhl);
+  let top = _add64(hh, vec2<u32>(0u, t1.x));
+  let w3 = top.x; let w2 = top.y; let w1 = t1.y;
+  var exp = 2 * i32(e) - 1023;
+  var m: vec2<u32>;
+  var rbit: u32;
+  var sticky: u32;
+  if ((w3 & 0x200u) != 0u) {
+    exp += 1;
+    m = vec2<u32>((w3 << 11u) | (w2 >> 21u), (w2 << 11u) | (w1 >> 21u));
+    rbit = (w1 >> 20u) & 1u;
+    sticky = select(0u, 1u, (w1 & 0xfffffu) != 0u || ll.y != 0u);
+  } else {
+    m = vec2<u32>((w3 << 12u) | (w2 >> 20u), (w2 << 12u) | (w1 >> 20u));
+    rbit = (w1 >> 19u) & 1u;
+    sticky = select(0u, 1u, (w1 & 0x7ffffu) != 0u || ll.y != 0u);
+  }
+  return _f64Pack(0u, exp, m, rbit, sticky);
+}
+fn _f64ToF32Bits(a: vec2<u32>) -> u32 {
+  let sign = a.x & 0x80000000u;
+  let e = (a.x >> 20u) & 0x7ffu;
+  let mHi = a.x & 0xfffffu; let mLo = a.y;
+  if (e == 2047u) {
+    if (mHi != 0u || mLo != 0u) { return 0x7fc00000u; }
+    return sign | 0x7f800000u;
+  }
+  if (e == 0u && mHi == 0u && mLo == 0u) { return sign; }
+  let exp32 = i32(e) - 896;
+  if (exp32 >= 255) { return sign | 0x7f800000u; }
+  let m = vec2<u32>(mHi | 0x00100000u, mLo);
+  if (exp32 > 0) {
+    var mant = (m.x << 3u) | (m.y >> 29u);
+    let rbit = (m.y >> 28u) & 1u;
+    let sticky = select(0u, 1u, (m.y & 0x0fffffffu) != 0u);
+    var outExp = exp32;
+    if (rbit != 0u && (sticky != 0u || (mant & 1u) != 0u)) {
+      mant += 1u;
+      if (mant == 0x1000000u) { mant = 0x800000u; outExp += 1; }
+    }
+    if (outExp >= 255) { return sign | 0x7f800000u; }
+    return sign | (u32(outExp) << 23u) | (mant & 0x7fffffu);
+  }
+  let sh = u32(30 - exp32);
+  if (sh > 53u) { return sign; }
+  let shifted = _shr64Sticky(m, sh - 1u);
+  var mant = shifted.y >> 1u;
+  let rbit = shifted.y & 1u;
+  if (rbit != 0u && (shifted.z != 0u || (mant & 1u) != 0u)) { mant += 1u; }
+  if (mant == 0x800000u) { return sign | 0x00800000u; }
+  return sign | mant;
+}
+fn _f32SqrtExact(u: u32) -> f32 {
+  if (u == 0u || (u & 0x7f800000u) == 0x7f800000u) { return bitcast<f32>(u); }
+  let e = (u >> 23u) & 0xffu;
+  var m: u32;
+  var E: i32;
+  if (e == 0u) {
+    let lz = countLeadingZeros(u);
+    m = u << (lz - 8u);
+    E = -118 - i32(lz);
+  } else {
+    m = (u & 0x7fffffu) | 0x800000u;
+    E = i32(e) - 127;
+  }
+  if ((E & 1) != 0) { m = m << 1u; E -= 1; }
+  let ah = m >> 7u;
+  let al = m << 25u;
+  var q = 0x1000000u;
+  for (var bit = 0x800000u; bit != 0u; bit >>= 1u) {
+    let cand = q | bit;
+    let cc = _mul32to64(cand, cand);
+    if (cc.x < ah || (cc.x == ah && cc.y <= al)) { q = cand; }
+  }
+  var mant = (q >> 1u) + (q & 1u);
+  var outExp = (E >> 1) + 127;
+  if (mant == 0x1000000u) { mant = 0x800000u; outExp += 1; }
+  return bitcast<f32>((u32(outExp) << 23u) | (mant & 0x7fffffu));
+}
+fn pairDist3(ix: f32, iy: f32, iz: f32, jx: f32, jy: f32, jz: f32) -> f32 {
+  let dx = _f64Sub(_f32ToF64(bitcast<u32>(ix)), _f32ToF64(bitcast<u32>(jx)));
+  let dy = _f64Sub(_f32ToF64(bitcast<u32>(iy)), _f32ToF64(bitcast<u32>(jy)));
+  let dz = _f64Sub(_f32ToF64(bitcast<u32>(iz)), _f32ToF64(bitcast<u32>(jz)));
+  let sq = _f64Add(_f64Add(_f64Sq(dx), _f64Sq(dy)), _f64Sq(dz));
+  return _f32SqrtExact(_f64ToF32Bits(sq));
+}`;
+  if (nLimits === 0) return pairDistFn;
+  const limits = new Float32Array(nLimits);
+  for (let k = 0; k < nLimits; k += 1) {
+    limits[k] = nLimits > 1 ? dist.min + ((dist.max - dist.min) * k) / (nLimits - 1) : dist.min;
+  }
+  return `${pairDistFn}
+var<private> _distLim: array<f32, ${nLimits}> = array<f32, ${nLimits}>(${Array.from(limits, (v) => `f32(${v})`).join(', ')});`;
+}
+
+function distBinWgsl(dist, distExpr, outVar) {
+  const nLimits = Math.max(0, dist.dim - 1);
+  if (nLimits === 0) return `let ${outVar} = 0u;`;
+  const last = nLimits - 1;
+  if (nLimits <= 32) {
+    return `let ${outVar} = r32MaxU(select(0u, lane + 1u, lane < ${nLimits}u && _distLim[min(lane, ${last}u)] < ${distExpr}));`;
+  }
+  return `var ${outVar} = 0u;
+  for (var _b0 = 0u; _b0 < ${nLimits}u; _b0 += 32u) {
+    let _bi = _b0 + lane;
+    let _lim = _distLim[min(_bi, ${last}u)];
+    ${outVar} = max(${outVar}, r32MaxU(select(0u, _bi + 1u, _bi < ${nLimits}u && _lim < ${distExpr})));
+  }`;
+}
+
 /**
- * Tensor Core (`chromium_experimental_subgroup_matrix`) `64 x 32` fused `pairToBias` (`[rows, 384] x [24, 384]^T -> [12, nn] x 2`).
- * All 8 subgroups in the 256-thread workgroup compute one `16x16` tile (`sgM = sg / 2` in `0..3`, `sgN = sg % 2` in `0..1`),
- * accumulating `sqSum = sum(z^2)` on the fly during global loads and reducing each row across 4 lanes via 2 `subgroupShuffleXor`s.
+ * Tensor Core (`chromium_experimental_subgroup_matrix`) `64 x 32` fused `pairToBias` (`[rows, P] x [nHeads, P]^T -> [H, nn] x (1|2)`).
+ * Supports `P % 16 === 0` and `H <= 16`.
  */
-function pairToBiasSubmatSource(dual = false, zF16 = true, bF16 = true, sm8 = false) {
+function pairToBiasSubmatSource(dual = false, zF16 = true, bF16 = true, sm8 = false, P = 384, H = 12) {
   const bt = bF16 ? 'f16' : 'f32';
   const stType = sm8 ? 'f32' : 'f16';
   const stA = sm8 ? 'scratch' : 'staged_a';
   const stB = sm8 ? 'scratch' : 'staged_b';
   const aBaseOff = sm8 ? '512u + ' : '';
-  const nHeads = dual ? 24 : 12;
+  const nHeads = dual ? 2 * H : H;
+  const P8 = P / 8;
+  const hPairs = Array.from({ length: Math.ceil(H / 2) }, (_, k) => k);
   return `enable f16;
 enable subgroups;
 enable chromium_experimental_subgroup_matrix;
-struct P { rows: u32, nn: u32, r0: u32, eps384: f32, n: u32, seqStride: u32, pad0: u32, pad1: u32 };
+struct P { rows: u32, nn: u32, r0: u32, epsP: f32, n: u32, seqStride: u32, pad0: u32, pad1: u32 };
 @group(0) @binding(0) var<uniform> p: P;
 @group(0) @binding(1) var<storage, read> z: array<vec4<u32>>;
 @group(0) @binding(2) var<storage, read> wBias: array<vec4<u32>>;
@@ -2110,13 +2583,13 @@ fn main(
   let rA = li / 2u;
   let kA8 = li & 1u;
   let rowA = min(m0 + rA, p.rows - 1u);
-  let zRowBase8 = (p.r0 + rowA) * 48u + kA8;
+  let zRowBase8 = (p.r0 + rowA) * ${P8}u + kA8;
   let aWrite = ${aBaseOff}rA * 24u + kA8 * 8u;
 
   let hB = li / 2u;
   let kB8 = li & 1u;
   let bValid = hB < ${nHeads}u;
-  let wRowBase8 = min(hB, ${nHeads - 1}u) * 48u + kB8;
+  let wRowBase8 = min(hB, ${nHeads - 1}u) * ${P8}u + kB8;
   let bWrite = hB * 16u + kB8 * 8u;
 
   ${sm8 ? `var mAcc0_00 = subgroup_matrix_result<f32, 8, 8>();
@@ -2150,9 +2623,9 @@ fn main(
   }
   workgroupBarrier();
 
-  for (var k8 = 0u; k8 < 48u; k8 += 2u) {
+  for (var k8 = 0u; k8 < ${P8}u; k8 += 2u) {
     let kNext8 = k8 + 2u;
-    let hasNext = kNext8 < 48u;
+    let hasNext = kNext8 < ${P8}u;
     if (hasNext) {
       next_z = z[zRowBase8 + kNext8];
       if (bValid) { next_w = wBias[wRowBase8 + kNext8]; }
@@ -2166,8 +2639,8 @@ fn main(
       mAcc0_01 = subgroupMatrixMultiplyAccumulate(left0, right01, mAcc0_01);
       mAcc0_10 = subgroupMatrixMultiplyAccumulate(left1, right00, mAcc0_10);
       mAcc0_11 = subgroupMatrixMultiplyAccumulate(left1, right01, mAcc0_11);
-      ${dual ? `let right10 = subgroupMatrixLoad<subgroup_matrix_right<f32, 8, 8>>(&scratch, ${192 + ks}u, true, 16u);
-      let right11 = subgroupMatrixLoad<subgroup_matrix_right<f32, 8, 8>>(&scratch, ${320 + ks}u, true, 16u);
+      ${dual ? `let right10 = subgroupMatrixLoad<subgroup_matrix_right<f32, 8, 8>>(&scratch, ${H * 16 + ks}u, true, 16u);
+      let right11 = subgroupMatrixLoad<subgroup_matrix_right<f32, 8, 8>>(&scratch, ${H * 16 + 128 + ks}u, true, 16u);
       mAcc1_00 = subgroupMatrixMultiplyAccumulate(left0, right10, mAcc1_00);
       mAcc1_01 = subgroupMatrixMultiplyAccumulate(left0, right11, mAcc1_01);
       mAcc1_10 = subgroupMatrixMultiplyAccumulate(left1, right10, mAcc1_10);
@@ -2175,7 +2648,7 @@ fn main(
     }`).join('\n    ') : `let left = subgroupMatrixLoad<subgroup_matrix_left<f16, 16, 16>>(&staged_a, sg * 384u, false, 24u);
     let right0 = subgroupMatrixLoad<subgroup_matrix_right<f16, 16, 16>>(&staged_b, 0u, true, 16u);
     mAcc0 = subgroupMatrixMultiplyAccumulate(left, right0, mAcc0);
-    ${dual ? `let right1 = subgroupMatrixLoad<subgroup_matrix_right<f16, 16, 16>>(&staged_b, 192u, true, 16u);
+    ${dual ? `let right1 = subgroupMatrixLoad<subgroup_matrix_right<f16, 16, 16>>(&staged_b, ${H * 16}u, true, 16u);
     mAcc1 = subgroupMatrixMultiplyAccumulate(left, right1, mAcc1);` : ''}`}
     workgroupBarrier();
     if (hasNext) {
@@ -2198,7 +2671,7 @@ fn main(
 
   sqSum += subgroupShuffleXor(sqSum, 1u);
   if (kA8 == 0u) {
-    invRow[rA] = inverseSqrt(sqSum + p.eps384);
+    invRow[rA] = inverseSqrt(sqSum + p.epsP);
   }
   ${sm8 ? `subgroupMatrixStore(&scratch, sg * 16u, mAcc0_00, true, 68u);
   subgroupMatrixStore(&scratch, sg * 16u + 544u, mAcc0_01, true, 68u);
@@ -2217,25 +2690,29 @@ fn main(
   if (m0 + rOut < p.rows) {
     let inv = invRow[rOut];
     let rIdx = p.r0 + m0 + rOut;
-    ${[0, 1, 2, 3, 4, 5].map((k) => `bias[(g + ${k * 2}u) * p.nn + rIdx] = ${bt}(scratch[(g + ${k * 2}u) * 68u + rOut] * inv);`).join('\n    ')}
-    ${dual ? [0, 1, 2, 3, 4, 5].map((k) => `bias2[(g + ${k * 2}u) * p.nn + rIdx] = ${bt}(scratch[(16u + g + ${k * 2}u) * 68u + rOut] * inv);`).join('\n    ') : ''}
+    ${hPairs.map((k) => (2 * k + 1 < H
+      ? `bias[(g + ${k * 2}u) * p.nn + rIdx] = ${bt}(scratch[(g + ${k * 2}u) * 68u + rOut] * inv);`
+      : `if (g + ${k * 2}u < ${H}u) { bias[(g + ${k * 2}u) * p.nn + rIdx] = ${bt}(scratch[(g + ${k * 2}u) * 68u + rOut] * inv); }`)).join('\n    ')}
+    ${dual ? hPairs.map((k) => (2 * k + 1 < H
+      ? `bias2[(g + ${k * 2}u) * p.nn + rIdx] = ${bt}(scratch[(16u + g + ${k * 2}u) * 68u + rOut] * inv);`
+      : `if (g + ${k * 2}u < ${H}u) { bias2[(g + ${k * 2}u) * p.nn + rIdx] = ${bt}(scratch[(16u + g + ${k * 2}u) * 68u + rOut] * inv); }`)).join('\n    ') : ''}
   }
 }`;
 }
 
 /**
- * Fused pair RMSNorm(384) + linear projection to 12 attention bias heads (`bias: [12, nn]`),
- * optionally computing the next layer's 12 attention bias heads (`bias2: [12, nn]`) from the same `z` read (`dual = true`),
- * or fusing `zInit` in-place `RMSNorm + AdaLN` (`zInitAda = true`) or `zCycNorm` output (`outZc = true`).
- * 8 subgroups (256 threads) process 4 rows/subgroup (32 rows/workgroup), reusing `wBias` (`w_bias * w_norm * sqrt(384)`) 4x,
- * reducing 4 rows simultaneously via `subgroupAdd(vec4<f32>)`, and writing 32-float coalesced cache lines per head.
+ * Fused pair RMSNorm(P) + linear projection to `H` attention bias heads (`bias: [H, nn]`),
+ * optionally computing the next layer's `H` heads (`dual = true`), or fusing `zInitAda` or `outZc`.
  */
-function pairToBiasSource(half, dual = false, zInitAda = false, outZc = false, zcF16 = false, zF16 = false, bF16 = false) {
-  const nHeads = dual ? 24 : 12;
+function pairToBiasSource(half, dual = false, zInitAda = false, outZc = false, zcF16 = false, zF16 = false, bF16 = false, P = 384, H = 12, dist = { min: 0.1, max: 3.0, dim: 30 }) {
+  const K = P / 128;
+  const kIdx = Array.from({ length: K }, (_, k) => k);
+  const P4 = P / 4;
+  const nHeads = dual ? 2 * H : H;
   const zt = zF16 ? 'vec2<u32>' : 'vec4<f32>';
   const bt = bF16 ? 'f16' : 'f32';
   return `${zcF16 || zF16 || bF16 ? 'enable f16;\n' : ''}enable subgroups;
-struct P { rows: u32, nn: u32, r0: u32, eps384: f32, n: u32, seqStride: u32, pad0: u32, pad1: u32 };
+struct P { rows: u32, nn: u32, r0: u32, epsP: f32, n: u32, seqStride: u32, pad0: u32, pad1: u32 };
 @group(0) @binding(0) var<uniform> p: P;
 @group(0) @binding(1) var<storage, ${zInitAda ? 'read_write' : 'read'}> z: array<${zt}>;
 @group(0) @binding(2) var<storage, read> wBias: array<${half ? 'vec2<u32>' : 'vec4<f32>'}>;
@@ -2245,6 +2722,7 @@ ${zInitAda ? `@group(0) @binding(4) var<storage, read> wLnBins: array<vec4<f32>>
 @group(0) @binding(5) var<storage, read> gb: array<vec4<f32>>;
 @group(0) @binding(6) var<storage, read> zStatic: array<${zt}>;
 @group(0) @binding(7) var<storage, read> seqF: array<f32>;
+${distBinLimitsWgsl(dist)}
 fn sigm4(v: vec4<f32>) -> vec4<f32> { return vec4<f32>(1.0) / (vec4<f32>(1.0) + exp(-v)); }` : ''}
 ${outZc ? `@group(0) @binding(4) var<storage, read> wZc: array<vec4<f32>>;
 @group(0) @binding(5) var<storage, read_write> zc: array<${zcF16 ? 'vec2<u32>' : 'vec4<f32>'}>;` : ''}
@@ -2264,78 +2742,47 @@ fn main(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_index) 
   let lane = li % 32u;
   let rBase = flat * 32u + sg * 4u;
   let live = rBase < p.rows;
-  ${zInitAda ? `let lim = 0.1 + (2.9 * f32(lane)) / 28.0;
-  ${[0, 1, 2, 3].map((k) => `let row_${k} = min(rBase + ${k}u, p.rows - 1u);
+  ${zInitAda ? `${[0, 1, 2, 3].map((k) => `let row_${k} = min(rBase + ${k}u, p.rows - 1u);
   let rIdx_${k} = p.r0 + row_${k};
   let ri_${k} = (rIdx_${k} / p.n) * p.seqStride;
   let rj_${k} = (rIdx_${k} % p.n) * p.seqStride;
-  let dx_${k} = seqF[ri_${k}] - seqF[rj_${k}];
-  let dy_${k} = seqF[ri_${k} + 1u] - seqF[rj_${k} + 1u];
-  let dz_${k} = seqF[ri_${k} + 2u] - seqF[rj_${k} + 2u];
-  let dist_${k} = sqrt(dx_${k} * dx_${k} + dy_${k} * dy_${k} + dz_${k} * dz_${k});
-  let bin_${k} = r32MaxU(select(0u, lane + 1u, lane < 29u && lim < dist_${k}));
-  let binOff_${k} = (1u + bin_${k}) * 96u + lane;
-  let zb_${k} = rIdx_${k} * 96u + lane;
-  var z0_${k} = ${zF16 ? `unpack4(zStatic[zb_${k}])` : `zStatic[zb_${k}]`} + wLnBins[binOff_${k}];
-  var z1_${k} = ${zF16 ? `unpack4(zStatic[zb_${k} + 32u])` : `zStatic[zb_${k} + 32u]`} + wLnBins[binOff_${k} + 32u];
-  var z2_${k} = ${zF16 ? `unpack4(zStatic[zb_${k} + 64u])` : `zStatic[zb_${k} + 64u]`} + wLnBins[binOff_${k} + 64u];`).join('\n  ')}
+  let dist_${k} = pairDist3(seqF[ri_${k}], seqF[ri_${k} + 1u], seqF[ri_${k} + 2u], seqF[rj_${k}], seqF[rj_${k} + 1u], seqF[rj_${k} + 2u]);
+  ${distBinWgsl(dist, `dist_${k}`, `bin_${k}`)}
+  let binOff_${k} = (1u + bin_${k}) * ${P4}u + lane;
+  let zb_${k} = rIdx_${k} * ${P4}u + lane;
+  ${kIdx.map((m) => `var z${m}_${k} = ${zF16 ? `unpack4(zStatic[zb_${k} + ${m * 32}u])` : `zStatic[zb_${k} + ${m * 32}u]`} + wLnBins[binOff_${k} + ${m * 32}u];`).join('\n  ')}`).join('\n  ')}
   {
-    let eps = p.eps384 * (1.0 / 384.0);
-    ${[0, 1, 2, 3].map((k) => `let sq1_${k} = dot(z0_${k}, z0_${k}) + dot(z1_${k}, z1_${k}) + dot(z2_${k}, z2_${k});`).join('\n    ')}
-    let inv1 = inverseSqrt(r32Add4(vec4<f32>(sq1_0, sq1_1, sq1_2, sq1_3)) * (1.0 / 384.0) + vec4<f32>(eps));
-    let ln0 = wLnBins[lane];
-    let ln1 = wLnBins[lane + 32u];
-    let ln2 = wLnBins[lane + 64u];
-    ${[0, 1, 2, 3].map((k) => `z0_${k} = z0_${k} * inv1[${k}] * ln0;
-    z1_${k} = z1_${k} * inv1[${k}] * ln1;
-    z2_${k} = z2_${k} * inv1[${k}] * ln2;
-    let sq2_${k} = dot(z0_${k}, z0_${k}) + dot(z1_${k}, z1_${k}) + dot(z2_${k}, z2_${k});`).join('\n    ')}
-    let inv2 = inverseSqrt(r32Add4(vec4<f32>(sq2_0, sq2_1, sq2_2, sq2_3)) * (1.0 / 384.0) + vec4<f32>(eps));
-    let g0 = sigm4(gb[lane]);
-    let g1 = sigm4(gb[lane + 32u]);
-    let g2 = sigm4(gb[lane + 64u]);
-    let bt0 = gb[96u + lane];
-    let bt1 = gb[128u + lane];
-    let bt2 = gb[160u + lane];
-    ${[0, 1, 2, 3].map((k) => `z0_${k} = z0_${k} * inv2[${k}] * g0 + bt0;
-    z1_${k} = z1_${k} * inv2[${k}] * g1 + bt1;
-    z2_${k} = z2_${k} * inv2[${k}] * g2 + bt2;
+    let eps = p.epsP * (1.0 / ${P}.0);
+    ${[0, 1, 2, 3].map((k) => `let sq1_${k} = ${kIdx.map((m) => `dot(z${m}_${k}, z${m}_${k})`).join(' + ')};`).join('\n    ')}
+    let inv1 = inverseSqrt(r32Add4(vec4<f32>(sq1_0, sq1_1, sq1_2, sq1_3)) * (1.0 / ${P}.0) + vec4<f32>(eps));
+    ${kIdx.map((m) => `let ln${m} = wLnBins[lane + ${m * 32}u];`).join('\n    ')}
+    ${[0, 1, 2, 3].map((k) => `${kIdx.map((m) => `z${m}_${k} = z${m}_${k} * inv1[${k}] * ln${m};`).join('\n    ')}
+    let sq2_${k} = ${kIdx.map((m) => `dot(z${m}_${k}, z${m}_${k})`).join(' + ')};`).join('\n    ')}
+    let inv2 = inverseSqrt(r32Add4(vec4<f32>(sq2_0, sq2_1, sq2_2, sq2_3)) * (1.0 / ${P}.0) + vec4<f32>(eps));
+    ${kIdx.map((m) => `let g${m} = sigm4(gb[lane + ${m * 32}u]);`).join('\n    ')}
+    ${kIdx.map((m) => `let bt${m} = gb[${P4 + m * 32}u + lane];`).join('\n    ')}
+    ${[0, 1, 2, 3].map((k) => `${kIdx.map((m) => `z${m}_${k} = z${m}_${k} * inv2[${k}] * g${m} + bt${m};`).join('\n    ')}
     if (rBase + ${k}u < p.rows) {
-      z[zb_${k}] = ${zF16 ? `pack4f16(z0_${k})` : `z0_${k}`};
-      z[zb_${k} + 32u] = ${zF16 ? `pack4f16(z1_${k})` : `z1_${k}`};
-      z[zb_${k} + 64u] = ${zF16 ? `pack4f16(z2_${k})` : `z2_${k}`};
+      ${kIdx.map((m) => `z[zb_${k} + ${m * 32}u] = ${zF16 ? `pack4f16(z${m}_${k})` : `z${m}_${k}`};`).join('\n      ')}
     }`).join('\n    ')}
   }` : [0, 1, 2, 3].map((k) => `let row_${k} = min(rBase + ${k}u, p.rows - 1u);
-  let zb_${k} = (p.r0 + row_${k}) * 96u + lane;
-  var z0_${k} = ${zF16 ? `unpack4(z[zb_${k}])` : `z[zb_${k}]`};
-  var z1_${k} = ${zF16 ? `unpack4(z[zb_${k} + 32u])` : `z[zb_${k} + 32u]`};
-  var z2_${k} = ${zF16 ? `unpack4(z[zb_${k} + 64u])` : `z[zb_${k} + 64u]`};`).join('\n  ')}
-  ${[0, 1, 2, 3].map((k) => `let sq_${k} = dot(z0_${k}, z0_${k}) + dot(z1_${k}, z1_${k}) + dot(z2_${k}, z2_${k});`).join('\n  ')}
-  let inv4 = inverseSqrt(r32Add4(vec4<f32>(sq_0, sq_1, sq_2, sq_3)) + vec4<f32>(p.eps384));
-  ${[0, 1, 2, 3].map((k) => `z0_${k} *= inv4[${k}];
-  z1_${k} *= inv4[${k}];
-  z2_${k} *= inv4[${k}];`).join('\n  ')}
+  let zb_${k} = (p.r0 + row_${k}) * ${P4}u + lane;
+  ${kIdx.map((m) => `var z${m}_${k} = ${zF16 ? `unpack4(z[zb_${k} + ${m * 32}u])` : `z[zb_${k} + ${m * 32}u]`};`).join('\n  ')}`).join('\n  ')}
+  ${[0, 1, 2, 3].map((k) => `let sq_${k} = ${kIdx.map((m) => `dot(z${m}_${k}, z${m}_${k})`).join(' + ')};`).join('\n  ')}
+  let inv4 = inverseSqrt(r32Add4(vec4<f32>(sq_0, sq_1, sq_2, sq_3)) + vec4<f32>(p.epsP));
+  ${[0, 1, 2, 3].map((k) => kIdx.map((m) => `z${m}_${k} *= inv4[${k}];`).join('\n  ')).join('\n  ')}
   ${outZc ? `{
-    let cn0 = wZc[lane];
-    let cn1 = wZc[lane + 32u];
-    let cn2 = wZc[lane + 64u];
+    ${kIdx.map((m) => `let cn${m} = wZc[lane + ${m * 32}u];`).join('\n    ')}
     ${[0, 1, 2, 3].map((k) => `if (rBase + ${k}u < p.rows) {
-      let zcb_${k} = row_${k} * 96u + lane;
-      zc[zcb_${k}] = ${zcF16 ? `pack4f16(z0_${k} * cn0)` : `z0_${k} * cn0`};
-      zc[zcb_${k} + 32u] = ${zcF16 ? `pack4f16(z1_${k} * cn1)` : `z1_${k} * cn1`};
-      zc[zcb_${k} + 64u] = ${zcF16 ? `pack4f16(z2_${k} * cn2)` : `z2_${k} * cn2`};
+      let zcb_${k} = row_${k} * ${P4}u + lane;
+      ${kIdx.map((m) => `zc[zcb_${k} + ${m * 32}u] = ${zcF16 ? `pack4f16(z${m}_${k} * cn${m})` : `z${m}_${k} * cn${m}`};`).join('\n      ')}
     }`).join('\n    ')}
   }` : ''}
   for (var h = 0u; h < ${nHeads}u; h += 1u) {
-    let wb = h * 96u + lane;
-    let b0 = ${half ? 'unpack4(wBias[wb])' : 'wBias[wb]'};
-    let b1 = ${half ? 'unpack4(wBias[wb + 32u])' : 'wBias[wb + 32u]'};
-    let b2 = ${half ? 'unpack4(wBias[wb + 64u])' : 'wBias[wb + 64u]'};
+    let wb = h * ${P4}u + lane;
+    ${kIdx.map((m) => `let b${m} = ${half ? `unpack4(wBias[wb + ${m * 32}u])` : `wBias[wb + ${m * 32}u]`};`).join('\n    ')}
     let d4 = vec4<f32>(
-      dot(z0_0, b0) + dot(z1_0, b1) + dot(z2_0, b2),
-      dot(z0_1, b0) + dot(z1_1, b1) + dot(z2_1, b2),
-      dot(z0_2, b0) + dot(z1_2, b1) + dot(z2_2, b2),
-      dot(z0_3, b0) + dot(z1_3, b1) + dot(z2_3, b2),
+      ${[0, 1, 2, 3].map((k) => kIdx.map((m) => `dot(z${m}_${k}, b${m})`).join(' + ')).join(',\n      ')},
     );
     let sum4 = r32Add4(d4);
     if (lane == 0u) {
@@ -2350,30 +2797,104 @@ fn main(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_index) 
   let rOut = flat * 32u + lane;
   if (rOut < p.rows) {
     let rIdx = p.r0 + rOut;
-    bias[sg * p.nn + rIdx] = ${bt}(outTile[li]);
-    ${dual ? `if (sg < 4u) {
-      bias[(sg + 8u) * p.nn + rIdx] = ${bt}(outTile[li + 256u]);
-    } else {
-      bias2[(sg - 4u) * p.nn + rIdx] = ${bt}(outTile[li + 256u]);
+    for (var h = sg; h < ${nHeads}u; h += 8u) {
+      let val = ${bt}(outTile[h * 32u + lane]);
+      ${dual ? `if (h < ${H}u) { bias[h * p.nn + rIdx] = val; } else { bias2[(h - ${H}u) * p.nn + rIdx] = val; }` : 'bias[h * p.nn + rIdx] = val;'}
     }
-    bias2[(sg + 4u) * p.nn + rIdx] = ${bt}(outTile[li + 512u]);` : `if (sg < 4u) {
-      bias[(sg + 8u) * p.nn + rIdx] = ${bt}(outTile[li + 256u]);
-    }`}
   }
   if (!live) { return; }
 }`;
 }
 
 /**
- * Fused Trunk readout heads (`ca_linear` `[n, 3]` + `local_latents_linear` `[n, 32]`):
- * 4 subgroups (128 threads) process 4 rows/subgroup (16 rows/workgroup), computing the shared RMSNorm inverse std once,
- * applying `w_ca_norm` and `w_ll_norm` in registers, dotting with the `3 + 32 = 35` rows of `wLin` via `subgroupAdd(vec4<f32>)`,
- * and writing `out[0 .. 3*n]` and `out[3*n .. 35*n]` in a single dispatch.
+ * Add CA distance-bin weights from `wLnBins` onto `zStatic` (width = P) without fusing RMSNorm,
+ * so LayerNorm and bias-bearing pair_repr_builder paths can run exact `norm` steps afterwards.
  */
-function headFastSource(half) {
-  const mIdx = [0, 1, 2, 3, 4, 5];
+function zInitBinAddSource(zF16 = false, P = 384, dist = { min: 0.1, max: 3.0, dim: 30 }) {
+  if (P % 128 !== 0) {
+    const zt = zF16 ? 'f16' : 'f32';
+    return `${zF16 ? 'enable f16;\n' : ''}enable subgroups;
+struct P { rows: u32, r0: u32, n: u32, seqStride: u32 };
+@group(0) @binding(0) var<uniform> p: P;
+@group(0) @binding(1) var<storage, read> zStatic: array<${zt}>;
+@group(0) @binding(2) var<storage, read> wLnBins: array<f32>;
+@group(0) @binding(3) var<storage, read> seqF: array<f32>;
+@group(0) @binding(4) var<storage, read_write> zOut: array<${zt}>;
+${distBinLimitsWgsl(dist)}
+@compute @workgroup_size(128)
+fn main(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_index) li: u32) {
+  let flat = wid.x + wid.y * 65535u;
+  let sg = li / 32u;
+  let lane = li % 32u;
+  let row = flat * 4u + sg;
+  let live = row < p.rows;
+  let rIdx = p.r0 + min(row, p.rows - 1u);
+  let ri = (rIdx / p.n) * p.seqStride;
+  let rj = (rIdx % p.n) * p.seqStride;
+  let dist = pairDist3(seqF[ri], seqF[ri + 1u], seqF[ri + 2u], seqF[rj], seqF[rj + 1u], seqF[rj + 2u]);
+  ${distBinWgsl(dist, 'dist', 'bin')}
+  if (!live) { return; }
+  let binOff = (1u + bin) * ${P}u;
+  let zb = rIdx * ${P}u;
+  for (var d = lane; d < ${P}u; d += 32u) {
+    zOut[zb + d] = ${zt}(f32(zStatic[zb + d]) + wLnBins[binOff + d]);
+  }
+}`;
+  }
+  const P4 = P / 4;
+  const offsets = Array.from({ length: P / 128 }, (_, k) => k * 32);
+  const zt = zF16 ? 'vec2<u32>' : 'vec4<f32>';
+  return `${zF16 ? 'enable f16;\n' : ''}enable subgroups;
+struct P { rows: u32, r0: u32, n: u32, seqStride: u32 };
+@group(0) @binding(0) var<uniform> p: P;
+@group(0) @binding(1) var<storage, read> zStatic: array<${zt}>;
+@group(0) @binding(2) var<storage, read> wLnBins: array<vec4<f32>>;
+@group(0) @binding(3) var<storage, read> seqF: array<f32>;
+@group(0) @binding(4) var<storage, read_write> zOut: array<${zt}>;
+${distBinLimitsWgsl(dist)}
+${zF16 ? `fn unpack4(u: vec2<u32>) -> vec4<f32> {
+  let lo = unpack2x16float(u.x);
+  let hi = unpack2x16float(u.y);
+  return vec4<f32>(lo.x, lo.y, hi.x, hi.y);
+}
+fn pack4f16(v: vec4<f32>) -> vec2<u32> {
+  return vec2<u32>(bitcast<u32>(vec2<f16>(v.xy)), bitcast<u32>(vec2<f16>(v.zw)));
+}` : ''}
+@compute @workgroup_size(128)
+fn main(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_index) li: u32) {
+  let flat = wid.x + wid.y * 65535u;
+  let sg = li / 32u;
+  let lane = li % 32u;
+  let row = flat * 4u + sg;
+  let live = row < p.rows;
+  let rIdx = p.r0 + min(row, p.rows - 1u);
+  let ri = (rIdx / p.n) * p.seqStride;
+  let rj = (rIdx % p.n) * p.seqStride;
+  let dist = pairDist3(seqF[ri], seqF[ri + 1u], seqF[ri + 2u], seqF[rj], seqF[rj + 1u], seqF[rj + 2u]);
+  ${distBinWgsl(dist, 'dist', 'bin')}
+  if (!live) { return; }
+  let binOff = (1u + bin) * ${P4}u + lane;
+  let zb = rIdx * ${P4}u + lane;
+  ${offsets.map((o) => `{
+    let v = ${zF16 ? `unpack4(zStatic[zb + ${o}u])` : `zStatic[zb + ${o}u]`} + wLnBins[binOff + ${o}u];
+    zOut[zb + ${o}u] = ${zF16 ? 'pack4f16(v)' : 'v'};
+  }`).join('\n  ')}
+}`;
+}
+
+/**
+ * Fused Trunk readout heads (`ca_linear` `[n, 3]` + `local_latents_linear` `[n, latentDim]`), for `D % 128 === 0`.
+ */
+function headFastSource(half, latentDim = 32, D = 768) {
+  if (!Number.isInteger(latentDim) || latentDim < 1) {
+    throw new Error(`headFastSource: invalid latentDim ${latentDim}`);
+  }
+  const K = D / 128;
+  const mIdx = Array.from({ length: K }, (_, k) => k);
+  const D4 = D / 4;
+  const multiTile = latentDim > 32;
   return `enable subgroups;
-struct P { n: u32, eps768: f32, pad0: u32, pad1: u32 };
+struct P { n: u32, epsD: f32, pad0: u32, pad1: u32 };
 @group(0) @binding(0) var<uniform> p: P;
 @group(0) @binding(1) var<storage, read> s: array<vec4<f32>>;
 @group(0) @binding(2) var<storage, read> wLin: array<${half ? 'vec2<u32>' : 'vec4<f32>'}>;
@@ -2392,13 +2913,13 @@ fn main(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_index) 
   let rBase = flat * 16u + sg * 4u;
   let live = rBase < p.n;
   ${[0, 1, 2, 3].map((k) => `let row_${k} = min(rBase + ${k}u, p.n - 1u);
-  let sb_${k} = row_${k} * 192u + lane;
+  let sb_${k} = row_${k} * ${D4}u + lane;
   ${mIdx.map((m) => `var s${m}_${k} = s[sb_${k} + ${m * 32}u];`).join('\n  ')}
   let sq_${k} = ${mIdx.map((m) => `dot(s${m}_${k}, s${m}_${k})`).join(' + ')};`).join('\n  ')}
-  let inv4 = inverseSqrt(r32Add4(vec4<f32>(sq_0, sq_1, sq_2, sq_3)) + vec4<f32>(p.eps768));
+  let inv4 = inverseSqrt(r32Add4(vec4<f32>(sq_0, sq_1, sq_2, sq_3)) + vec4<f32>(p.epsD));
   ${[0, 1, 2, 3].map((k) => mIdx.map((m) => `s${m}_${k} *= inv4[${k}];`).join('\n  ')).join('\n  ')}
   for (var c = 0u; c < 3u; c += 1u) {
-    let wb = c * 192u + lane;
+    let wb = c * ${D4}u + lane;
     ${mIdx.map((m) => `let b_${m} = ${half ? `unpack4(wLin[wb + ${m * 32}u])` : `wLin[wb + ${m * 32}u]`};`).join('\n    ')}
     let d4 = vec4<f32>(
       ${[0, 1, 2, 3].map((k) => mIdx.map((m) => `dot(s${m}_${k}, b_${m})`).join(' + ')).join(',\n      ')}
@@ -2411,27 +2932,33 @@ fn main(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_index) 
       if (rBase + 3u < p.n) { out[(rBase + 3u) * 3u + c] = sum4.w; }
     }
   }
-  for (var c = 0u; c < 32u; c += 1u) {
-    let wb = (3u + c) * 192u + lane;
-    ${mIdx.map((m) => `let b_${m} = ${half ? `unpack4(wLin[wb + ${m * 32}u])` : `wLin[wb + ${m * 32}u]`};`).join('\n    ')}
-    let d4 = vec4<f32>(
-      ${[0, 1, 2, 3].map((k) => mIdx.map((m) => `dot(s${m}_${k}, b_${m})`).join(' + ')).join(',\n      ')}
-    );
-    let sum4 = r32Add4(d4);
-    if (lane == 0u) {
-      let tb = sg * 128u + c;
-      outTile[tb] = sum4.x;
-      outTile[tb + 32u] = sum4.y;
-      outTile[tb + 64u] = sum4.z;
-      outTile[tb + 96u] = sum4.w;
-    }
-  }
-  workgroupBarrier();
-  if (!live) { return; }
   let llBase = 3u * p.n;
-  ${[0, 1, 2, 3].map((k) => `if (rBase + ${k}u < p.n) {
-    out[llBase + (rBase + ${k}u) * 32u + lane] = outTile[(sg * 4u + ${k}u) * 32u + lane];
-  }`).join('\n  ')}
+  for (var c0 = 0u; c0 < ${latentDim}u; c0 += 32u) {
+    let cEnd = min(c0 + 32u, ${latentDim}u);
+    for (var c = c0; c < cEnd; c += 1u) {
+      let wb = (3u + c) * ${D4}u + lane;
+      ${mIdx.map((m) => `let b_${m} = ${half ? `unpack4(wLin[wb + ${m * 32}u])` : `wLin[wb + ${m * 32}u]`};`).join('\n      ')}
+      let d4 = vec4<f32>(
+        ${[0, 1, 2, 3].map((k) => mIdx.map((m) => `dot(s${m}_${k}, b_${m})`).join(' + ')).join(',\n        ')}
+      );
+      let sum4 = r32Add4(d4);
+      if (lane == 0u) {
+        let tb = sg * 128u + (c - c0);
+        outTile[tb] = sum4.x;
+        outTile[tb + 32u] = sum4.y;
+        outTile[tb + 64u] = sum4.z;
+        outTile[tb + 96u] = sum4.w;
+      }
+    }
+    workgroupBarrier();
+    let col = c0 + lane;
+    if (live && col < ${latentDim}u) {
+      ${[0, 1, 2, 3].map((k) => `if (rBase + ${k}u < p.n) {
+        out[llBase + (rBase + ${k}u) * ${latentDim}u + col] = outTile[(sg * 4u + ${k}u) * 32u + lane];
+      }`).join('\n      ')}
+    }
+    ${multiTile ? 'workgroupBarrier();' : ''}
+  }
 }`;
 }
 
@@ -2484,8 +3011,10 @@ fn main(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_index) 
 }`;
 }
 
-/** Coalesced 16x16 tiled transpose for triangle multiplication (`proj [n*n, 512]` (pre-gated) or `[n*n, 1024] -> aT, bT [256, n, n]`). */
-function triGateSource(incoming, preGated = false) {
+/** Coalesced 16x16 tiled transpose for triangle multiplication (`proj [n*n, 2*T]` (pre-gated) or `[n*n, 4*T] -> aT, bT [T, n, n]`). */
+function triGateSource(incoming, preGated = false, T = 256, gate = 'sigmoid') {
+  const tilesC = Math.ceil(T / 16);
+  const gFn = gate === 'silu' ? 'fn gact(v: f32) -> f32 { return v / (1.0 + exp(-v)); }' : 'fn gact(v: f32) -> f32 { return 1.0 / (1.0 + exp(-v)); }';
   return `
 struct P { n: u32, tilesI: u32, totalGroups: u32, pad: u32 };
 @group(0) @binding(0) var<uniform> p: P;
@@ -2494,13 +3023,13 @@ struct P { n: u32, tilesI: u32, totalGroups: u32, pad: u32 };
 @group(0) @binding(3) var<storage, read_write> bT: array<f32>;
 var<workgroup> sa: array<f32, 272>;
 var<workgroup> sb: array<f32, 272>;
-fn sigm(v: f32) -> f32 { return 1.0 / (1.0 + exp(-v)); }
+${gFn}
 @compute @workgroup_size(256)
 fn main(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_index) li: u32) {
   let flat = wid.x + wid.y * 65535u;
   let live = flat < p.totalGroups;
-  let tc = flat % 16u;
-  let rem = flat / 16u;
+  let tc = flat % ${tilesC}u;
+  let rem = flat / ${tilesC}u;
   let ti = rem % p.tilesI;
   let j = rem / p.tilesI;
   let tx = li % 16u;
@@ -2511,19 +3040,19 @@ fn main(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_index) 
   let nn = n * n;
   var av = 0.0;
   var bv = 0.0;
-  if (live && i0 + ty < n) {
+  if (live && i0 + ty < n && c0 + tx < ${T}u) {
     let i = i0 + ty;
     let rIn = ${incoming ? 'i * n + j' : 'j * n + i'};
-    ${preGated ? `let pr = rIn * 512u + c0 + tx;
+    ${preGated ? `let pr = rIn * ${2 * T}u + c0 + tx;
     av = proj[pr];
-    bv = proj[pr + 256u];` : `let pr = rIn * 1024u + c0 + tx;
-    av = proj[pr] * sigm(proj[pr + 256u]);
-    bv = proj[pr + 512u] * sigm(proj[pr + 768u]);`}
+    bv = proj[pr + ${T}u];` : `let pr = rIn * ${4 * T}u + c0 + tx;
+    av = proj[pr] * gact(proj[pr + ${T}u]);
+    bv = proj[pr + ${2 * T}u] * gact(proj[pr + ${3 * T}u]);`}
   }
   sa[ty * 17u + tx] = av;
   sb[ty * 17u + tx] = bv;
   workgroupBarrier();
-  if (live && i0 + tx < n) {
+  if (live && i0 + tx < n && c0 + ty < ${T}u) {
     let c = c0 + ty;
     let rOut = j * n + i0 + tx;
     let at = c * nn + rOut;
@@ -2790,10 +3319,12 @@ export class Rfd4pEngine {
   /** A weight buffer from float32 values; `half` packs to float16 pairs on the host. */
   weight(label, values, half = false, outC = 0, align = 16) {
     let src = values instanceof Float32Array ? values : Float32Array.from(values);
+    let useHalf = Boolean(half);
     let stride = 0;
-    if (half && outC > 0) {
+    if (useHalf && outC > 0) {
       const inC = src.length / outC;
-      stride = Math.ceil(inC / align) * align;
+      const effAlign = Math.max(2, align % 2 === 0 ? align : align * 2);
+      stride = Math.ceil(inC / effAlign) * effAlign;
       if (stride !== inC) {
         const padded = new Float32Array(outC * stride);
         for (let r = 0; r < outC; r += 1) {
@@ -2801,12 +3332,14 @@ export class Rfd4pEngine {
         }
         src = padded;
       }
+    } else if (useHalf && src.length % 2 !== 0) {
+      useHalf = false;
     }
-    const data = half ? packHalf(src) : src;
+    const data = useHalf ? packHalf(src) : src;
     const size = Math.max(16, Math.ceil(data.byteLength / 16) * 16);
     const buffer = this.device.createBuffer({ label: `rfd4p.w.${label}`, size, usage: STORAGE | COPY_DST });
     this.write(buffer, data);
-    buffer.half = half;
+    buffer.half = useHalf;
     buffer.floats = values.length;
     if (stride > 0) buffer.stride = stride;
     this.weights.push(buffer);
@@ -2899,6 +3432,7 @@ export class Rfd4pEngine {
     const small = (submat ? !spec.noSmall : !spec.pair && !spec.noSmall && spec.inNorm !== 'ln') &&
       (submat ? (m <= 32 || tiles64 < (k <= 64 ? 100 : 80)) : (m <= 32 || n <= 64 || tiles64 < 32));
     const aF16 = this.hasF16 && spec.aF16 === true;
+    const bF16 = this.hasF16 && (spec.bF16 ?? (spec.b.half === false ? false : (half || aF16)));
     const cF16 = this.hasF16 && spec.cF16 === true;
     const gF16 = this.hasF16 && hasGate && spec.gate?.f16 === true;
     // 🔴 THESE THREE TYPE THE BUFFER, NOT THE STAGING TILE, so dropping one on a device without
@@ -2908,19 +3442,19 @@ export class Rfd4pEngine {
     // `b16` is different and needs no guard, because it chooses the TILE's precision and both
     // choices compute the same thing. Every caller gates on `e.hasF16` already (trunk.js asks
     // `wantF16: this.half && e.hasF16`); this is what says so if one stops.
-    if (!this.hasF16 && (spec.aF16 === true || spec.cF16 === true || spec.gate?.f16 === true)) {
+    if (!this.hasF16 && (spec.aF16 === true || spec.bF16 === true || spec.cF16 === true || spec.gate?.f16 === true)) {
       throw new Error(`gemm ${m}x${n}x${k}: f16 operands asked of a device without shader-f16`);
     }
-    const wordB = half || (aF16 && B.k === 1 && B.n % 2 === 0 && B.off % 2 === 0 && B.s0 % 2 === 0 && B.s1 % 2 === 0);
-    const vecBStock = wordB &&
+    const wordB = half || (bF16 && B.k === 1 && B.n % 2 === 0 && B.off % 2 === 0 && B.s0 % 2 === 0 && B.s1 % 2 === 0);
+    const vecBStock = !this.noSubgroups && wordB &&
       B.k === 1 && B.n % 8 === 0 && B.off % 8 === 0 && B.s0 % 8 === 0 && B.s1 % 8 === 0 &&
       k % 16 === 0;
     const vecB = submat && half &&
       B.k === 1 && B.n % 8 === 0 && B.off % 8 === 0 && B.s0 % 8 === 0 && B.s1 % 8 === 0 &&
       (k % 16 === 0 || spec.b.stride === B.n);
-    const vecIO = submat && (half || aF16) &&
+    const vecIO = submat && (half || bF16) &&
       A.k === 1 && A.m % (aF16 ? 8 : 4) === 0 && A.off % (aF16 ? 8 : 4) === 0 && A.s0 % (aF16 ? 8 : 4) === 0 && A.s1 % (aF16 ? 8 : 4) === 0 &&
-      B.k === 1 && B.n % (aF16 && !half ? 16 : 8) === 0 && B.off % (aF16 && !half ? 16 : 8) === 0 && B.s0 % (aF16 && !half ? 16 : 8) === 0 && B.s1 % (aF16 && !half ? 16 : 8) === 0 &&
+      B.k === 1 && B.n % (bF16 && !half ? 16 : 8) === 0 && B.off % (bF16 && !half ? 16 : 8) === 0 && B.s0 % (bF16 && !half ? 16 : 8) === 0 && B.s1 % (bF16 && !half ? 16 : 8) === 0 &&
       k % 16 === 0;
     const groups = submat
       ? Math.ceil(m / (small ? 32 : 64)) * Math.ceil(n / 128) * B0 * B1
@@ -2936,7 +3470,7 @@ export class Rfd4pEngine {
       (!hasGate || ((spec.gate.off ?? 0) % 4 === 0 && (spec.gate.stride ?? n) % 4 === 0));
     const vecEpilogue = vecC;
     const fullK = k % 16 === 0 && A.k === 1;
-    const vecAStock = fullK && A.m % 4 === 0 && A.off % 4 === 0 && A.s0 % 4 === 0 && A.s1 % 4 === 0;
+    const vecAStock = !this.noSubgroups && fullK && A.m % 4 === 0 && A.off % 4 === 0 && A.s0 % 4 === 0 && A.s1 % 4 === 0;
     const useGemv = this.hasF16 && half && !aF16 && !cF16 && !gF16 && !spec.pair && vecC &&
       (m === 1 || m === 2) && k % 128 === 0 && k <= 1024 &&
       A.k === 1 && A.off % 4 === 0 && A.s0 % 4 === 0 && A.s1 % 4 === 0 && A.m % 4 === 0 &&
@@ -2952,7 +3486,7 @@ export class Rfd4pEngine {
       const gemvGroups = Math.ceil(n / 16) * B0 * B1;
       const gemvKey = `gemv-m${m}-k${k}${inNorm ? `-${inNorm}` : ''}${hasAlpha ? '-al' : ''}${hasBias ? '-b' : ''}${actType ? `-act${actType}` : ''}${acc ? '-ac' : ''}${hasGate ? (addOnly ? '-ga' : (gSigm ? '-gs' : '-gm')) : ''}`;
       const gemvSrc = gemvSource(m, k / 128, hasGate, addOnly, gSigm, hasAlpha, hasBias, actType, acc === 1, inNorm);
-      const bufs = [spec.a, spec.b, spec.c, spec.bias ?? this.dummy, ...(hasGate ? [spec.gate.sc] : (inNorm === 'rmsPre' ? [spec.inNormW] : []))];
+      const bufs = [spec.a, spec.b, spec.c, spec.bias ?? this.dummy, ...(hasGate ? [spec.gate.sc] : []), ...(inNorm === 'rmsPre' ? [spec.inNormW] : [])];
       return this.step(gemvKey, gemvSrc, gemvGroups, bufs, u,
         spec.label ?? `gemm ${m}x${n}x${k}${B0 * B1 > 1 ? `[${B0 * B1}]` : ''}`);
     }
@@ -2983,7 +3517,7 @@ export class Rfd4pEngine {
       const lnStats = spec.inNorm === 'ln' && !hasGate && B0 * B1 === 1 && (this.gemmVariant?.lnStatsPass ?? true);
       const dSrc = gemmDirectSource({ pair: spec.pair ?? null, gate: hasGate, aF16, cF16, gF16, vecEpilogue: !spec.pair && vecEpilogue,
         addOnly, gSigm, hasAlpha, hasBias, actType, acc: acc === 1, inLn: spec.inNorm === 'ln',
-        triAB: triAB ? { f16Out: Boolean(spec.pair.cF16) } : null, tr, lnStats });
+        triAB: triAB ? { f16Out: Boolean(spec.pair.cF16), T: spec.pair.triT ?? 256, P: spec.pair.triP ?? 384, gate: spec.pair.triGate ?? 'sigmoid' } : null, tr, lnStats });
       if (lnStats) {
         if (!this.lnStatsBuf || this.lnStatsBuf.floats < 2 * m) this.lnStatsBuf = this.buffer('lnStatsBuf', Math.max(2 * m, 2 * 65536));
         const su = new Uint32Array([m, k, A.m, A.off]);
@@ -2998,10 +3532,10 @@ export class Rfd4pEngine {
       return this.step(dKey, dSrc, dGroups, bufs, u, spec.label ?? `gemm ${m}x${n}x${k}${B0 * B1 > 1 ? `[${B0 * B1}]` : ''}`);
     }
     const vKey = !submat && !small && this.gemmVariant ? `-v${JSON.stringify(this.gemmVariant)}` : '';
-    const key = `${small ? 'gemm-s' : 'gemm'}${submat ? `-sm${this.submat8 ? '8' : ''}${half ? '-h' : '-f'}${aF16 ? '-a16' : ''}${cF16 ? '-c16' : ''}${vecIO ? '-v' : (vecB ? '-vb' : '')}${vecEpilogue ? '-ve' : ''}${inLn ? '-ln' : ''}${hasAlpha ? '-al' : ''}${hasBias ? '-b' : ''}${actType ? `-act${actType}` : ''}${acc ? '-ac' : ''}${hasGate && addOnly ? '-ga' : (hasGate && !gSigm ? '-gns' : '')}` : `${wordB ? '-h' : ''}${b16 ? '-b16' : ''}${aF16 ? '-a16' : ''}${cF16 ? '-c16' : ''}${fullK ? '-fk' : ''}${vecAStock ? '-va' : ''}${vecBStock ? '-vb' : ''}${vecEpilogue ? '-ve' : ''}${inLn ? '-ln' : ''}${hasAlpha ? '-al' : ''}${hasBias ? '-b' : ''}${actType ? `-act${actType}` : ''}${acc ? '-ac' : ''}${hasGate && addOnly ? '-ga' : (hasGate && !gSigm ? '-gns' : '')}${vKey}`}${spec.pair ? `-p-${spec.pair.key}` : ''}${hasGate ? `-g${gF16 ? '16' : ''}` : ''}`;
+    const key = `${small ? 'gemm-s' : 'gemm'}${submat ? `-sm${this.submat8 ? '8' : ''}${half ? '-h' : (bF16 ? '-bh' : '-f')}${aF16 ? '-a16' : ''}${cF16 ? '-c16' : ''}${vecIO ? '-v' : (vecB ? '-vb' : '')}${vecEpilogue ? '-ve' : ''}${inLn ? '-ln' : ''}${hasAlpha ? '-al' : ''}${hasBias ? '-b' : ''}${actType ? `-act${actType}` : ''}${acc ? '-ac' : ''}${hasGate && addOnly ? '-ga' : (hasGate && !gSigm ? '-gns' : '')}` : `${wordB ? '-h' : (bF16 ? '-bh' : '')}${b16 ? '-b16' : ''}${aF16 ? '-a16' : ''}${cF16 ? '-c16' : ''}${fullK ? '-fk' : ''}${vecAStock ? '-va' : ''}${vecBStock ? '-vb' : ''}${vecEpilogue ? '-ve' : ''}${inLn ? `-ln${this.noSubgroups ? '-nsg' : ''}` : ''}${hasAlpha ? '-al' : ''}${hasBias ? '-b' : ''}${actType ? `-act${actType}` : ''}${acc ? '-ac' : ''}${hasGate && addOnly ? '-ga' : (hasGate && !gSigm ? '-gns' : '')}${vKey}`}${spec.pair ? `-p-${spec.pair.key}` : ''}${hasGate ? `-g${gF16 ? '16' : ''}` : ''}`;
     let src = submat
-      ? gemmSubmatSource(spec.pair ?? null, hasGate, half, small ? 32 : 64, vecIO, aF16, gF16, cF16, addOnly, gSigm, hasAlpha, hasBias, actType, acc === 1, vecIO || vecB, vecEpilogue, inLn, this.submat8)
-      : (small ? gemmSmallSource(wordB, b16, hasGate, aF16, cF16, gF16) : gemmSource(wordB, b16, spec.pair ?? null, hasGate, aF16, cF16, gF16, fullK, vecEpilogue, addOnly, gSigm, hasAlpha, hasBias, actType, acc === 1, inLn, this.gemmVariant, vecAStock, vecBStock));
+      ? gemmSubmatSource(spec.pair ?? null, hasGate, half, small ? 32 : 64, vecIO, aF16, gF16, cF16, addOnly, gSigm, hasAlpha, hasBias, actType, acc === 1, vecIO || vecB, vecEpilogue, inLn, this.submat8, bF16)
+      : (small ? gemmSmallSource(wordB, b16, hasGate, aF16, cF16, gF16, bF16) : gemmSource(wordB, b16, spec.pair ?? null, hasGate, aF16, cF16, gF16, fullK, vecEpilogue, addOnly, gSigm, hasAlpha, hasBias, actType, acc === 1, inLn, this.gemmVariant, vecAStock, vecBStock, this.noSubgroups, bF16));
     // The call's K compiled in rather than read from the uniform block: 1.014-1.016x a stock trunk pass at n = 100 / 208,
     // bit-identical (bench-kernels, 3 interleaved rounds, M2). `constAll` (every size and stride) was no steadier; a
     // variant `{constK: false}` measures without it.
@@ -3019,7 +3553,7 @@ export class Rfd4pEngine {
 
   /** y[rows, out] = x[rows, in] W^T (+ bias): a linear layer over contiguous (or strided) rows. */
   async linear({ x, w, y, rows, inC, outC, bias, act, accumulate, gate, inNorm = '', inNormW = null, nextNorm = null, nextNorm2 = null, skipSplitReduce = false, aF16 = false, cF16 = false, xOff = 0, xStride = inC, yOff = 0, yStride = outC, wOff = 0, label }) {
-    if (rows <= 512 && inC >= 768 && outC >= 256 && outC <= 1024 && inC % 64 === 0 && !cF16) {
+    if (rows <= 512 && inC >= 768 && outC >= 256 && outC <= 1024 && inC % 64 === 0 && !cF16 && !inNorm) {
       const splits = inC >= 3072 ? 8 : 4;
       const kSlice = inC / splits;
       const total = rows * outC;
@@ -3042,13 +3576,15 @@ export class Rfd4pEngine {
         const rms = nextNorm.type === 'rms';
         const hasAdaln = Boolean(nextNorm.adaln);
         const postNorm = Boolean(nextNorm.adaln?.postNorm);
-        const hasNorm2 = Boolean(nextNorm2);
+        const separateGb = Boolean(hasAdaln && nextNorm.adaln.gb !== gate.sc);
         const norm2Rms = Boolean(nextNorm2?.type === 'rms');
+        const hasNorm2 = Boolean(nextNorm2 && nextNorm2.wb && !separateGb && (!norm2Rms || (rms && !nextNorm2.b)));
         const hasW1 = Boolean(nextNorm.w);
         const hasLinB = Boolean(bias);
-        const separateGb = Boolean(hasAdaln && nextNorm.adaln.gb !== gate.sc);
         // Consumers (TokenBlocks.swiglu) only read an f16 `nextNorm.y` on the subgroup-matrix path.
-        const outF16 = Boolean(hasAdaln && w.half && this.hasSubgroupMatrix && this.hasF16);
+        const outF16 = typeof nextNorm.outF16 === 'boolean'
+          ? (nextNorm.outF16 && this.hasF16)
+          : Boolean(hasAdaln && w.half && this.hasSubgroupMatrix && this.hasF16 && outC <= 1024);
         const u = new Uint32Array(8);
         const f = new Float32Array(u.buffer);
         u[0] = rows;
@@ -3071,8 +3607,10 @@ export class Rfd4pEngine {
           u,
           `splitReduce+norm ${rows}x${outC}`,
         );
+        const steps = [gemmStep, reduceStep];
+        if (nextNorm2 && !hasNorm2) steps.push(await this.norm(nextNorm2));
         return {
-          steps: [gemmStep, reduceStep],
+          steps,
           run(pass) {
             for (const s of this.steps) {
               pass.setPipeline(s.pipeline);
@@ -3098,8 +3636,11 @@ export class Rfd4pEngine {
         u,
         `splitReduce ${rows}x${outC}`,
       );
+      const steps = [gemmStep, reduceStep];
+      if (nextNorm) steps.push(await this.norm(nextNorm));
+      if (nextNorm2) steps.push(await this.norm(nextNorm2));
       return {
-        steps: [gemmStep, reduceStep],
+        steps,
         run(pass) {
           for (const s of this.steps) {
             pass.setPipeline(s.pipeline);
@@ -3128,10 +3669,9 @@ export class Rfd4pEngine {
     };
   }
 
-  async qkvgQkNorm({ x, w, bias, qkv, qk, normType, qkNormW, qkNormB = null, rows, inF16 = false, outF16 = false, eps = 1e-5 }) {
-    const D = 768;
+  async qkvgQkNorm({ x, w, bias, qkv, qk, normType, qkNormW = null, qkNormB = null, rows, D = 768, useQkNorm = true, inF16 = false, outF16 = false, eps = 1e-5 }) {
     const outC = 4 * D;
-    if (rows <= 512 && w.half === true && this.hasF16) {
+    if (rows <= 512 && w.half === true && this.hasF16 && D % 128 === 0 && D >= 256) {
       const splits = 2;
       const kSlice = D / splits;
       const total = rows * outC;
@@ -3146,7 +3686,7 @@ export class Rfd4pEngine {
         label: `gemm ${rows}x${outC}x${D}`,
       });
       const rms = normType === 'rms';
-      const hasB = Boolean(qkNormB);
+      const hasB = Boolean(useQkNorm && qkNormB);
       const f16Out = Boolean(outF16 && this.hasF16);
       const u = new Uint32Array(4);
       const f = new Float32Array(u.buffer);
@@ -3154,35 +3694,53 @@ export class Rfd4pEngine {
       u[1] = total / 4;
       f[2] = eps;
       const reduceStep = await this.step(
-        `split-red-qknorm-${splits}-${rms ? 'r' : 'l'}${hasB ? '-b' : ''}${f16Out ? '-h' : ''}`,
-        splitReduceQkNormSource(splits, rms, hasB, f16Out),
+        `split-red-qknorm-${splits}-d${D}-${useQkNorm ? (rms ? 'r' : 'l') : 'noqk'}${hasB ? '-b' : ''}${f16Out ? '-h' : ''}`,
+        splitReduceQkNormSource(splits, rms, hasB, f16Out, D, useQkNorm),
         rows,
-        [this.splitBuf, bias, qkv, qk, qkNormW, ...(hasB ? [qkNormB] : [])],
+        [this.splitBuf, bias, qkv, qk, ...(useQkNorm ? [qkNormW, ...(hasB ? [qkNormB] : [])] : [])],
         u,
-        `${normType}2 ${2 * rows}x${D}`,
+        `${useQkNorm ? `${normType}2` : 'qkCopy'} ${2 * rows}x${D}`,
       );
       return [gemmStep, reduceStep];
     }
-    return [
-      await this.linear({ x, w, y: qkv, rows, inC: D, outC, bias }),
-      await this.norm({ type: normType, x: qkv, y: qk, rows: 2 * rows, width: D, w: qkNormW, b: qkNormB, dual: true, outF16, xStride: outC, yStride: 2 * D }),
-    ];
+    const linStep = await this.linear({ x, w, y: qkv, rows, inC: D, outC, bias, aF16: inF16 });
+    if (useQkNorm) {
+      return [
+        linStep,
+        await this.norm({ type: normType, x: qkv, y: qk, rows: 2 * rows, width: D, w: qkNormW, b: qkNormB, dual: true, outF16, xStride: outC, yStride: 2 * D, eps }),
+      ];
+    }
+    const f16Out = Boolean(outF16 && this.hasF16);
+    const copyStep = await this.map(
+      `qk-copy-d${D}${f16Out ? '-h' : ''}`,
+      rows * 2 * D,
+      [
+        { buffer: qkv },
+        { buffer: qk, write: true, type: f16Out ? 'f16' : 'f32' },
+      ],
+      `let r = i / U(0u);
+  let c = i % U(0u);
+  b1[i] = ${f16Out ? 'f16(b0[r * U(1u) + c])' : 'b0[r * U(1u) + c]'};`,
+      [2 * D, outC],
+    );
+    return [linStep, copyStep];
   }
 
   /**
-   * Attention `att[i, h*64 + d] = (sum_j P[h, i, j] V[j, h*64 + d]) * sigm(G[i, h*64 + d])`.
+   * Attention `att[i, h*dHead + d] = (sum_j P[h, i, j] V[j, h*dHead + d]) * sigm(G[i, h*dHead + d])`.
    */
-  attPv({ logits, qkv, att, n, half = false, vgF16 = false }) {
+  attPv({ logits, qkv, att, n, D = 768, H = 12, half = false, vgF16 = false }) {
     const nn = n * n;
-    if (half && this.hasSubgroupMatrix) {
+    const dHead = D / H;
+    if (half && this.hasSubgroupMatrix && dHead === 64 && D % 4 === 0) {
       const f16Vg = Boolean(vgF16 && this.hasF16);
       const u = new Uint32Array([n, nn, 0, 0]);
-      return this.step(`att-pv-sm${this.submat8 ? '8' : ''}${f16Vg ? '-h' : ''}`, attPvSource(f16Vg, this.submat8), Math.ceil(n / 32) * 12, [logits, qkv, att], u, 'pv');
+      return this.step(`att-pv-sm${this.submat8 ? '8' : ''}-h${H}${f16Vg ? '-h' : ''}`, attPvSource(f16Vg, this.submat8, H, D), Math.ceil(n / 32) * H, [logits, qkv, att], u, 'pv');
     }
     return this.gemm({
-      m: n, n: 64, k: n, a: logits, b: qkv, c: att, batches: [12, 1],
-      gate: { sc: qkv, off: 3 * 768, stride: 4 * 768, sigmoid: true, mulOnly: true },
-      A: { s0: nn, m: n, k: 1 }, B: { off: 2 * 768, s0: 64, n: 1, k: 4 * 768 }, C: { s0: 64, m: 768, n: 1 }, label: 'pv',
+      m: n, n: dHead, k: n, a: logits, b: qkv, c: att, batches: [H, 1],
+      gate: { sc: qkv, off: 3 * D, stride: 4 * D, sigmoid: true, mulOnly: true },
+      A: { s0: nn, m: n, k: 1 }, B: { off: 2 * D, s0: dHead, n: 1, k: 4 * D }, C: { s0: dHead, m: D, n: 1 }, label: 'pv',
     });
   }
 
@@ -3190,23 +3748,61 @@ export class Rfd4pEngine {
    * Fused SwiGLU projection: `y[rows, inner] = silu(x W_gate^T) * (x W_val^T)` where `w = [W_val; W_gate]` (`[2*inner, inC]`).
    * Computes `gate * sigm(gate) * val` in registers in the GEMM epilogue without materializing `[rows, 2*inner]`.
    */
-  swigluLinear({ x, w, y, rows, inC, inner, aF16 = false, cF16 = false, label }) {
+  async swigluLinear({ x, w, y, rows, inC, inner, aF16 = false, cF16 = false, label }) {
     const submat = this.hasSubgroupMatrix && w.half === true;
     const f16Out = this.hasF16 && w.half === true && cF16;
-    if (this.hasF16 && w.half === true && !aF16 && !f16Out && (rows === 1 || rows === 2) && inner % 4 === 0 && inC % 128 === 0 && inC <= 1024) {
+    const interleaved = w.swInterleaved === true;
+    if (!interleaved && this.hasF16 && w.half === true && !aF16 && !f16Out && (rows === 1 || rows === 2) && inner % 4 === 0 && inC % 128 === 0 && inC <= 1024) {
       const u = new Uint32Array([rows, inner, inC, 0]);
       const key = `swiglu-gemv-m${rows}-n${inner}-k${inC}`;
       return this.step(key, swigluGemvSource(rows, inC / 128, inner), Math.ceil(inner / 16), [x, w, y], u,
         label ?? `swigluLinear ${rows}x${inner}x${inC}`);
     }
+    if (inner % 64 !== 0) {
+      const total2 = rows * 2 * inner;
+      if (!this.swigluBuf || this.swigluBuf.floats < total2) {
+        this.swigluBuf = this.buffer('swigluBuf', total2);
+      }
+      const gemmStep = await this.gemm({
+        m: rows, n: 2 * inner, k: inC, a: x, b: w, c: this.swigluBuf, aF16,
+        A: { off: 0, m: inC, k: 1 }, B: { off: 0, n: inC, k: 1 }, C: { off: 0, m: 2 * inner, n: 1 },
+        label: label ?? `swigluLinear-proj ${rows}x${2 * inner}x${inC}`,
+      });
+      const gateStep = await this.map(
+        `swiglu-gate-${inner}${f16Out ? '-h' : ''}`,
+        rows * inner,
+        [
+          { buffer: this.swigluBuf },
+          { buffer: y, write: true, type: f16Out ? 'f16' : 'f32' },
+        ],
+        `let r = i / U(0u);
+  let c = i % U(0u);
+  let v = b0[r * U(1u) + c];
+  let g = b0[r * U(1u) + U(0u) + c];
+  let outv = (g / (1.0 + exp(-g))) * v;
+  b1[i] = ${f16Out ? 'f16(outv)' : 'outv'};`,
+        [inner, 2 * inner],
+      );
+      const steps = [gemmStep, gateStep];
+      return {
+        steps,
+        run(pass) {
+          for (const s of this.steps) {
+            pass.setPipeline(s.pipeline);
+            pass.setBindGroup(0, s.bindGroup);
+            pass.dispatchWorkgroups(s.x, s.y);
+          }
+        },
+      };
+    }
     return this.gemm({
       m: rows, n: 2 * inner, k: inC, a: x, b: w, c: y, aF16, cF16: f16Out,
       A: { off: 0, m: inC, k: 1 }, B: { off: 0, n: inC, k: 1 }, C: { off: 0, m: inner, n: 1 },
       pair: {
-        key: `swiglu${inner}${f16Out ? '-h' : ''}`,
+        key: `swiglu${inner}${interleaved ? '' : '-raw'}${f16Out ? '-h' : ''}`,
         cVec4: true,
         cF16: f16Out,
-        bRow: inner === 3072 ? undefined : `return ((v / 64u) % 2u) * ${inner}u + (v / 128u) * 64u + (v % 64u);`,
+        bRow: interleaved ? undefined : `return ((v / 64u) % 2u) * ${inner}u + (v / 128u) * 64u + (v % 64u);`,
         body: submat ? '' : `fn pairOut(m: u32, n0: u32, tn0: u32, r0: vec4<f32>, r1: vec4<f32>) {
   let y = r1 / (vec4<f32>(1.0) + exp(-r1)) * r0;
   let base4 = m * ${inner / 4}u + (n0 / 8u) + (tn0 / 4u);
@@ -3267,49 +3863,68 @@ export class Rfd4pEngine {
    * (nPad x nPad) because its incoming contraction reads the operand transposed by stride
    * and so reaches row nPad - 1.
    */
-  triProjG({ x, w, wSum = null, proj, aT, bT, gz, rows, incoming = false, n = 0, nPad = n, rowOff = 0, batchStride = n * nPad, aF16 = false, outF16 = false, label }) {
+  triProjG({ x, w, bias = null, wSum = null, proj, aT, bT, gz, rows, P = 384, T = 256, gate = 'sigmoid', incoming = false, n = 0, nPad = n, rowOff = 0, batchStride = n * nPad, aF16 = false, outF16 = false, label }) {
+    if (gate !== 'sigmoid' && gate !== 'silu') {
+      throw new Error(`triProjG: unsupported tri_mult gate ${JSON.stringify(gate)}`);
+    }
+    const abCols = 4 * T;
+    const aCols = 2 * T;
+    const outN = abCols + P;
+    const P4 = P / 4;
+    const isSilu = gate === 'silu';
+    const g1 = (v) => (isSilu ? `((${v}) / (1.0 + exp(-(${v}))))` : `(1.0 / (1.0 + exp(-(${v}))))`);
+    const g4 = (v) => (isSilu ? `((${v}) / (vec4<f32>(1.0) + exp(-(${v}))))` : `(vec4<f32>(1.0) / (vec4<f32>(1.0) + exp(-(${v}))))`);
+    const gateTag = isSilu ? '-silu' : '';
+    const hasB = Boolean(bias && !wSum);
+    const biasTag = hasB ? '-b' : '';
     if (aT && bT) {
       const f16Out = outF16 && this.hasF16 && w.half === true;
       const submat = this.hasSubgroupMatrix && w.half === true;
-      const useTbOut = !submat && w.half === true && this.hasF16;
-      const inLn = Boolean(wSum && submat);
+      const useTbOut = !submat;
+      const inLn = Boolean(wSum && submat && !hasB);
       const t = f16Out ? 'f16' : 'f32';
       const shArr = useTbOut ? 'tb' : 'shOut';
-      const shType = useTbOut ? 'f16' : t;
+      const shType = w.half === true && this.hasF16 ? 'f16' : 'f32';
       const gzT = f16Out ? 'vec2<u32>' : 'vec4<f32>';
       const triEpi2 = !this.gemmVariant?.baseline && (this.gemmVariant?.triEpi2 ?? true);
       return this.gemm({
-        m: rows, n: 1408, k: 384, a: x, b: w, c: aT, bias: wSum ?? undefined, inNorm: inLn ? 'ln' : '', noSmall: true, aF16, pad0: incoming ? n : 0,
-        A: { off: 0, m: 384, k: 1 }, B: { off: 0, n: 384, k: 1 }, C: { off: rowOff, s0: batchStride, m: nPad, n },
+        m: rows, n: outN, k: P, a: x, b: w, c: aT, bias: hasB ? bias : (wSum ?? undefined), inNorm: inLn ? 'ln' : '', noSmall: true, aF16, pad0: incoming ? n : 0,
+        A: { off: 0, m: P, k: 1 }, B: { off: 0, n: P, k: 1 }, C: { off: rowOff, s0: batchStride, m: nPad, n },
         pair: {
-          key: `triprojg-ab${f16Out ? '-h' : ''}${inLn ? '-ln' : ''}`,
-          colMajorStore: 'cond1024',
+          key: `triprojg-ab-${T}-${P}${gateTag}${biasTag}${f16Out ? '-h' : ''}${inLn ? '-ln' : ''}`,
+          colMajorStore: abCols,
+          triT: T,
+          triP: P,
+          triGate: gate,
           cF16: f16Out,
           buffers: [gz, bT],
           decls: `@group(0) @binding(5) var<storage, read_write> gz: array<${gzT}>;
 @group(0) @binding(6) var<storage, read_write> bT: array<${t}>;${submat || useTbOut ? '' : `\nvar<workgroup> shOut: array<vec4<${t}>, 512>;`}`,
           body: '',
-          epilogueBody: submat ? undefined : (triEpi2 ? `if (n0 >= 1024u) {
+          epilogueBody: submat ? undefined : (triEpi2 ? `${hasB ? `let b0c = n0 + tx * 4u;
+  let bVal0 = vec4<f32>(bias[b0c], bias[b0c + 1u], bias[b0c + 2u], bias[b0c + 3u]);
+  let bVal1 = vec4<f32>(bias[b0c + 64u], bias[b0c + 65u], bias[b0c + 66u], bias[b0c + 67u]);
+  ` : ''}if (n0 >= ${abCols}u) {
     if (inBatch) {
-      let nColOff4 = (n0 - 1024u) / 4u + tx;
+      let nColOff4 = (n0 - ${abCols}u) / 4u + tx;
       ${[0, 1, 2, 3].map((i) => `{
         let mRow = m0 + tm + ${i}u;
         if (mRow < p.m) {
-          let g0 = vec4<f32>(1.0) / (vec4<f32>(1.0) + exp(-acc_${i}_0));
-          let g1 = vec4<f32>(1.0) / (vec4<f32>(1.0) + exp(-acc_${i}_1));
+          let g0 = ${g4(hasB ? `acc_${i}_0 + bVal0` : `acc_${i}_0`)};
+          let g1 = ${g4(hasB ? `acc_${i}_1 + bVal1` : `acc_${i}_1`)};
           let mOut = select(mRow, (mRow % p.pad0) * p.pad0 + (mRow / p.pad0), p.pad0 != 0u);
-          let base4 = mOut * 96u + nColOff4;
-          gz[base4] = ${f16Out ? 'vec2<u32>(bitcast<u32>(vec2<f16>(g0.xy)), bitcast<u32>(vec2<f16>(g0.zw)))' : 'g0'};
-          gz[base4 + 16u] = ${f16Out ? 'vec2<u32>(bitcast<u32>(vec2<f16>(g1.xy)), bitcast<u32>(vec2<f16>(g1.zw)))' : 'g1'};
+          let base4 = mOut * ${P4}u + nColOff4;
+          if (nColOff4 < ${P4}u) { gz[base4] = ${f16Out ? 'vec2<u32>(bitcast<u32>(vec2<f16>(g0.xy)), bitcast<u32>(vec2<f16>(g0.zw)))' : 'g0'}; }
+          if (nColOff4 + 16u < ${P4}u) { gz[base4 + 16u] = ${f16Out ? 'vec2<u32>(bitcast<u32>(vec2<f16>(g1.xy)), bitcast<u32>(vec2<f16>(g1.zw)))' : 'g1'}; }
         }
       }`).join('\n      ')}
     }
     return;
   }
-  let y_0 = acc_0_0 / (vec4<f32>(1.0) + exp(-acc_0_1));
-  let y_1 = acc_1_0 / (vec4<f32>(1.0) + exp(-acc_1_1));
-  let y_2 = acc_2_0 / (vec4<f32>(1.0) + exp(-acc_2_1));
-  let y_3 = acc_3_0 / (vec4<f32>(1.0) + exp(-acc_3_1));
+  let y_0 = (${hasB ? 'acc_0_0 + bVal0' : 'acc_0_0'}) * ${g4(hasB ? 'acc_0_1 + bVal1' : 'acc_0_1')};
+  let y_1 = (${hasB ? 'acc_1_0 + bVal0' : 'acc_1_0'}) * ${g4(hasB ? 'acc_1_1 + bVal1' : 'acc_1_1')};
+  let y_2 = (${hasB ? 'acc_2_0 + bVal0' : 'acc_2_0'}) * ${g4(hasB ? 'acc_2_1 + bVal1' : 'acc_2_1')};
+  let y_3 = (${hasB ? 'acc_3_0 + bVal0' : 'acc_3_0'}) * ${g4(hasB ? 'acc_3_1 + bVal1' : 'acc_3_1')};
   if (tx < 8u) {
     let c0 = tx * 4u;
     ${shArr}[c0 * 16u + tm4] = vec4<${shType}>(${shType}(y_0.x), ${shType}(y_1.x), ${shType}(y_2.x), ${shType}(y_3.x));
@@ -3326,11 +3941,11 @@ export class Rfd4pEngine {
   let r4 = mLocal / 4u;
   let comp = mLocal % 4u;
   if (mValid) {
-    if (n0 < 512u) {
+    if (n0 < ${aCols}u) {
       let cBase0 = (n0 / 2u) + cSub;
       ${[0, 1, 2, 3, 4, 5, 6, 7].map((k) => `c[(cBase0 + ${k * 4}u) * p.sC0 + mPad] = ${t}(${shArr}[(cSub + ${k * 4}u) * 16u + r4][comp]);`).join('\n      ')}
     } else {
-      let cBase0 = ((n0 - 512u) / 2u) + cSub;
+      let cBase0 = ((n0 - ${aCols}u) / 2u) + cSub;
       ${[0, 1, 2, 3, 4, 5, 6, 7].map((k) => `bT[(cBase0 + ${k * 4}u) * p.sC0 + mPad] = ${t}(${shArr}[(cSub + ${k * 4}u) * 16u + r4][comp]);`).join('\n      ')}
     }
   }
@@ -3344,17 +3959,20 @@ export class Rfd4pEngine {
   }
   workgroupBarrier();
   if (mValid) {
-    if (n0 < 512u) {
+    if (n0 < ${aCols}u) {
       let cBase0 = (n0 / 2u) + 32u + cSub;
       ${[0, 1, 2, 3, 4, 5, 6, 7].map((k) => `c[(cBase0 + ${k * 4}u) * p.sC0 + mPad] = ${t}(${shArr}[(cSub + ${k * 4}u) * 16u + r4][comp]);`).join('\n      ')}
     } else {
-      let cBase0 = ((n0 - 512u) / 2u) + 32u + cSub;
+      let cBase0 = ((n0 - ${aCols}u) / 2u) + 32u + cSub;
       ${[0, 1, 2, 3, 4, 5, 6, 7].map((k) => `bT[(cBase0 + ${k * 4}u) * p.sC0 + mPad] = ${t}(${shArr}[(cSub + ${k * 4}u) * 16u + r4][comp]);`).join('\n      ')}
     }
-  }` : `let y_0 = (acc_0_0 * p.alpha) / (vec4<f32>(1.0) + exp(-(acc_0_1 * p.alpha)));
-  let y_1 = (acc_1_0 * p.alpha) / (vec4<f32>(1.0) + exp(-(acc_1_1 * p.alpha)));
-  let y_2 = (acc_2_0 * p.alpha) / (vec4<f32>(1.0) + exp(-(acc_2_1 * p.alpha)));
-  let y_3 = (acc_3_0 * p.alpha) / (vec4<f32>(1.0) + exp(-(acc_3_1 * p.alpha)));
+  }` : `${hasB ? `let b0c = n0 + tx * 4u;
+  let bVal0 = vec4<f32>(bias[b0c], bias[b0c + 1u], bias[b0c + 2u], bias[b0c + 3u]);
+  let bVal1 = vec4<f32>(bias[b0c + 64u], bias[b0c + 65u], bias[b0c + 66u], bias[b0c + 67u]);
+  ` : ''}let y_0 = (acc_0_0 * p.alpha${hasB ? ' + bVal0' : ''}) * ${g4(hasB ? 'acc_0_1 * p.alpha + bVal1' : 'acc_0_1 * p.alpha')};
+  let y_1 = (acc_1_0 * p.alpha${hasB ? ' + bVal0' : ''}) * ${g4(hasB ? 'acc_1_1 * p.alpha + bVal1' : 'acc_1_1 * p.alpha')};
+  let y_2 = (acc_2_0 * p.alpha${hasB ? ' + bVal0' : ''}) * ${g4(hasB ? 'acc_2_1 * p.alpha + bVal1' : 'acc_2_1 * p.alpha')};
+  let y_3 = (acc_3_0 * p.alpha${hasB ? ' + bVal0' : ''}) * ${g4(hasB ? 'acc_3_1 * p.alpha + bVal1' : 'acc_3_1 * p.alpha')};
   if (tx < 8u) {
     let c0 = tx * 4u;
     ${shArr}[c0 * 16u + tm4] = vec4<${shType}>(${shType}(y_0.x), ${shType}(y_1.x), ${shType}(y_2.x), ${shType}(y_3.x));
@@ -3366,16 +3984,16 @@ export class Rfd4pEngine {
   let mLocal = li % 64u;
   let cSub = li / 64u;
   let m = m0 + mLocal;
-  let mValid = inBatch && (m < p.m) && (n0 < 1024u);
+  let mValid = inBatch && (m < p.m) && (n0 < ${abCols}u);
   let mg = m + p.offC; let mPad = select(mg, (mg / p.sCn) * p.sCm + (mg % p.sCn), p.sCm != p.sCn);
   let r4 = mLocal / 4u;
   let comp = mLocal % 4u;
   if (mValid) {
-    if (n0 < 512u) {
+    if (n0 < ${aCols}u) {
       let cBase0 = (n0 / 2u) + cSub;
       ${[0, 1, 2, 3, 4, 5, 6, 7].map((k) => `c[(cBase0 + ${k * 4}u) * p.sC0 + mPad] = ${t}(${shArr}[(cSub + ${k * 4}u) * 16u + r4][comp]);`).join('\n      ')}
     } else {
-      let cBase0 = ((n0 - 512u) / 2u) + cSub;
+      let cBase0 = ((n0 - ${aCols}u) / 2u) + cSub;
       ${[0, 1, 2, 3, 4, 5, 6, 7].map((k) => `bT[(cBase0 + ${k * 4}u) * p.sC0 + mPad] = ${t}(${shArr}[(cSub + ${k * 4}u) * 16u + r4][comp]);`).join('\n      ')}
     }
   }
@@ -3389,29 +4007,29 @@ export class Rfd4pEngine {
   }
   workgroupBarrier();
   if (mValid) {
-    if (n0 < 512u) {
+    if (n0 < ${aCols}u) {
       let cBase0 = (n0 / 2u) + 32u + cSub;
       ${[0, 1, 2, 3, 4, 5, 6, 7].map((k) => `c[(cBase0 + ${k * 4}u) * p.sC0 + mPad] = ${t}(${shArr}[(cSub + ${k * 4}u) * 16u + r4][comp]);`).join('\n      ')}
     } else {
-      let cBase0 = ((n0 - 512u) / 2u) + 32u + cSub;
+      let cBase0 = ((n0 - ${aCols}u) / 2u) + 32u + cSub;
       ${[0, 1, 2, 3, 4, 5, 6, 7].map((k) => `bT[(cBase0 + ${k * 4}u) * p.sC0 + mPad] = ${t}(${shArr}[(cSub + ${k * 4}u) * 16u + r4][comp]);`).join('\n      ')}
     }
   }
-  if (inBatch && n0 >= 1024u) {
-    let nColOff4 = (n0 - 1024u) / 4u + tx;
+  if (inBatch && n0 >= ${abCols}u) {
+    let nColOff4 = (n0 - ${abCols}u) / 4u + tx;
     ${[0, 1, 2, 3].map((i) => `{
       let mRow = m0 + tm + ${i}u;
       if (mRow < p.m) {
-        let g0 = vec4<f32>(1.0) / (vec4<f32>(1.0) + exp(-(acc_${i}_0 * p.alpha)));
-        let g1 = vec4<f32>(1.0) / (vec4<f32>(1.0) + exp(-(acc_${i}_1 * p.alpha)));
+        let g0 = ${g4(hasB ? `acc_${i}_0 * p.alpha + bVal0` : `acc_${i}_0 * p.alpha`)};
+        let g1 = ${g4(hasB ? `acc_${i}_1 * p.alpha + bVal1` : `acc_${i}_1 * p.alpha`)};
         let mOut = select(mRow, (mRow % p.pad0) * p.pad0 + (mRow / p.pad0), p.pad0 != 0u);
-        let base4 = mOut * 96u + nColOff4;
-        gz[base4] = ${f16Out ? 'vec2<u32>(bitcast<u32>(vec2<f16>(g0.xy)), bitcast<u32>(vec2<f16>(g0.zw)))' : 'g0'};
-        gz[base4 + 16u] = ${f16Out ? 'vec2<u32>(bitcast<u32>(vec2<f16>(g1.xy)), bitcast<u32>(vec2<f16>(g1.zw)))' : 'g1'};
+        let base4 = mOut * ${P4}u + nColOff4;
+        if (nColOff4 < ${P4}u) { gz[base4] = ${f16Out ? 'vec2<u32>(bitcast<u32>(vec2<f16>(g0.xy)), bitcast<u32>(vec2<f16>(g0.zw)))' : 'g0'}; }
+        if (nColOff4 + 16u < ${P4}u) { gz[base4 + 16u] = ${f16Out ? 'vec2<u32>(bitcast<u32>(vec2<f16>(g1.xy)), bitcast<u32>(vec2<f16>(g1.zw)))' : 'g1'}; }
       }
     }`).join('\n    ')}
   }`),
-          blockBody: (pIdx) => `if (n0 < 1024u) {
+          blockBody: (pIdx) => `if (n0 < ${abCols}u) {
       let rr = li % 32u;
       let cSub = li / 32u;
       let rLocal = ${pIdx * 32}u + rr;
@@ -3422,32 +4040,46 @@ export class Rfd4pEngine {
         let inv = f32(scratch[rLocal * 34u + 33u]);`) : ''}
         let mg = m + p.offC; let mPad = select(mg, (mg / p.sCn) * p.sCm + (mg % p.sCn), p.sCm != p.sCn);
         let s8 = 8u * p.sC0;
-        if (n0 < 512u) {
+        if (n0 < ${aCols}u) {
           let c0 = ((n0 / 2u) + cSub) * p.sC0 + mPad;
           ${[0, 1, 2, 3, 4, 5, 6, 7].map((k) => inLn
             ? `{
             let vp = (f32(scratch[(cSub + ${k * 8}u) * 34u + rr]) - mean * bias[n0 + cSub + ${k * 8}u]) * inv;
             let vg = (f32(scratch[(cSub + ${k * 8 + 64}u) * 34u + rr]) - mean * bias[n0 + cSub + ${k * 8 + 64}u]) * inv;
-            c[c0 + ${k}u * s8] = ${t}(vp / (1.0 + exp(-vg)));
+            c[c0 + ${k}u * s8] = ${t}(vp * ${g1('vg')});
           }`
-            : `c[c0 + ${k}u * s8] = ${t}(f32(scratch[(cSub + ${k * 8}u) * 34u + rr]) / (1.0 + exp(-f32(scratch[(cSub + ${k * 8 + 64}u) * 34u + rr]))));`).join('\n          ')}
+            : (hasB
+              ? `{
+            let vp = f32(scratch[(cSub + ${k * 8}u) * 34u + rr]) + bias[n0 + cSub + ${k * 8}u];
+            let vg = f32(scratch[(cSub + ${k * 8 + 64}u) * 34u + rr]) + bias[n0 + cSub + ${k * 8 + 64}u];
+            c[c0 + ${k}u * s8] = ${t}(vp * ${g1('vg')});
+          }`
+              : `c[c0 + ${k}u * s8] = ${t}(f32(scratch[(cSub + ${k * 8}u) * 34u + rr]) * ${g1(`f32(scratch[(cSub + ${k * 8 + 64}u) * 34u + rr])`)});`)).join('\n          ')}
         } else {
-          let c0 = (((n0 - 512u) / 2u) + cSub) * p.sC0 + mPad;
+          let c0 = (((n0 - ${aCols}u) / 2u) + cSub) * p.sC0 + mPad;
           ${[0, 1, 2, 3, 4, 5, 6, 7].map((k) => inLn
             ? `{
             let vp = (f32(scratch[(cSub + ${k * 8}u) * 34u + rr]) - mean * bias[n0 + cSub + ${k * 8}u]) * inv;
             let vg = (f32(scratch[(cSub + ${k * 8 + 64}u) * 34u + rr]) - mean * bias[n0 + cSub + ${k * 8 + 64}u]) * inv;
-            bT[c0 + ${k}u * s8] = ${t}(vp / (1.0 + exp(-vg)));
+            bT[c0 + ${k}u * s8] = ${t}(vp * ${g1('vg')});
           }`
-            : `bT[c0 + ${k}u * s8] = ${t}(f32(scratch[(cSub + ${k * 8}u) * 34u + rr]) / (1.0 + exp(-f32(scratch[(cSub + ${k * 8 + 64}u) * 34u + rr]))));`).join('\n          ')}
+            : (hasB
+              ? `{
+            let vp = f32(scratch[(cSub + ${k * 8}u) * 34u + rr]) + bias[n0 + cSub + ${k * 8}u];
+            let vg = f32(scratch[(cSub + ${k * 8 + 64}u) * 34u + rr]) + bias[n0 + cSub + ${k * 8 + 64}u];
+            bT[c0 + ${k}u * s8] = ${t}(vp * ${g1('vg')});
+          }`
+              : `bT[c0 + ${k}u * s8] = ${t}(f32(scratch[(cSub + ${k * 8}u) * 34u + rr]) * ${g1(`f32(scratch[(cSub + ${k * 8 + 64}u) * 34u + rr])`)});`)).join('\n          ')}
         }
       }
     } else {
       let rE = li / 32u;
       let c4 = li % 32u;
       ${inLn ? `let nCol = n0 + c4 * 4u;
-      let wSum4 = vec4<f32>(bias[nCol], bias[nCol + 1u], bias[nCol + 2u], bias[nCol + 3u]);` : ''}
-      let nColOff4 = (n0 - 1024u) / 4u + c4;
+      let wSum4 = vec4<f32>(bias[nCol], bias[nCol + 1u], bias[nCol + 2u], bias[nCol + 3u]);` : (hasB ? `let nCol = n0 + c4 * 4u;
+      let b4 = vec4<f32>(bias[nCol], bias[nCol + 1u], bias[nCol + 2u], bias[nCol + 3u]);` : '')}
+      let nColOff4 = (n0 - ${abCols}u) / 4u + c4;
+      if (nColOff4 < ${P4}u) {
       ${[0, 1, 2, 3].map((s) => `{
         let rLocal = ${pIdx * 32 + s * 8}u + rE;
         let m = m0 + rLocal;
@@ -3455,58 +4087,59 @@ export class Rfd4pEngine {
           let sb = (rE + ${s * 8}u) * 136u + c4 * 4u;
           let raw4 = vec4<f32>(f32(scratch[sb]), f32(scratch[sb + 1u]), f32(scratch[sb + 2u]), f32(scratch[sb + 3u]));
           ${inLn ? (this.submat8 ? `let vg4 = (raw4 - lnStat[rLocal * 2u] * wSum4) * lnStat[rLocal * 2u + 1u];` : `let scIdx = (rLocal / 4u) * 136u + 128u + (rLocal % 4u) * 2u;
-          let vg4 = (raw4 - f32(scratch[scIdx]) * wSum4) * f32(scratch[scIdx + 1u]);`) : 'let vg4 = raw4;'}
-          let g = vec4<f32>(1.0) / (vec4<f32>(1.0) + exp(-vg4));
+          let vg4 = (raw4 - f32(scratch[scIdx]) * wSum4) * f32(scratch[scIdx + 1u]);`) : (hasB ? 'let vg4 = raw4 + b4;' : 'let vg4 = raw4;')}
+          let g = ${g4('vg4')};
           let mOut = select(m, (m % p.pad0) * p.pad0 + (m / p.pad0), p.pad0 != 0u);
-          let at4 = mOut * 96u + nColOff4;
+          let at4 = mOut * ${P4}u + nColOff4;
           gz[at4] = ${f16Out ? 'vec2<u32>(bitcast<u32>(vec2<f16>(g.xy)), bitcast<u32>(vec2<f16>(g.zw)))' : 'g'};
         }
       }`).join('\n      ')}
+      }
     }`,
         },
-        label: label ?? `triProjG ${rows}x1408x384`,
+        label: label ?? `triProjG ${rows}x${outN}x${P}`,
       });
     }
-    // 🔴 THE CHUNKED FORM NARROWS TOO, and both of its outputs are written ELEMENTWISE
-    // rather than packed. `proj` is the gemm's own C, so `cF16` decides its type; `gz` is
-    // this epilogue's, and the gate that later reads it indexes per element and casts
-    // (`f32(gsc[...])`), so an `array<f16>` is exactly what it wants - the fused arm's
-    // `vec2<u32>` store is the same bytes seen four halves at a time, not another layout.
     const projF16 = outF16 && this.hasF16;
     const pt = projF16 ? 'f16' : 'f32';
     const cast = projF16 ? 'f16' : '';
     return this.gemm({
-      m: rows, n: 1408, k: 384, a: x, b: w, c: proj, noSmall: true, aF16, cF16: projF16,
-      A: { off: 0, m: 384, k: 1 }, B: { off: 0, n: 384, k: 1 }, C: { off: 0, m: 512, n: 1 },
+      m: rows, n: outN, k: P, a: x, b: w, c: proj, bias: hasB ? bias : undefined, noSmall: true, aF16, cF16: projF16,
+      A: { off: 0, m: P, k: 1 }, B: { off: 0, n: P, k: 1 }, C: { off: 0, m: aCols, n: 1 },
       pair: {
-        key: `triprojg${projF16 ? '-h' : ''}`,
+        key: `triprojg-${T}-${P}${gateTag}${biasTag}${projF16 ? '-h' : ''}`,
         buffers: [gz],
         decls: `@group(0) @binding(5) var<storage, read_write> gz: array<${pt}>;`,
         body: `fn pairOutCol(m: u32, n0: u32, col: u32, v0: f32, v1: f32) {
-  if (n0 < 1024u) {
-    c[m * 512u + (n0 / 2u) + col] = ${cast}(v0 / (1.0 + exp(-v1)));
+  let u0 = v0${hasB ? ' + bias[n0 + col]' : ''};
+  let u1 = v1${hasB ? ' + bias[n0 + 64u + col]' : ''};
+  if (n0 < ${abCols}u) {
+    c[m * ${aCols}u + (n0 / 2u) + col] = ${cast}(u0 * ${g1('u1')});
   } else {
-    let base0 = m * 384u + (n0 - 1024u) + col;
-    gz[base0] = ${cast}(1.0 / (1.0 + exp(-v0)));
-    gz[base0 + 64u] = ${cast}(1.0 / (1.0 + exp(-v1)));
+    let base0 = m * ${P}u + (n0 - ${abCols}u) + col;
+    if ((n0 - ${abCols}u) + col < ${P}u) { gz[base0] = ${cast}(${g1('u0')}); }
+    if ((n0 - ${abCols}u) + col + 64u < ${P}u) { gz[base0 + 64u] = ${cast}(${g1('u1')}); }
   }
 }
 fn pairOut(m: u32, n0: u32, tn0: u32, r0: vec4<f32>, r1: vec4<f32>) {
-  if (n0 < 1024u) {
-    let y = r0 / (vec4<f32>(1.0) + exp(-r1));
-    let base = m * 512u + (n0 / 2u) + tn0;
+  ${hasB ? `let b0c = n0 + tn0;
+  let u0 = r0 + vec4<f32>(bias[b0c], bias[b0c + 1u], bias[b0c + 2u], bias[b0c + 3u]);
+  let u1 = r1 + vec4<f32>(bias[b0c + 64u], bias[b0c + 65u], bias[b0c + 66u], bias[b0c + 67u]);` : 'let u0 = r0;\n  let u1 = r1;'}
+  if (n0 < ${abCols}u) {
+    let y = u0 * ${g4('u1')};
+    let base = m * ${aCols}u + (n0 / 2u) + tn0;
     c[base] = ${cast}(y.x); c[base + 1u] = ${cast}(y.y); c[base + 2u] = ${cast}(y.z); c[base + 3u] = ${cast}(y.w);
   } else {
-    let g0 = vec4<f32>(1.0) / (vec4<f32>(1.0) + exp(-r0));
-    let g1 = vec4<f32>(1.0) / (vec4<f32>(1.0) + exp(-r1));
-    let base0 = m * 384u + (n0 - 1024u) + tn0;
-    let base1 = base0 + 64u;
-    gz[base0] = ${cast}(g0.x); gz[base0 + 1u] = ${cast}(g0.y); gz[base0 + 2u] = ${cast}(g0.z); gz[base0 + 3u] = ${cast}(g0.w);
-    gz[base1] = ${cast}(g1.x); gz[base1 + 1u] = ${cast}(g1.y); gz[base1 + 2u] = ${cast}(g1.z); gz[base1 + 3u] = ${cast}(g1.w);
+    let g0 = ${g4('u0')};
+    let g1 = ${g4('u1')};
+    let c0 = (n0 - ${abCols}u) + tn0;
+    let base0 = m * ${P}u + c0;
+    if (c0 < ${P}u) { gz[base0] = ${cast}(g0.x); gz[base0 + 1u] = ${cast}(g0.y); gz[base0 + 2u] = ${cast}(g0.z); gz[base0 + 3u] = ${cast}(g0.w); }
+    if (c0 + 64u < ${P}u) { gz[base0 + 64u] = ${cast}(g1.x); gz[base0 + 65u] = ${cast}(g1.y); gz[base0 + 66u] = ${cast}(g1.z); gz[base0 + 67u] = ${cast}(g1.w); }
   }
 }`,
       },
-      label: label ?? `triProjG ${rows}x1408x384`,
+      label: label ?? `triProjG ${rows}x${outN}x${P}`,
     });
   }
 
@@ -3539,30 +4172,33 @@ fn pairOut(m: u32, n0: u32, tn0: u32, r0: vec4<f32>, r1: vec4<f32>) {
       `${type}${dual ? '2' : ''}${hasAdaln ? `+ada${postNorm ? '+n' : ''}` : ''}${preNorm ? '+p' : ''} ${rows}x${width}`);
   }
 
-  /** Fused pair RMSNorm(384) + linear projection to 12 attention bias heads (`[12, nn]`), optionally for 2 consecutive layers (`bias2`), `zInitAda`, or `outZc`. */
-  pairToBias({ z, wBias, bias, bias2 = null, zInitAda = null, outZc = null, zF16 = false, rows, nn, r0 = 0, eps = 1e-5 }) {
+  /** Fused pair RMSNorm(P) + linear projection to `H` attention bias heads (`[H, nn]`), optionally for 2 consecutive layers (`bias2`), `zInitAda`, or `outZc`. */
+  pairToBias({ z, wBias, bias, bias2 = null, zInitAda = null, outZc = null, zF16 = false, biasF16 = null, rows, nn, P = 384, H = 12, dist = { min: 0.1, max: 3.0, dim: 30 }, r0 = 0, eps = 1e-5 }) {
     const half = wBias.half === true;
     const dual = Boolean(bias2);
     const hasZInitAda = Boolean(zInitAda);
     const hasOutZc = Boolean(outZc);
     const zcF16 = Boolean(outZc?.f16 && this.hasF16);
     const f16Z = Boolean(zF16 && this.hasF16);
-    const bF16 = Boolean(half && this.hasSubgroupMatrix && this.hasF16 && nn <= 512 * 512);
-    const useSubmat = half && f16Z && this.hasSubgroupMatrix && !hasZInitAda && !hasOutZc;
+    const bF16 = typeof biasF16 === 'boolean'
+      ? (biasF16 && this.hasF16)
+      : Boolean(half && this.hasSubgroupMatrix && this.hasF16 && nn <= 512 * 512);
+    const useSubmat = half && f16Z && this.hasSubgroupMatrix && !hasZInitAda && !hasOutZc && P % 16 === 0 && H <= 16;
     const groups = Math.ceil(rows / (useSubmat ? 64 : 32));
     const u = new Uint32Array(8);
     const f = new Float32Array(u.buffer);
     u[0] = rows;
     u[1] = nn;
     u[2] = r0;
-    f[3] = 384 * eps;
+    f[3] = P * eps;
     u[4] = zInitAda?.n ?? 0;
     u[5] = zInitAda?.seqStride ?? 0;
+    const distKey = hasZInitAda ? `-${dist.min}-${dist.max}-${dist.dim}` : '';
     return this.step(
-      `pair-to-bias${useSubmat ? `-sm${this.submat8 ? '8' : ''}` : ''}${half ? '-h' : ''}${f16Z ? '-z16' : ''}${bF16 ? '-b16' : ''}${dual ? '-d' : ''}${hasZInitAda ? '-za' : ''}${hasOutZc ? `-zc${zcF16 ? '16' : ''}` : ''}`,
+      `pair-to-bias-p${P}-h${H}${useSubmat ? `-sm${this.submat8 ? '8' : ''}` : ''}${half ? '-hf' : ''}${f16Z ? '-z16' : ''}${bF16 ? '-b16' : ''}${dual ? '-d' : ''}${hasZInitAda ? `-za${distKey}` : ''}${hasOutZc ? `-zc${zcF16 ? '16' : ''}` : ''}`,
       useSubmat
-        ? pairToBiasSubmatSource(dual, f16Z, bF16, this.submat8)
-        : pairToBiasSource(half, dual, hasZInitAda, hasOutZc, zcF16, f16Z, bF16),
+        ? pairToBiasSubmatSource(dual, f16Z, bF16, this.submat8, P, H)
+        : pairToBiasSource(half, dual, hasZInitAda, hasOutZc, zcF16, f16Z, bF16, P, H, dist),
       groups,
       [
         z,
@@ -3590,45 +4226,50 @@ fn pairOut(m: u32, n0: u32, tn0: u32, r0: vec4<f32>, r1: vec4<f32>) {
     return this.step(key, softmaxSource(K, hasBias, hasScale, f16L), Math.ceil(rows / 4), [l, ...(hasBias ? [bias] : [])], u, `softmax ${rows}x${len}`);
   }
 
-  /** Coalesced 16x16 tiled gate + transpose for triangle multiplication (`proj -> aT, bT [256, n, n]`). */
-  triGate({ proj, aT, bT, n, incoming, preGated = false }) {
+  /** Coalesced 16x16 tiled gate + transpose for triangle multiplication (`proj -> aT, bT [T, n, n]`). */
+  triGate({ proj, aT, bT, n, incoming, preGated = false, T = 256, gate = 'sigmoid' }) {
     const tilesI = Math.ceil(n / 16);
-    const groups = n * tilesI * 16;
+    const tilesC = Math.ceil(T / 16);
+    const groups = n * tilesI * tilesC;
     const u = new Uint32Array([n, tilesI, groups, 0]);
-    const label = `${incoming ? 'tri-gate-in' : 'tri-gate-out'}${preGated ? '-512' : ''}`;
-    return this.step(label, triGateSource(incoming, preGated), groups, [proj, aT, bT], u, label);
+    const label = `${incoming ? 'tri-gate-in' : 'tri-gate-out'}-${T}${preGated ? '-pre' : ''}${gate === 'silu' ? '-silu' : ''}`;
+    return this.step(label, triGateSource(incoming, preGated, T, gate), groups, [proj, aT, bT], u, label);
   }
 
-  /** Fused `[256, nn] -> [rows, 256]` coalesced transpose + LayerNorm(width=256) for triangle output. */
-  /**
-   * `y = LayerNorm_w(x^T)` over 256 channels, reading `x` channel-major.
-   *
-   * 🔴 `r0` MUST BE A MULTIPLE OF FOUR. `x` is read as `array<vec4<f32>>` along the ROW
-   * axis - `x[c * nnStride4 + (r0 + rLocal) / 4]` - so four consecutive pair rows share a
-   * word and a chunk starting off that boundary reads every row of every channel from the
-   * wrong place. It is not a tidiness alignment: misaligned it is relRMS ~1.0 on the pair
-   * track, measured. `chunkPlan` in trunk.js is what guarantees it, and says so; this
-   * throws rather than trusting the caller, because the symptom is a plausible structure.
-   */
-  transposeLnOut({ x, y, rows, nn, w, inF16 = false, outF16 = false, r0 = 0, eps = 1e-5 }) {
-    if (r0 % 4 !== 0) throw new Error(`transposeLnOut: r0=${r0} is not a multiple of 4 - it reads x four pair rows a word`);
+  /** Fused `[T, nn] -> [rows, T]` coalesced transpose + LayerNorm(width=T) for triangle output. */
+  transposeLnOut({ x, y, rows, nn, w, b = null, T = 256, inF16 = false, outF16 = false, r0 = 0, eps = 1e-5 }) {
+    const maxWgStorage = this.device.limits?.maxComputeWorkgroupStorageSize ?? 16384;
+    const r32Bytes = this.subgroups.mode === 'fixed'
+      ? (256 / this.subgroups.size) * 4
+      : (this.subgroups.mode === 'shared' ? 256 * 4 : 0);
+    const fast = T % 128 === 0 && T <= 512 && 16 * (T + 2) * 4 + r32Bytes <= maxWgStorage;
+    if (fast && r0 % 4 !== 0) throw new Error(`transposeLnOut: r0=${r0} is not a multiple of 4 - it reads x four pair rows a word`);
     const f16In = inF16 && this.hasF16;
     const f16Out = outF16 && this.hasF16;
-    const groups = Math.ceil(rows / 16);
+    const hasB = Boolean(b);
+    const groups = fast ? Math.ceil(rows / 16) : Math.ceil(rows / 4);
     const u = new Uint32Array(4);
     const f = new Float32Array(u.buffer);
     u[0] = rows;
-    u[1] = Math.ceil(nn / 4);
+    u[1] = fast ? Math.ceil(nn / 4) : nn;
     u[2] = r0;
     f[3] = eps;
-    return this.step(`tri-ln-out${f16In ? '-i16' : ''}${f16Out ? '-h' : ''}`, transposeLnOutSource(f16Out, f16In), groups, [x, y, w], u, `triLnOut ${rows}x256`);
+    return this.step(
+      `tri-ln-out-${T}${fast ? '' : '-slow'}${f16In ? '-i16' : ''}${f16Out ? '-h' : ''}${hasB ? '-b' : ''}`,
+      transposeLnOutSource(f16Out, f16In, hasB, T, fast),
+      groups,
+      [x, y, w, ...(hasB ? [b] : [])],
+      u,
+      `triLnOut ${rows}x${T}`,
+    );
   }
 
-  /** Fused `z[a, j, :] = (zIn ?? z)[a, j, :] + pp[j, :384] * pp[a, 384:]` + `zc = LayerNorm_w(z)` (width=384). */
-  pairWriteLnIn({ z, zIn = null, pp, zc = null, w = null, rows, n, outF16 = false, splitPp = false, r0 = 0, eps = 1e-5 }) {
+  /** Fused `z[a, j, :] = (zIn ?? z)[a, j, :] + combine(pp[j, :P], pp[a, P:])` + optional `zc = LayerNorm_w(z)` (width=P). */
+  pairWriteLnIn({ z, zIn = null, pp, zc = null, w = null, rows, n, P = 384, pairWrite = 'hadamard', outF16 = false, splitPp = false, r0 = 0, eps = 1e-5 }) {
     const f16Out = outF16 && this.hasF16;
     const separateZIn = Boolean(zIn && zIn !== z);
     const noLn = !zc;
+    const splits = typeof splitPp === 'number' ? splitPp : (splitPp ? 4 : 0);
     const u = new Uint32Array(4);
     const f = new Float32Array(u.buffer);
     u[0] = rows;
@@ -3636,27 +4277,46 @@ fn pairOut(m: u32, n0: u32, tn0: u32, r0: vec4<f32>, r1: vec4<f32>) {
     u[2] = r0;
     f[3] = eps;
     return this.step(
-      `pair-write-ln-in${f16Out ? '-h' : ''}${separateZIn ? '-zin' : ''}${splitPp ? '-sp' : ''}${noLn ? '-noln' : ''}`,
-      pairWriteLnInSource(f16Out, separateZIn, splitPp, noLn),
+      `pair-write-ln-in-${P}-${pairWrite}${f16Out ? '-h' : ''}${separateZIn ? '-zin' : ''}${splits ? `-sp${splits === 4 ? '' : splits}` : ''}${noLn ? '-noln' : ''}`,
+      pairWriteLnInSource(f16Out, separateZIn, splits, noLn, P, pairWrite),
       Math.ceil(rows / 8),
-      [z, splitPp ? this.splitBuf : pp, ...(noLn ? [] : [zc, w]), ...(separateZIn ? [zIn] : [])],
+      [z, splits > 0 ? this.splitBuf : pp, ...(noLn ? [] : [zc, w]), ...(separateZIn ? [zIn] : [])],
       u,
-      `pairWriteLnIn ${rows}x384`,
+      `pairWriteLnIn ${rows}x${P}`,
     );
   }
 
   /**
-   * Fused Trunk readout heads (`ca_linear` `[n, 3]` + `local_latents_linear` `[n, 32]`).
+   * Add CA distance-bin weights onto `zStatic` into `zOut` (width = P).
    */
-  headFast({ s, wLin, out, n, eps = 1e-5 }) {
+  zInitBinAdd({ zStatic, wLnBins, seqF, zOut, rows, n, seqStride, P = 384, dist = { min: 0.1, max: 3.0, dim: 30 }, r0 = 0, zF16 = false }) {
+    const f16Z = Boolean(zF16 && this.hasF16);
+    const u = new Uint32Array([rows, r0, n, seqStride]);
+    return this.step(
+      `z-init-bin-add-p${P}-${dist.min}-${dist.max}-${dist.dim}${f16Z ? '-z16' : ''}`,
+      zInitBinAddSource(f16Z, P, dist),
+      Math.ceil(rows / 4),
+      [zStatic, wLnBins, seqF, zOut],
+      u,
+      `zInitBinAdd ${rows}x${P}`,
+    );
+  }
+
+  /**
+   * Fused Trunk readout heads (`ca_linear` `[n, 3]` + `local_latents_linear` `[n, latentDim]`).
+   */
+  headFast({ s, wLin, out, n, D = 768, latentDim = 32, eps = 1e-5 }) {
+    if (!Number.isInteger(latentDim) || latentDim < 1) {
+      throw new Error(`headFast: invalid latentDim ${latentDim}`);
+    }
     const half = wLin.half === true;
     const u = new Uint32Array(4);
     const f = new Float32Array(u.buffer);
     u[0] = n;
-    f[1] = 768 * eps;
+    f[1] = D * eps;
     return this.step(
-      `head-fast${half ? '-h' : ''}`,
-      headFastSource(half),
+      `head-fast-d${D}-${latentDim}${half ? '-h' : ''}`,
+      headFastSource(half, latentDim, D),
       Math.ceil(n / 16),
       [s, wLin, out],
       u,
@@ -3791,6 +4451,7 @@ fn pairOut(m: u32, n0: u32, tn0: u32, r0: vec4<f32>, r1: vec4<f32>) {
     this.activationBytes = 0;
     this.splitBuf = null;
     this.lnStatsBuf = null;
+    this.swigluBuf = null;
   }
 
   destroy() {
