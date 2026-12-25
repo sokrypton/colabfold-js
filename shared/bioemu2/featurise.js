@@ -99,15 +99,18 @@ export function ccdTemplate(text, code, removeLeaving = false) {
   const get = (row, name) => { const at = column(name); return at < 0 ? undefined : row[at]; };
   const rows = loop.rows;
   if (rows.length === 0) throw new Error(`${code} has no atoms in the CCD`);
-  const ideal = rows.every((row) => ["x", "y", "z"].every(
-    (axis) => Number.isFinite(Number(get(row, `pdbx_model_Cartn_${axis}_ideal`)))
-      && get(row, `pdbx_model_Cartn_${axis}_ideal`) !== "?" && get(row, `pdbx_model_Cartn_${axis}_ideal`) !== "."));
   const keep = rows.map((row) => {
     const symbol = (get(row, "type_symbol") ?? "").toUpperCase();
     if (symbol === "H" || symbol === "D") return false;
     if (removeLeaving && (get(row, "pdbx_leaving_atom_flag") ?? "N") === "Y") return false;
     return true;
   });
+  // A single heavy atom has no internal geometry: centering always gives zero, including ions
+  // whose CCD carries no ideal or model coordinates (colabfold-cpp bioemu2_features.h, colabfold-jax bioemu2_features.py).
+  const singleAtom = keep.filter(Boolean).length === 1;
+  const ideal = !singleAtom && rows.every((row) => ["x", "y", "z"].every(
+    (axis) => Number.isFinite(Number(get(row, `pdbx_model_Cartn_${axis}_ideal`)))
+      && get(row, `pdbx_model_Cartn_${axis}_ideal`) !== "?" && get(row, `pdbx_model_Cartn_${axis}_ideal`) !== "."));
   const names = [];
   const element = [];
   const charge = [];
@@ -121,6 +124,10 @@ export function ccdTemplate(text, code, removeLeaving = false) {
     element.push(atomicNumber(get(row, "type_symbol") ?? "X"));
     const q = get(row, "charge");
     charge.push(q === undefined || q === "?" || q === "." ? 0 : Number(q));
+    if (singleAtom) {
+      xyz.push([0, 0, 0]);
+      return;
+    }
     const prefix = ideal ? "pdbx_model_Cartn_" : "model_Cartn_";
     const point = ["x", "y", "z"].map((axis) => Number(get(row, `${prefix}${axis}${ideal ? "_ideal" : ""}`)));
     if (!point.every(Number.isFinite)) throw new Error(`${code}: atom ${name} has no usable coordinates`);
@@ -694,6 +701,9 @@ export function bioemu2JobFromAf3Json(json, { a3mGiven = false, pairedA3mGiven =
   if (!Array.isArray(json.sequences)) throw new Error("BioEmu2: the job has no sequences");
   // (paths to other files, and constraints, are refused by name rather than folded without - colabfold-cpp 1e38672)
   if ((json.userCCDPath ?? "") !== "") throw new Error("BioEmu2: userCCDPath is not read - inline it as userCCD");
+  if (json.userCCD !== undefined && json.userCCD !== null && typeof json.userCCD !== "string") {
+    throw new Error("BioEmu2: userCCD is mmCIF text");
+  }
   if (Array.isArray(json.constraints) && json.constraints.length > 0) {
     throw new Error("BioEmu2: a job's constraints are not read - remove them and give the contacts with --contacts");
   }
@@ -750,8 +760,12 @@ export function bioemu2JobFromAf3Json(json, { a3mGiven = false, pairedA3mGiven =
   const coordinationBonds = (json.bondedAtomPairs ?? []).filter((_, i) => types[i] === "metalc");
   const modelResidueNumbering = readModelResidueNumbering(json);
   crosslinkChains(json.crosslinks ?? [], chains, bondedAtomPairs);
-  return { chains, bondedAtomPairs, ...(coordinationBonds.length > 0 ? { coordinationBonds } : {}),
-           ...(modelResidueNumbering === null ? {} : { modelResidueNumbering }) };
+  return {
+    chains, bondedAtomPairs,
+    ...(coordinationBonds.length > 0 ? { coordinationBonds } : {}),
+    ...(modelResidueNumbering === null ? {} : { modelResidueNumbering }),
+    ...(typeof json.userCCD === "string" && json.userCCD.trim() !== "" ? { userCcd: json.userCCD } : {}),
+  };
 }
 
 /**
