@@ -47,7 +47,7 @@ import { atomDecoder, inputsEmbedder } from "../atom-transformer.js";
 import { distogramLogits, distogramProbabilities } from "../distogram.js";
 import { esmfold2Confidence, intraTokenSlots } from "../confidence.js";
 import {
-  recycleProjection, relativeEncodingSource, tokenIdentity, zInit,
+  recycleProjection, relativeEncodingSource, tokenBondSource, tokenIdentity, zInit,
 } from "../pair-features.js";
 import { sampleOnWebGl2 } from "../sampler.js";
 import { foldingTrunk } from "../trunk.js";
@@ -136,7 +136,7 @@ export function foldEsmfold2(execution, call) {
     }
   }
   const tower = towerSingle(execution, {
-    ids: lm.ids, weights: call.tower, dims: call.towerDims,
+    ids: lm.ids, sequenceId: lm.sequenceId, weights: call.tower, dims: call.towerDims,
     combine: call.towerCombine, blocks: call.towerBlocks,
   });
   execution.release(tower.lastState);
@@ -338,9 +338,19 @@ export function foldEsmfold2(execution, call) {
   // and a nucleotide's base atom. `representativeAtoms` returns the Int32Array.
   const repAtom = representativeAtoms(features, tokens);
   const coordinates = upload(sampled.coordinates, "ef2.coordinates");
+  let confidencePairBias = relative;
+  if (w.featuriser.tokenBonds !== undefined) {
+    confidencePairBias = execution.allocate(pairs * channels, "ef2.confidence-pair-bias");
+    execution.dispatch({
+      source: tokenBondSource(tokens, channels),
+      output: confidencePairBias,
+      inputs: { baseTex: relative, bondTex: bonds, weightTex: w.featuriser.tokenBonds },
+      label: `ef2.confidence-pair-bias:${tokens}x${channels}`,
+    });
+  }
   const scores = esmfold2Confidence(execution, {
     tokens, atoms,
-    sInputs, pair, pairBias: relative, coordinates,
+    sInputs, pair, pairBias: confidencePairBias, coordinates,
     repAtom: upload(Float32Array.from(repAtom), "ef2.rep-atom"),
     atomToToken: atomFeatures.atomToToken,
     tokenMask: upload(features.tokenMask, "ef2.token-mask"),
@@ -350,6 +360,7 @@ export function foldEsmfold2(execution, call) {
       "ef2.slots"),
     weights: w.confidence, blocks: w.confidenceBlocks,
   });
+  if (confidencePairBias !== relative) execution.release(confidencePairBias);
   const plddt = Float32Array.from(execution.read(scores.plddt));
   const plddtPerAtom = Float32Array.from(execution.read(scores.plddtPerAtom));
   const pae = Float32Array.from(execution.read(scores.pae));

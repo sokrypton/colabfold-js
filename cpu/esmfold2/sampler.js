@@ -29,6 +29,7 @@ export function noiseSchedule({ steps, sMax, sMin, p, sigmaData, maxSigma, sched
   // `schedule: "geometric"` spaces the levels evenly in log sigma (Blitz's; cuda/ef2/src/sampler.cuh has the same),
   // the zero and the max_sigma cap kept - which drops a different number of levels, so 15 scheduled run 13, not 11
   if (schedule !== "karras" && schedule !== "geometric") throw new Error(`schedule ${schedule}: karras or geometric`);
+  if (!Number.isInteger(steps) || steps < 1) throw new RangeError(`steps must be a positive integer, got ${steps}`);
   const values = [];
   if (steps === 1) {
     values.push(sMax * sigmaData, 0);

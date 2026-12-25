@@ -165,7 +165,7 @@ void main() {
  * products still accumulate in ascending `d` order, one scalar at a time,
  * rather than as a `dot`. `--no-attend-dot4` is the control arm.
  */
-const attentionSourceUncached = (rows, heads, headDim, lanewise = false) => {
+const attentionSourceUncached = (rows, heads, headDim, lanewise = false, masked = false) => {
   const wide = !lanewise && headDim % 4 === 0;
   return `${PRELUDE}${ONE_TARGET}
 const int ROWS = ${rows};
@@ -177,7 +177,7 @@ const float SCALE = ${(1 / Math.sqrt(headDim)).toFixed(10)};
 uniform sampler2D qTex;
 uniform sampler2D kTex;
 uniform sampler2D vTex;
-
+${masked ? "uniform sampler2D seqIdTex;\n" : ""}
 void main() {
   int base = linearTexel() * 4;
   if (base >= ELEMENTS) { result = vec4(0.0); return; }
@@ -185,10 +185,10 @@ void main() {
   int head = (base % WIDTH) / HEAD_DIM;
   int row = base / WIDTH;
   int qBase = (row * HEADS + head) * HEAD_DIM;
-
+${masked ? "  int rowSeq = int(round(fetch1(seqIdTex, row)));\n" : ""}
   float largest = -1e30;
   for (int j = 0; j < ROWS; ++j) {
-    int kBase = (j * HEADS + head) * HEAD_DIM;
+${masked ? "    if (int(round(fetch1(seqIdTex, j))) != rowSeq) continue;\n" : ""}    int kBase = (j * HEADS + head) * HEAD_DIM;
     float dot = 0.0;
 ${wide
     ? `    for (int d4 = 0; d4 < HEAD_DIM / 4; ++d4) {
@@ -205,7 +205,7 @@ ${wide
   float total = 0.0;
   vec4 gathered = vec4(0.0);
   for (int j = 0; j < ROWS; ++j) {
-    int kBase = (j * HEADS + head) * HEAD_DIM;
+${masked ? "    if (int(round(fetch1(seqIdTex, j))) != rowSeq) continue;\n" : ""}    int kBase = (j * HEADS + head) * HEAD_DIM;
     float dot = 0.0;
 ${wide
     ? `    for (int d4 = 0; d4 < HEAD_DIM / 4; ++d4) {
@@ -433,10 +433,13 @@ export function esmcBlock(execution, call) {
   call.onStage?.("value", value);
 
   const gathered = execution.allocate(rows * model, "esmc.attention");
+  const masked = call.sequenceId !== undefined;
   execution.dispatch({
-    source: attentionSource(rows, heads, headDim, execution.noAttendDot4),
+    source: attentionSource(rows, heads, headDim, execution.noAttendDot4, masked),
     output: gathered,
-    inputs: { qTex: query, kTex: key, vTex: value },
+    inputs: masked
+      ? { qTex: query, kTex: key, vTex: value, seqIdTex: call.sequenceId }
+      : { qTex: query, kTex: key, vTex: value },
     label: `esmc.attend:${rows}x${heads}x${headDim}`,
   });
   for (const tensor of [query, key, value]) execution.release(tensor);
@@ -546,7 +549,12 @@ export function towerSingle(execution, call) {
       "esmc tower: `combine` is the bundle's lm/combine logits as a HOST array -"
       + " the mix is a constant and each weight is a uniform");
   }
+  if (call.sequenceId !== undefined && call.sequenceId.length !== rows) {
+    throw new Error(`esmc tower: ${call.sequenceId.length} sequence ids for ${rows} tokens`);
+  }
   const mix = layerMix(call.combine);
+  const seqIdTensor = call.sequenceId === undefined
+    ? undefined : execution.upload(Float32Array.from(call.sequenceId), "esmc.sequence-id");
   const idsTensor = execution.upload(Float32Array.from(ids), "esmc.ids");
   let state = execution.allocate(rows * model, "esmc.embedded");
   execution.dispatch({
@@ -600,6 +608,7 @@ export function towerSingle(execution, call) {
   for (let layer = 0; layer < layers; layer += 1) {
     const next = esmcBlock(execution, {
       x: state, rows, weights, dims, layer, epsilon,
+      ...(seqIdTensor !== undefined ? { sequenceId: seqIdTensor } : {}),
       ...(layer === 0 ? { onStage: call.onStage } : {}),
     });
     execution.release(state);
@@ -609,6 +618,7 @@ export function towerSingle(execution, call) {
     accumulated = mixIn(state, layer + 1, layer === layers - 1);
     execution.release(previous);
   }
+  if (seqIdTensor !== undefined) execution.release(seqIdTensor);
 
   // The downprojection is affine and sits OUTSIDE the sum: its bias must not be
   // added once per state.
