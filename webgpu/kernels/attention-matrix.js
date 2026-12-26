@@ -53,8 +53,6 @@
  * whose meaning is not pinned by a checker is not a thing to build a kernel on.
  */
 
-import { deviceProfile } from "../runtime/device-profile.js";
-
 // 🔴 THE GEOMETRY MOVED TO webgpu/kernels/attention-geometry.js to break the
 // af3 <-> evoformer cycle; see the note there. Imported AND re-exported,
 // because this module uses every one of them and a bare `export ... from`

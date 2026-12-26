@@ -32,7 +32,7 @@ import { createAddShader } from "../runtime/execution.js";
 import { categoricalMean, paeAndTmScores } from "../../cpu/esmfold2/confidence.js";
 import { chainPairTmScores, chainTmInfo, interfaceTmTerm, perChainTmScores, tokenFrameMask }
   from "../../shared/heads/tm-score.js";
-import { layerNorm, linear } from "../../cpu/af3/trunk/pairformer.js";
+import { layerNorm } from "../../cpu/af3/trunk/pairformer.js";
 
 const GRID_WIDTH = 32_768;
 const LANES = 64;

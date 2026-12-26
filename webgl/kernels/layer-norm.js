@@ -37,7 +37,7 @@
  * is the cost, on a path nothing else here takes; `kernels/linear.js` documents
  * the same split for AF2's 50 pLDDT bins.
  */
-import { ONE_TARGET, PRELUDE, sized, part, memoSource } from "../runtime/execution.js";
+import { part, memoSource } from "../runtime/execution.js";
 
 /** @typedef {import("../runtime/storage.js").Tensor} Tensor */
 

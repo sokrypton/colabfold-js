@@ -464,59 +464,6 @@ ${store.join("\n")}
 
 export const OUTER_PRODUCT_MEAN_PROJECT_SHADER = createOuterProductMeanProjectShader();
 
-export const OUTER_PRODUCT_MEAN_INTERMEDIATE_SHADER = `${COMMON}
-@group(0) @binding(0) var<storage, read> left: array<f32>;
-@group(0) @binding(1) var<storage, read> weights: array<f32>;
-@group(0) @binding(2) var<uniform> p: Parameters;
-@group(0) @binding(3) var<storage, read_write> output: array<f32>;
-
-@compute @workgroup_size(64)
-fn main(@builtin(global_invocation_id) id: vec3<u32>) {
-  let index = id.x + id.y * GRID_WIDTH * 64u;
-  let elements = p.sequences * p.length * p.c_outer * p.c_z;
-  if (index >= elements) { return; }
-  let z = index % p.c_z;
-  let outer_right = (index / p.c_z) % p.c_outer;
-  let residue = (index / (p.c_z * p.c_outer)) % p.length;
-  let sequence = index / (p.c_z * p.c_outer * p.length);
-  var value = 0.0;
-  for (var outer_left = 0u; outer_left < p.c_outer; outer_left += 1u) {
-    let left_index = (sequence * p.length + residue) * p.c_outer + outer_left;
-    let weight_index = ((outer_left * p.c_outer + outer_right) * p.c_z) + z;
-    value += left[left_index] * weights[p.output_weight + weight_index];
-  }
-  output[index] = value;
-}`;
-
-export const OUTER_PRODUCT_MEAN_OUTPUT_SHADER = `${COMMON}
-@group(0) @binding(0) var<storage, read> right: array<f32>;
-@group(0) @binding(1) var<storage, read> intermediate: array<f32>;
-@group(0) @binding(2) var<storage, read> mask: array<f32>;
-@group(0) @binding(3) var<storage, read> weights: array<f32>;
-@group(0) @binding(4) var<uniform> p: Parameters;
-@group(0) @binding(5) var<storage, read_write> output: array<f32>;
-
-@compute @workgroup_size(64)
-fn main(@builtin(global_invocation_id) id: vec3<u32>) {
-  let index = id.x + id.y * GRID_WIDTH * 64u;
-  if (index >= p.length * p.length * p.c_z) { return; }
-  let z = index % p.c_z;
-  let pair = index / p.c_z;
-  let i = pair / p.length;
-  let j = pair % p.length;
-  var value = weights[p.output_bias + z];
-  var count = 0.0;
-  for (var sequence = 0u; sequence < p.sequences; sequence += 1u) {
-    count += mask[sequence * p.length + i] * mask[sequence * p.length + j];
-    for (var outer = 0u; outer < p.c_outer; outer += 1u) {
-      let temp_index = (((sequence * p.length + i) * p.c_outer + outer) * p.c_z) + z;
-      let right_index = (sequence * p.length + j) * p.c_outer + outer;
-      value += intermediate[temp_index] * right[right_index];
-    }
-  }
-  output[index] = value / (p.normalization_epsilon + count);
-}`;
-
 const OPM_TILE_COMMON = `${COMMON}
 struct TileParameters { offset: u32, count: u32, padding0: u32, padding1: u32 };
 `;

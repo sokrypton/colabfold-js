@@ -868,12 +868,6 @@ ${overHeads((h) => `  output[${h}u * pairs + pair_index] = result${h};`)}
 }`;
 }
 
-/**
- * The one-head form, kept because the differential checkers name it. Anything
- * with more than one head must generate its own; see the note above.
- */
-export const ATTENTION_PAIR_BIAS_SHADER = createAttentionPairBiasShader();
-
 export const ATTENTION_FLASH_SHADER = `${COMMON}
 @group(0) @binding(0) var<storage, read> query: array<f32>;
 @group(0) @binding(1) var<storage, read> key: array<f32>;

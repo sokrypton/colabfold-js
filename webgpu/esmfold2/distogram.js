@@ -21,11 +21,6 @@
 import { GRID_WIDTH, LANES, createLinearShader, linearGrid } from "../esmc/block.js";
 import { settleAll } from "../runtime/pipeline-cache.js";
 import { segmentBuffers, segmentedRead } from "../runtime/segmented.js";
-import { MOL_NONPOLYMER, MOL_PROTEIN } from "../../shared/esmfold2/featurise.js";
-import {
-  CLASS_AMINO, CLASS_LIGAND, CLASS_NUCLEIC, CLASS_PROTEIN, PSEUDO_BETA_RESIDUES,
-  contactAngstromsForClasses, contactBinsByPair,
-} from "../../shared/heads/contact-threshold.js";
 
 import { CONTACT_EDGES, CERTAINTY, partnerKeys, PARTNER_ANGSTROMS, contactAngstromsFor, contactBinCountsByPair, AF3_DISTOGRAM_BREAKS, contactBinCountsByPairBreaks, contactBinCount } from "../../shared/esmfold2/contacts.js";
 export { CONTACT_EDGES, CERTAINTY, partnerKeys, PARTNER_ANGSTROMS, contactAngstromsFor, contactBinCountsByPair, AF3_DISTOGRAM_BREAKS, contactBinCountsByPairBreaks, contactBinCount } from "../../shared/esmfold2/contacts.js";

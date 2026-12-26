@@ -13,7 +13,7 @@
  * Below `COMPACT_MIN_BYTES` the track keeps its whole tensors, because a tensor that small is not worth the dispatches.
  */
 
-import { MOST_SEQUENTIAL_GROUPS, SEQUENTIAL_CHUNK_BYTES, fewestSequentialGroups } from "../af3/trunk/sequential-groups.js";
+import { SEQUENTIAL_CHUNK_BYTES } from "../af3/trunk/sequential-groups.js";
 
 const MIB = 1024 * 1024;
 
@@ -57,12 +57,6 @@ export function esmfold2Spills({ tokens, channels = 256, residentBytes = 0, budg
   return peak + FOLD_MARGIN_BYTES > budgetBytes;
 }
 
-/** The channel groups a fold will take, from what it will have resident when the track starts. See sequential-groups.js. */
-export function esmfold2Groups({ tokens, channels = 256, spill = false, weightBytes = FOLD_WEIGHT_BYTES, budgetBytes, maxBufferBytes }) {
-  const P = pairBytes(tokens, channels);
-  return fewestSequentialGroups({ pairBytes: P, residentBytes: weightBytes + (spill ? P : 2 * P), budgetBytes, maxBufferBytes });
-}
-
 /**
  * The longest fold any device can bind. Every pair-sized tensor is several buffers past one binding's reach and is bound
  * a chunk at a time, but the contraction's output is read across all its channels at once, from two buffers.
@@ -70,10 +64,3 @@ export function esmfold2Groups({ tokens, channels = 256, spill = false, weightBy
 export const esmfold2TokenCeiling = ({ channels = 256, maxBindingBytes = 2147483644 } = {}) =>
   Math.floor(Math.sqrt(2 * maxBindingBytes / (channels * 4)));
 
-/** The longest fold this budget holds, in tokens. */
-export function esmfold2MaxTokens({ budgetBytes, channels = 256, maxBindingBytes = 2147483644,
-                                    weightBytes = FOLD_WEIGHT_BYTES }) {
-  const available = budgetBytes - weightBytes - TRACK_CHUNK_BYTES - FOLD_MARGIN_BYTES;
-  const tokens = Math.floor(Math.sqrt(Math.max(0, available) / (2 + 2 / MOST_SEQUENTIAL_GROUPS) / (channels * 4)));
-  return Math.max(0, Math.min(tokens, esmfold2TokenCeiling({ channels, maxBindingBytes })));
-}

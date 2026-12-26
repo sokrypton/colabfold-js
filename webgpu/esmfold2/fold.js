@@ -26,9 +26,7 @@ import { GRID_WIDTH, LANES, createLayerNormShader, createLinearShader, linearGri
   from "../esmc/block.js";
 import {
   featuriseForEsmfold2, languageModelInput, maskLanguageModelInput,
-  MOL_DNA, MOL_RNA,
 } from "../../shared/esmfold2/featurise.js";
-import { EsmcTowerGpu } from "../esmc/tower.js";
 import { createAddShader } from "../runtime/execution.js";
 import { deviceTuning, halfPrecisionAvailable } from "../runtime/device-profile.js";
 import { memoryTotals } from "../runtime/device-memory.js";

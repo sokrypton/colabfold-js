@@ -25,7 +25,7 @@
 // fold.
 import { GpuBufferAllocator } from "../runtime/allocator.js";
 import {
-  GpuMemoryBudgetError, memoryBudgetBytes, noteAllocation, noteDestroy,
+  GpuMemoryBudgetError, memoryBudgetBytes, noteAllocation,
   noteResidencyRefused, residencyAllowed,
 } from "../runtime/device-memory.js";
 import { float32ToFloat16Array } from "../../shared/weights/float16.js";

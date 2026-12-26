@@ -33,7 +33,6 @@ import {
   attentionPackOrder,
   packAttentionWeights,
   buildAttentionFlashKernel,
-  selectAttentionFlashKernel,
 
 } from "../../kernels/attention.js";
 import {
@@ -49,7 +48,7 @@ import {
   createOuterProductMeanContractShader,
   outerProductMeanTileCapacity,
   createOuterProductMeanProjectOutputShader,
-  createOuterProductMeanVectorOutputShader, OPM_VECTOR_OUTPUT_BLOCK,
+  createOuterProductMeanVectorOutputShader,
   createOuterProductMeanVectorContractShader,
   OUTER_PRODUCT_MEAN_SCALE_SHADER,
   OUTER_PRODUCT_MEAN_NORMALIZE_SHADER,
@@ -71,12 +70,9 @@ import {
   chooseLinearKernel,
   linearKernelRows,
   linearKernelColumns,
-  linearTileColumns,
-  linearTileRows,
   packTransitionWeights,
   TRANSITION_PACK_ORDER,
   transitionChunkRows,
-  TRANSITION_TILE_ROWS,
 
 } from "../../kernels/transition.js";
 import { SOURCES } from "../../../shared/bundles/alphafold-fixture.js";

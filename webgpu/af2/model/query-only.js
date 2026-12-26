@@ -6,7 +6,7 @@ import { QueryOnlyTemplateGpu } from "../evoformer/template.js";
 import { StructureModuleGpu } from "../structure/module.js";
 import { WebGpuExecution } from "../../runtime/execution.js";
 import { af2Plan, planTotal } from "../../runtime/cost-model.js";
-import { isAbortError, predictionAbortError, throwIfAborted, withAbort } from "../../runtime/abort.js";
+import { throwIfAborted, withAbort } from "../../runtime/abort.js";
 import {
   recycleConvergenceDistance, shouldStopAfterRecycle, validatedRecycleTolerance,
 } from "../../../shared/af2/model/recycle-convergence.js";

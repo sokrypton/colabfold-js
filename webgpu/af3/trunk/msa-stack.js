@@ -23,7 +23,7 @@ import { residencyAllowed } from "../../runtime/device-memory.js";
 import { storageBytes } from "../../runtime/storage.js";
 import { pipelineCacheForDevice } from "../../runtime/pipeline-cache.js";
 import {
-  GRID_WIDTH, PAIR_SCRATCH_COUNT, UNPACKED_PAIR_SCRATCH, compilePairTrack, createAddShader,
+  GRID_WIDTH, UNPACKED_PAIR_SCRATCH, compilePairTrack, createAddShader,
   FLUSH_MIN_BYTES, encodePairTrack, packPairTrackWeights,
 } from "./pair-track.js";
 import { QueuePacer, firstWindow } from "../../runtime/queue-pacing.js";

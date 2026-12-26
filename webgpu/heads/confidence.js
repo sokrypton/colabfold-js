@@ -1,5 +1,5 @@
 import { ATTENTION_NORMALIZE_SHADER, createAttentionNormParameters } from "../kernels/attention.js";
-import { chainPairTmScores, chainTmInfo, interfaceTmTerm, perChainTmScores, reduceTmScore, softmaxExpectations,
+import { chainPairTmScores, chainTmInfo, interfaceTmTerm, perChainTmScores, reduceTmScore,
   tmPerBinFor, tmScoreD0, tmTermFromLogits } from "../../shared/heads/tm-score.js";
 import {
   createTransitionShaders, TRANSITION_TILE_COLUMNS, TRANSITION_TILE_ROWS,
@@ -191,10 +191,6 @@ export function tmScoresFromTerm(term, length, chainLengths = undefined, { paeLo
 
 export function predictedTmScore(logits, length, breaks) {
   return computeTmScores(logits, length, breaks).ptm;
-}
-
-export function predictedInterfaceTmScore(logits, length, breaks, chainLengths) {
-  return computeTmScores(logits, length, breaks, chainLengths).iptm;
 }
 
 export class ConfidenceHeadsGpu {

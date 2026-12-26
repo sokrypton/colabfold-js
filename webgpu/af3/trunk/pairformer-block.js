@@ -115,13 +115,13 @@ import { splitTransitionConfig, pairTransitionArithmetic, transitionRowTile } fr
 import { allocateGridProjectMatrix, gridProjectMatrixConfig }
   from "./grid-project-matrix.js";
 import {
-  FLUSH_MIN_BYTES, GRID_WIDTH, PAIR_SCRATCH_COUNT, UNPACKED_PAIR_SCRATCH,
+  FLUSH_MIN_BYTES, GRID_WIDTH, UNPACKED_PAIR_SCRATCH,
   compilePairTrack, encodePairTrack,
   packPairTrackWeights,
 } from "./pair-track.js";
 import {
   allocateTransitionSplit, createTransitionShader, packTransitionWeights,
-  TRANSITION_ORDER, TRANSITION_SPLIT_MIN_CHANNELS,
+  TRANSITION_ORDER,
 } from "./transition.js";
 import { residentPackedOnDevice } from "../weights/device-weights.js";
 import { residentPairTrackOnDevice } from "../weights/pair-track-device-weights.js";

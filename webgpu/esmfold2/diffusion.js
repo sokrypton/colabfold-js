@@ -353,21 +353,6 @@ import { createAddShader } from "../runtime/execution.js";
 const denoisePieceDispatches = (atoms) => Math.max(4, Math.min(24, Math.round(24 * (4800 / atoms) ** 2)));
 export { createAddShader };
 
-/** `out = a * sigmoid(gate)`, elementwise. */
-export function createSigmoidGateShader(elements) {
-  return `
-@group(0) @binding(0) var<storage, read> input: array<f32>;
-@group(0) @binding(1) var<storage, read> gate: array<f32>;
-@group(0) @binding(2) var<storage, read_write> output: array<f32>;
-
-@compute @workgroup_size(${LANES})
-fn main(@builtin(global_invocation_id) id: vec3<u32>) {
-  let i = id.x + id.y * ${GRID_WIDTH * LANES}u;
-  if (i >= ${elements}u) { return; }
-  output[i] = input[i] / (1.0 + exp(-gate[i]));
-}`;
-}
-
 /** `out[i] = a[i] + b[i % channels]`, a vector broadcast down the rows. */
 export function createBroadcastAddShader({ rows, channels }) {
   return `

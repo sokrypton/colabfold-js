@@ -4,7 +4,7 @@ import {
   encodeEvoformerBlock,
 } from "./block.js";
 import { WebGpuExecution } from "../../runtime/execution.js";
-import { isAbortError, predictionAbortError, throwIfAborted, withAbort } from "../../runtime/abort.js";
+import { throwIfAborted, withAbort } from "../../runtime/abort.js";
 import { DeferredValidation } from "../../runtime/validation.js";
 
 /**

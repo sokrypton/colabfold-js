@@ -1,6 +1,6 @@
 // ESMFold2's contact and certainty classes and their bin counts - out of webgpu/esmfold2/distogram.js (which
 // re-exports them), so the CUDA port's exporter and the CPU references take them without the WebGPU head behind them.
-import { MOL_DNA, MOL_NONPOLYMER, MOL_PROTEIN, MOL_RNA } from "./featurise.js";
+import { MOL_NONPOLYMER, MOL_PROTEIN } from "./featurise.js";
 import {
   CLASS_AMINO, CLASS_LIGAND, CLASS_NUCLEIC, CLASS_PROTEIN, PSEUDO_BETA_RESIDUES, CONTACT_ANGSTROMS,
   contactAngstromsForClasses, contactBinsByPair,

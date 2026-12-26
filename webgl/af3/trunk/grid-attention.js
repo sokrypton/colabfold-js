@@ -47,7 +47,7 @@ import { ONE_TARGET, PRELUDE, sized, targetDeclarations, memoSource } from "../.
 import { attentionFlash } from "../../kernels/attention-flash.js";
 import { layerNorm } from "../../kernels/layer-norm.js";
 import { linear, planeFetchGlsl, planeInputs } from "../../kernels/linear.js";
-import { add, multiply } from "../../runtime/elementwise.js";
+import { add } from "../../runtime/elementwise.js";
 import { transposeLeading } from "../../runtime/transpose.js";
 
 /** @typedef {import("../../runtime/storage.js").Tensor} Tensor */

@@ -17,7 +17,7 @@ import { QueryOnlyTemplateGpu } from "../evoformer/template.js";
 import { WebGpuExecution } from "../../runtime/execution.js";
 import { settleReleasedMemory } from "../../runtime/allocator.js";
 import { af2Plan, planTotal } from "../../runtime/cost-model.js";
-import { isAbortError, predictionAbortError, throwIfAborted, withAbort } from "../../runtime/abort.js";
+import { throwIfAborted, withAbort } from "../../runtime/abort.js";
 import { DeferredValidation } from "../../runtime/validation.js";
 import { FLUSH_MIN_BYTES, PacedEncoder, QueuePacer, firstWindow } from "../../runtime/queue-pacing.js";
 import { StructureModuleGpu } from "./structure-module.js";

@@ -34,7 +34,7 @@
 import { GpuBufferAllocator } from "../../runtime/allocator.js";
 import { deviceTuning } from "../../runtime/device-profile.js";
 import { pipelineCacheForDevice } from "../../runtime/pipeline-cache.js";
-import { SOURCES, carriesTensor } from "../../../shared/weights/weight-sources.js";
+import { carriesTensor } from "../../../shared/weights/weight-sources.js";
 import { boltz2ContactTable } from "../../../shared/af3/featurise/constraints.js";
 import { rowPieces } from "./sequential-groups.js";
 import { boltzBondTypes } from "../../../shared/af3/boltz-bond-type.js";

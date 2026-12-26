@@ -22,7 +22,6 @@
 import { ATTENTION_NORMALIZE_SHADER, createAttentionNormParameters } from "../../kernels/attention.js";
 import { GpuBufferAllocator } from "../../runtime/allocator.js";
 import { pipelineCacheForDevice } from "../../runtime/pipeline-cache.js";
-import { WebGpuExecution } from "../../runtime/execution.js";
 
 const GRID_WIDTH = 32_768;
 const ceilDivide = (value, divisor) => Math.ceil(value / divisor);

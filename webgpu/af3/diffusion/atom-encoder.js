@@ -40,7 +40,7 @@ import { noteAllocation, noteDestroy } from "../../runtime/device-memory.js";
 import { deviceSaturationWorkgroups } from "../../runtime/occupancy.js";
 import { deviceDerivationsAllowed } from "../../runtime/device-profile.js";
 import { shapedKnob } from "../../runtime/device-profile.js";
-import { SOURCES, carriesTensor } from "../../../shared/weights/weight-sources.js";
+import { carriesTensor } from "../../../shared/weights/weight-sources.js";
 
 /**
  * Which labels in a caller's `staticCache` already hold their contents.

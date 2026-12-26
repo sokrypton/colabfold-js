@@ -35,7 +35,6 @@
  * so they are an ordinary LayerNorm-SwiGLU pair with a bias-carrying norm, not
  * AdaLN. They reuse the trunk's transition shader with two-pass variance.
  */
-import { createAddShader } from "../../runtime/execution.js";
 import { FLUSH_MIN_BYTES } from "../trunk/pair-track.js";
 import { rowPieces } from "../trunk/sequential-groups.js";
 import { GpuBufferAllocator } from "../../runtime/allocator.js";

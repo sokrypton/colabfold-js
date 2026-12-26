@@ -142,24 +142,6 @@ void main() {
 
 /**
  * @param {import("../runtime/execution.js").Execution} execution
- */
-export function uploadGlobalAttentionWeights(execution, weights) {
-  /** @type {Record<string, Tensor>} */
-  const out = {};
-  for (const name of GLOBAL_ATTENTION_WEIGHTS) {
-    const values = weights[name];
-    if (values === undefined) throw new Error(`global attention weights: ${name} is missing`);
-    out[name] = execution.uploadWeight(values, `w.global.${name}`);
-  }
-  return out;
-}
-
-export function releaseGlobalAttentionWeights(execution, weights) {
-  for (const name of GLOBAL_ATTENTION_WEIGHTS) execution.release(weights[name]);
-}
-
-/**
- * @param {import("../runtime/execution.js").Execution} execution
  * @param {{msa: Tensor, mask: Tensor, weights: Record<string, Tensor>,
  *   sequences: number, length: number, channels: number, heads: number,
  *   epsilon?: number}} call

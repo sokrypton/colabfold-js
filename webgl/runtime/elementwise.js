@@ -63,32 +63,6 @@ ${guard}
   result = fetch4(aTex, texel) + fetch4(bTex, texel);
 }`);
 
-/** `a * b`, elementwise - a gate applied to an activation. */
-const multiplySourceUncached = (elements) => sized({ ELEMENTS: elements }, `${PRELUDE}${ONE_TARGET}
-uniform sampler2D aTex;
-uniform sampler2D bTex;
-${guard}
-  result = fetch4(aTex, texel) * fetch4(bTex, texel);
-}`);
-
-/**
- * `max(a, 0)`.
- *
- * 🔴 A STANDALONE ReLU, BECAUSE AF2's SIDECHAIN HEAD APPLIES IT TO A LINEAR'S
- * INPUT RATHER THAN ITS OUTPUT. Everywhere else in these models the activation
- * belongs to the projection that produced the value and `linear` folds it into
- * the epilogue for free; the torsion head is `Linear(relu(x))` repeatedly, where
- * `x` is the output of an ADD. Folding it into the previous linear would be
- * wrong - the add comes between them.
- */
-const reluSourceUncached = (elements) => sized({ ELEMENTS: elements }, `${PRELUDE}${ONE_TARGET}
-uniform sampler2D aTex;
-void main() {
-  int texel = linearTexel();
-  if (texel * 4 >= ELEMENTS) { result = vec4(0.0); return; }
-  result = max(fetch4(aTex, texel), vec4(0.0));
-}`);
-
 /**
  * @param {import("./execution.js").Execution} execution
  * @param {Tensor} a
@@ -325,8 +299,6 @@ export function concatenate(execution, parts) {
 export const elementwiseSource = memoSource(elementwiseSourceUncached);
 export const elementwiseOpSource = memoSource(elementwiseOpSourceUncached);
 export const addSource = memoSource(addSourceUncached);
-export const multiplySource = memoSource(multiplySourceUncached);
-export const reluSource = memoSource(reluSourceUncached);
 export const scaleSource = memoSource(scaleSourceUncached);
 export const maskRowsSource = memoSource(maskRowsSourceUncached);
 export const prefixSource = memoSource(prefixSourceUncached);
