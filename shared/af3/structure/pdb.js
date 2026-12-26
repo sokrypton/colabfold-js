@@ -340,6 +340,6 @@ export function pdbSlots(batch) {
     atomName: head.slice(12, 16).trim(),
     resName: head.slice(17, 20).trim(),
     chain: head[21],
-    resSeq: Number(head.slice(22, 26)),
+    resSeq: Number.parseInt(head.slice(22, 27), 10),
   }));
 }

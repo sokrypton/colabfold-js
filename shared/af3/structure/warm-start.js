@@ -36,7 +36,7 @@ export function startFromPdb(batch, pdb) {
   const residues = new Map();
   for (const line of pdb.split("\n")) {
     if (!line.startsWith("ATOM") && !line.startsWith("HETATM")) continue;
-    const residue = `${line[21]}|${Number(line.slice(22, 26))}`;
+    const residue = `${line[21]}|${Number.parseInt(line.slice(22, 27), 10)}`;
     const at = [Number(line.slice(30, 38)), Number(line.slice(38, 46)), Number(line.slice(46, 54))];
     atoms.set(`${residue}|${line.slice(12, 16).trim()}`, at);
     if (!residues.has(residue)) residues.set(residue, { name: line.slice(17, 20).trim(), first: at });

@@ -39,12 +39,14 @@ export const FIRST_BREAK = 2.3125;
 export const LAST_BREAK = 21.6875;
 export const DISTOGRAM_BINS = 64;
 
-/** The distogram bin edges: `bins - 1` of them, evenly spaced (64 bins for AF3, 65 for rosettafold3). */
+/** The distogram bin edges: `bins - 1` of them, evenly spaced (AF3 64, rosettafold3 65, OpenDDE 96). */
 export function binEdges(bins = DISTOGRAM_BINS) {
+  const first = bins === 96 ? 2.25 : FIRST_BREAK;
+  const last = bins === 96 ? 25.75 : LAST_BREAK;
   const breaks = new Float32Array(bins - 1);
   for (let index = 0; index < bins - 1; index += 1) {
-    breaks[index] = FIRST_BREAK
-      + (LAST_BREAK - FIRST_BREAK) * index / (bins - 2);
+    breaks[index] = first
+      + (last - first) * index / (bins - 2);
   }
   return breaks;
 }
