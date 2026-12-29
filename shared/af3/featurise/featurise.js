@@ -1036,6 +1036,9 @@ export function featuriseProtein(sequence, options = {}) {
         || ((options.atomizedUnknownRestype === true || options.atomizedUnknownRestype === "chai") && kind === "protein")
         ? UNK_AATYPE : options.atomizedUnknownRestype === "chai"
           ? (CHAI_NUCLEIC.has(modification.code) ? UNKNOWN_NUCLEOTIDE : UNK_AATYPE)
+          // (AF3: an amino acid with no CCD parent - PXZ - is UNK, not the letter typed there: features.py reads the
+          // chain through chain_single_letter_sequence, which gives X; its query row is this restype. colabfold-cpp's twin)
+          : kind === "protein" && !parentLetter(modification.parent, "protein") ? UNK_AATYPE
           : parentAatype(kind, code);
       residueIndex[token] = number;
       tokenIndex[token] = token + 1;
