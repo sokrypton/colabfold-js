@@ -888,13 +888,34 @@ export async function foldEsmfold2(device, options) {
     // The product stored and then added, never fused: the host's f32 sum.
     let confidenceBondTerm;
     keep({ release: () => confidenceBondTerm?.release() });
+    const relativeShaderFor = async (rows) => (relative[rows] ??= await cache.get(
+      `esmfold2-rel:${rows}:${channels}`,
+      createRelativePositionShader({ pairs: rows, channels, entityBase: layout.entityBase })));
+    const bondShaderFor = async (rows) => (bond[rows] ??= await cache.get(
+      `esmfold2-bond:${rows}:${channels}`,
+      createBondShader({ pairs: rows, channels })));
+    const addShaderFor = async (rows) => (addChunk[rows] ??= await cache.get(
+      `esmfold2-add:${rows}:${channels}`,
+      createAddShader(rows * channels)));
     const fillConfidenceBias = async (start, rows, target) => {
-      confidenceBondTerm ??= allocator.allocate("esmfold2.confidence-bonds", chunkRows * channels * 4, storage);
+      const [relPipe, bondPipe, addPipe] = await Promise.all([
+        relativeShaderFor(rows),
+        bondShaderFor(rows),
+        addShaderFor(rows),
+      ]);
+      const biasBytes = rows * channels * 4;
+      if (confidenceBondTerm === undefined || confidenceBondTerm.byteLength < biasBytes) {
+        confidenceBondTerm?.release();
+        confidenceBondTerm = allocator.allocate("esmfold2.confidence-bonds", biasBytes, storage);
+      }
       await submit("esmfold2.confidence-bias", [
-        relativeInto(target, start, rows),
-        bondsInto(confidenceBondTerm, start, rows),
-        ["bonds-add", addChunk[rows], [bytesOf(target, 0, rows * channels * 4),
-                                       bytesOf(confidenceBondTerm, 0, rows * channels * 4)],
+        ["rel-pos", relPipe, [bytesOf(relBins, start * 16, rows * 16), relWeights, bytesOf(target, 0, biasBytes)],
+         ...elementwise(rows * channels)],
+        ["bonds", bondPipe, [bytesOf(bondValues, start * 4, rows * 4), bondWeights,
+                             bytesOf(confidenceBondTerm, 0, biasBytes)],
+         ...elementwise(rows * channels)],
+        ["bonds-add", addPipe, [bytesOf(target, 0, biasBytes),
+                                bytesOf(confidenceBondTerm, 0, biasBytes)],
          ...elementwise(rows * channels)],
       ], false);
     };

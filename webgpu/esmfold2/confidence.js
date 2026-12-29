@@ -25,8 +25,8 @@
  */
 import { pipelineCacheForDevice } from "../runtime/pipeline-cache.js";
 import { GpuBufferAllocator, settleReleasedMemory } from "../runtime/allocator.js";
-import { spillToHost } from "../runtime/host-spill.js";
-import { allocatePairSized, rangeOf, segmentBuffers, segmentedRead } from "../runtime/segmented.js";
+import { SPILL_PIECE_BYTES, spillToHost } from "../runtime/host-spill.js";
+import { allocatePairSized, rangeOf, segmentRowsFor } from "../runtime/segmented.js";
 import { Esmfold2TrunkGpu } from "./trunk.js";
 import { createAddShader } from "../runtime/execution.js";
 import { categoricalMean, paeAndTmScores } from "../../cpu/esmfold2/confidence.js";
@@ -206,21 +206,19 @@ ${Array.from({ length: channels % 8 === 0 ? 8 : 1 }, (_, u) =>
 }
 
 /** `out[row, o] = sum_i in[row, i] * weight[i, o]`, the weight already transposed. */
-export function createProjectRowsShader({ rows, inChannels, outChannels, segmentRows = rows }) {
-  const segments = Math.ceil(rows / segmentRows);
-  const sourceAt = (element) => (segments === 1 ? `source[${element}]` : `source_at(${element})`);
+export function createProjectRowsShader({ inChannels, outChannels }) {
   const stageRow = outChannels % 64 === 0 && inChannels <= 1024;
   const stageWeight = outChannels === 1 && inChannels <= 1024;
   return `
-const ROWS: u32 = ${rows}u;
 const IN: u32 = ${inChannels}u;
 const OUT: u32 = ${outChannels}u;
 const GRID_WIDTH: u32 = ${GRID_WIDTH}u;
 
-${segments === 1 ? "@group(0) @binding(0) var<storage, read> source: array<f32>;"
-    : segmentedRead("source", { firstBinding: 0, moreBindingsFrom: 3, segments, elementsPerSegment: segmentRows * inChannels })}
+@group(0) @binding(0) var<storage, read> source: array<f32>;
 @group(0) @binding(1) var<storage, read> weight: array<f32>;
 @group(0) @binding(2) var<storage, read_write> out: array<f32>;
+// (rows in chunk, leading elements in source binding, element offset in out, 0).
+@group(0) @binding(3) var<uniform> chunk: vec4<u32>;
 ${stageRow ? "var<workgroup> rowBuf: array<f32, IN>;" : ""}${stageWeight ? "var<workgroup> wBuf: array<f32, IN>;" : ""}
 
 @compute @workgroup_size(64)
@@ -228,28 +226,28 @@ fn main(@builtin(workgroup_id) group: vec3<u32>,
         @builtin(local_invocation_id) local: vec3<u32>) {
   let wg = group.x + group.y * GRID_WIDTH;
   let slot = wg * 64u + local.x;
-  if (wg * 64u >= ROWS * OUT) { return; }
-  let row = min(slot / OUT, ROWS - 1u);
+  if (wg * 64u >= chunk.x * OUT) { return; }
+  let row = min(slot / OUT, chunk.x - 1u);
   let o = slot % OUT;
-  let rBase = row * IN;
+  let rBase = chunk.y + row * IN;
   ${stageRow ? `for (var c = local.x; c < IN; c += 64u) {
-    rowBuf[c] = ${sourceAt("rBase + c")};
+    rowBuf[c] = source[rBase + c];
   }
   workgroupBarrier();` : ""}${stageWeight ? `for (var c = local.x; c < IN; c += 64u) {
     wBuf[c] = weight[c];
   }
   workgroupBarrier();` : ""}
-  if (slot >= ROWS * OUT) { return; }
+  if (slot >= chunk.x * OUT) { return; }
   var sum = 0.0;
   for (var c = 0u; c < IN; c += ${inChannels % 8 === 0 ? 8 : 1}u) {
 ${Array.from({ length: inChannels % 8 === 0 ? 8 : 1 }, (_, u) =>
   stageRow
     ? `    sum += rowBuf[c + ${u}u] * weight[(c + ${u}u) * OUT + o];`
     : stageWeight
-      ? `    sum += ${sourceAt(`rBase + c + ${u}u`)} * wBuf[c + ${u}u];`
-      : `    sum += ${sourceAt(`rBase + c + ${u}u`)} * weight[(c + ${u}u) * OUT + o];`).join("\n")}
+      ? `    sum += source[rBase + c + ${u}u] * wBuf[c + ${u}u];`
+      : `    sum += source[rBase + c + ${u}u] * weight[(c + ${u}u) * OUT + o];`).join("\n")}
   }
-  out[slot] = sum;
+  out[chunk.z + slot] = sum;
 }`;
 }
 
@@ -258,9 +256,8 @@ ${Array.from({ length: inChannels % 8 === 0 ? 8 : 1 }, (_, u) =>
  * within its token. `table[atom]` is that slot, already clamped to the last
  * table, so this is a plain dot product a thread.
  */
-export function createPlddtLogitsShader({ atoms, channels, bins }) {
+export function createPlddtLogitsShader({ channels, bins }) {
   return `
-const ATOMS: u32 = ${atoms}u;
 const CHANNELS: u32 = ${channels}u;
 const BINS: u32 = ${bins}u;
 const GRID_WIDTH: u32 = ${GRID_WIDTH}u;
@@ -269,11 +266,13 @@ const GRID_WIDTH: u32 = ${GRID_WIDTH}u;
 @group(0) @binding(1) var<storage, read> weight: array<f32>;
 @group(0) @binding(2) var<storage, read> table: array<u32>;
 @group(0) @binding(3) var<storage, read_write> out: array<f32>;
+// (atoms in chunk, 0, 0, 0).
+@group(0) @binding(4) var<uniform> chunk: vec4<u32>;
 
 @compute @workgroup_size(64)
 fn main(@builtin(global_invocation_id) id: vec3<u32>) {
   let slot = id.x + id.y * GRID_WIDTH * 64u;
-  if (slot >= ATOMS * BINS) { return; }
+  if (slot >= chunk.x * BINS) { return; }
   let atom = slot / BINS;
   let bin = slot % BINS;
   let aBase = atom * CHANNELS;
@@ -294,9 +293,7 @@ ${Array.from({ length: channels % 8 === 0 ? 8 : 1 }, (_, u) =>
  * column enters the softmax at -1e9 and leaves at zero, where dropping it from
  * the sum instead would renormalise the row over a different denominator.
  */
-export function createPoolShader({ tokens, channels, segmentRows = tokens * tokens }) {
-  const segments = Math.ceil(tokens * tokens / segmentRows);
-  const pairAt = (element) => (segments === 1 ? `pair[${element}]` : `pair_at(${element})`);
+export function createPoolShader({ tokens, channels }) {
   const stageWeights = tokens <= 2048;
   return `
 const TOKENS: u32 = ${tokens}u;
@@ -304,14 +301,21 @@ const CHANNELS: u32 = ${channels}u;
 const LANES: u32 = ${LANES}u;
 const GRID_WIDTH: u32 = ${GRID_WIDTH}u;
 
-${segments === 1 ? "@group(0) @binding(0) var<storage, read> pair: array<f32>;"
-    : segmentedRead("pair", { firstBinding: 0, moreBindingsFrom: 4, segments, elementsPerSegment: segmentRows * channels })}
+@group(0) @binding(0) var<storage, read> pair0: array<f32>;
 @group(0) @binding(1) var<storage, read> scores: array<f32>;
 @group(0) @binding(2) var<storage, read> mask: array<f32>;
 @group(0) @binding(3) var<storage, read_write> out: array<f32>;
+@group(0) @binding(4) var<storage, read> pair1: array<f32>;
+// (token rows in chunk, leading elements in pair0, split elements before pair1, out row offset).
+@group(0) @binding(5) var<uniform> chunk: vec4<u32>;
 
 var<workgroup> reduce: array<f32, LANES>;
 ${stageWeights ? `var<workgroup> weights: array<f32, TOKENS>;` : ""}
+
+fn pair_at(element: u32) -> f32 {
+  if (element < chunk.z) { return pair0[chunk.y + element]; }
+  return pair1[element - chunk.z];
+}
 
 fn largest_of(lane: u32, value: f32) -> f32 {
   reduce[lane] = value;
@@ -349,7 +353,7 @@ fn biased(i: u32, j: u32) -> f32 {
 fn main(@builtin(workgroup_id) group: vec3<u32>,
         @builtin(local_invocation_id) local: vec3<u32>) {
   let i = group.x + group.y * GRID_WIDTH;
-  if (i >= TOKENS) { return; }
+  if (i >= chunk.x) { return; }
   let lane = local.x;
 
   var top = -3.4e38;
@@ -373,21 +377,21 @@ ${channels === 4 * LANES ? `  var sum0 = 0.0;
   for (var j = 0u; j < TOKENS; j += 1u) {
     let w = ${stageWeights ? "weights[j]" : "exp(biased(i, j) - peak)"};
     let base = pairRow + j * CHANNELS + lane;
-    sum0 += w * ${pairAt("base")};
-    sum1 += w * ${pairAt(`base + ${LANES}u`)};
-    sum2 += w * ${pairAt(`base + ${LANES * 2}u`)};
-    sum3 += w * ${pairAt(`base + ${LANES * 3}u`)};
+    sum0 += w * pair_at(base);
+    sum1 += w * pair_at(base + ${LANES}u);
+    sum2 += w * pair_at(base + ${LANES * 2}u);
+    sum3 += w * pair_at(base + ${LANES * 3}u);
   }
-  let outBase = i * CHANNELS + lane;
+  let outBase = (chunk.w + i) * CHANNELS + lane;
   out[outBase] = sum0 / denominator;
   out[outBase + ${LANES}u] = sum1 / denominator;
   out[outBase + ${LANES * 2}u] = sum2 / denominator;
   out[outBase + ${LANES * 3}u] = sum3 / denominator;` : `  for (var c = lane; c < CHANNELS; c += LANES) {
     var sum = 0.0;
     for (var j = 0u; j < TOKENS; j += 1u) {
-      sum += ${stageWeights ? "weights[j]" : "exp(biased(i, j) - peak)"} * ${pairAt("pairRow + j * CHANNELS + c")};
+      sum += ${stageWeights ? "weights[j]" : "exp(biased(i, j) - peak)"} * pair_at(pairRow + j * CHANNELS + c);
     }
-    out[i * CHANNELS + c] = sum / denominator;
+    out[(chunk.w + i) * CHANNELS + c] = sum / denominator;
   }`}
 }`;
 }
@@ -396,6 +400,92 @@ const storage = () => GPUBufferUsage.STORAGE;
 
 /** Pair rows of the head's init at a time: 8 MiB at its 256 channels. */
 const CONFIDENCE_CHUNK = 8192;
+
+function gcd(a, b) {
+  let x = a;
+  let y = b;
+  while (y !== 0) { const t = x % y; x = y; y = t; }
+  return x;
+}
+
+function storageCeiling(device) {
+  return Math.min(device.limits?.maxStorageBufferBindingSize ?? Infinity,
+                  device.limits?.maxBufferSize ?? Infinity);
+}
+
+function bufferCeiling(device) {
+  return device.limits?.maxBufferSize ?? Infinity;
+}
+
+function storageAlignment(device) {
+  return device.limits?.minStorageBufferOffsetAlignment ?? 256;
+}
+
+function maxDispatchWorkgroups(device) {
+  const limit = device.limits?.maxComputeWorkgroupsPerDimension ?? 65_535;
+  return limit < GRID_WIDTH ? limit : GRID_WIDTH * limit;
+}
+
+function dispatchGrid(groups) {
+  return [Math.min(groups, GRID_WIDTH), Math.ceil(groups / GRID_WIDTH)];
+}
+
+/**
+ * Storage-binding slice of `allocation` covering `[byteOffset, byteOffset + byteSize)`
+ * within one segment, with `byteOffset` rounded down to `alignment`.
+ */
+function alignedSlice(allocation, byteOffset, byteSize, alignment) {
+  const raw = rangeOf(allocation, byteOffset, byteSize);
+  const alignedOffset = Math.floor(raw.byteOffset / alignment) * alignment;
+  const leadBytes = raw.byteOffset - alignedOffset;
+  return {
+    buffer: raw.buffer,
+    byteOffset: alignedOffset,
+    byteSize: byteSize + leadBytes,
+    leadElements: leadBytes / 4,
+  };
+}
+
+function bindBuffers(device, pipeline, buffers) {
+  return device.createBindGroup({
+    layout: pipeline.getBindGroupLayout(0),
+    entries: buffers.map((allocation, binding) => ({
+      binding,
+      resource: allocation.byteOffset === undefined ? { buffer: allocation.buffer }
+        : { buffer: allocation.buffer, offset: allocation.byteOffset, size: allocation.byteSize },
+    })),
+  });
+}
+
+function uploadPairSized(device, allocator, label, values, rows, rowBytes, usage) {
+  const segRows = segmentRowsFor(device, rows, rowBytes);
+  const allocation = allocatePairSized(allocator, label, rows, rowBytes, usage | GPUBufferUsage.COPY_DST, segRows);
+  if (allocation.segments === undefined) {
+    device.queue.writeBuffer(allocation.buffer, 0, values.buffer, values.byteOffset, values.byteLength);
+  } else {
+    for (let index = 0; index < allocation.segments.length; index += 1) {
+      const firstRow = index * allocation.segmentRows;
+      const count = Math.min(allocation.segmentRows, rows - firstRow);
+      device.queue.writeBuffer(
+        allocation.segments[index].buffer, 0,
+        values.buffer, values.byteOffset + firstRow * rowBytes, count * rowBytes,
+      );
+    }
+  }
+  return allocation;
+}
+
+async function submitChecked(device, build) {
+  device.pushErrorScope("validation");
+  try {
+    device.queue.submit(build());
+  } catch (cause) {
+    await device.popErrorScope();
+    throw cause;
+  }
+  const error = await device.popErrorScope();
+  if (error !== null) throw new Error(`WebGPU validation failed: ${error.message}`);
+}
 
 /**
  * The pair the confidence blocks are handed, and the single their answer makes.
@@ -408,6 +498,11 @@ export async function esmfold2ConfidencePairInit(device, input, weights, options
   const { tokens } = input;
   const channels = weights.pairChannels;
   const pairs = tokens * tokens;
+  const rowBytes = channels * 4;
+  const maxStorage = storageCeiling(device);
+  const maxBuf = bufferCeiling(device);
+  const align = storageAlignment(device);
+  const maxGroups = maxDispatchWorkgroups(device);
   const pipelines = pipelineCacheForDevice(device);
   const allocator = options.allocator ?? new GpuBufferAllocator(device);
   const allocations = [];
@@ -420,9 +515,12 @@ export async function esmfold2ConfidencePairInit(device, input, weights, options
       pipelines.get(`ef2-conf-pair-init:${tokens}:${channels}:${weights.boundaries.length}`,
         createPairInitShader({ tokens, channels, edges: weights.boundaries.length })),
       input.normed === undefined ? undefined : pipelines.get(
-        `ef2-conf-project:${tokens}:${weights.singleInputs}:${channels}`,
-        createProjectRowsShader({ rows: tokens, inChannels: weights.singleInputs, outChannels: channels })),
+        `ef2-conf-project:${weights.singleInputs}:${channels}`,
+        createProjectRowsShader({ inChannels: weights.singleInputs, outChannels: channels })),
     ]);
+
+    const up = (name, values) => keep(allocator.upload(`ef2-conf.${name}`, values, storage()));
+    const bind = (pipeline, buffers) => bindBuffers(device, pipeline, buffers);
 
     // 🔴 THE FOUR s -> z PROJECTIONS ON THE DEVICE when the fold hands over the
     // normalised single inputs. They were four JavaScript matmuls - `tokens x
@@ -430,27 +528,52 @@ export async function esmfold2ConfidencePairInit(device, input, weights, options
     // here straight after. Same weights, same k order, accumulated in f32
     // where JavaScript accumulated in f64.
     const projected4 = input.normed === undefined ? undefined : (() => {
-      const source = keep(allocator.upload("ef2-conf.s-inputs-normed", input.normed, storage()));
-      const outputs = { source, dispatches: [] };
+      const inRowBytes = weights.singleInputs * 4;
+      const sChunkTokens = Math.min(
+        tokens,
+        Math.floor(maxStorage / inRowBytes),
+        Math.floor((maxGroups * 64) / channels),
+      );
+      if (sChunkTokens < 1) {
+        throw new RangeError(`ef2 confidence s-to-z: a single input row (${inRowBytes} bytes) exceeds device limits`);
+      }
+      const source = keep(allocator.allocate("ef2-conf.s-inputs-normed", sChunkTokens * inRowBytes,
+                                             storage() | GPUBufferUsage.COPY_DST));
+      const sChunk = keep(allocator.allocate("ef2-conf.s-chunk", 16,
+                                             GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST));
+      const outputs = { source, sChunk, sChunkTokens, entries: [] };
       for (const [name, matrix] of [["rows", weights.sToZ], ["cols", weights.sToZTranspose],
                                     ["left", weights.sToZProdIn1], ["right", weights.sToZProdIn2]]) {
-        outputs[name] = keep(allocator.allocate(`ef2-conf.${name}`, tokens * channels * 4, storage()));
-        outputs.dispatches.push(device.createBindGroup({
-          layout: sToZShader.getBindGroupLayout(0),
-          entries: [source, keep(allocator.upload(`ef2-conf.w-${name}`, matrix, storage())),
-                    outputs[name]].map((allocation, binding) => ({
-            binding, resource: { buffer: allocation.buffer } })),
-        }));
+        outputs[name] = keep(allocator.allocate(`ef2-conf.${name}`, tokens * rowBytes, storage()));
+        outputs.entries.push({
+          weight: up(`w-${name}`, matrix),
+          out: outputs[name],
+        });
       }
       return outputs;
     })();
-    const left = projected4?.left ?? keep(allocator.upload("ef2-conf.left", input.left, storage()));
-    const right = projected4?.right ?? keep(allocator.upload("ef2-conf.right", input.right, storage()));
+    const left = projected4?.left ?? up("left", input.left);
+    const right = projected4?.right ?? up("right", input.right);
     // A chunk of pair rows at a time: `projected`, the pair and the bias are read once each, a row at a time, so the only
     // pair-sized tensor this holds of its own is `out`. Their rows go past in small buffers where the caller can make
     // them that way: `pairSpill` for a pair held on the host, `fillPairBias` for a bias built on demand.
-    const chunkRows = Math.min(CONFIDENCE_CHUNK, pairs);
-    const projected = keep(allocator.allocate("ef2-conf.projected", chunkRows * channels * 4, storage()));
+    const segmentRows = input.segmentRows ?? segmentRowsFor(device, pairs, rowBytes);
+    const alignPairRows = align / gcd(align, rowBytes);
+    let chunkRows = Math.min(
+      CONFIDENCE_CHUNK,
+      pairs,
+      segmentRows,
+      Math.floor(maxStorage / rowBytes),
+      maxGroups,
+      Math.floor((maxGroups * 64) / channels),
+    );
+    if (chunkRows < pairs && chunkRows >= alignPairRows) {
+      chunkRows = Math.floor(chunkRows / alignPairRows) * alignPairRows;
+    }
+    if (chunkRows < 1 || (chunkRows < pairs && chunkRows % alignPairRows !== 0)) {
+      throw new RangeError(`ef2 confidence pair init: cannot align chunk rows to ${align} bytes under device limits`);
+    }
+    const projected = keep(allocator.allocate("ef2-conf.projected", chunkRows * rowBytes, storage()));
     const chunk = keep(allocator.allocate("ef2-conf.chunk", 16, GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST));
     // 🔴 THE CALLER'S BUFFER WHEN IT HAS ONE. In a real fold the trunk's pair
     // never leaves the device - `fold.js` holds it as an allocation - so
@@ -459,20 +582,11 @@ export async function esmfold2ConfidencePairInit(device, input, weights, options
     // checker passes a Float32Array because its pair comes out of a dump.
     const pairWhole = input.pairBuffer !== undefined ? { buffer: input.pairBuffer }
       : input.pairSpill !== undefined ? undefined
-        : keep(allocator.upload("ef2-conf.pair", input.pair, storage()));
+        : input.pair.byteLength <= maxBuf ? up("pair", input.pair) : undefined;
     const pairChunk = pairWhole !== undefined ? undefined
-      : keep(allocator.allocate("ef2-conf.pair", chunkRows * channels * 4, storage() | GPUBufferUsage.COPY_DST));
-    const out = keep(allocatePairSized(allocator, "ef2-conf.init", pairs, channels * 4,
-                                       storage() | GPUBufferUsage.COPY_SRC, input.segmentRows ?? pairs));
-    const up = (name, values) => keep(allocator.upload(`ef2-conf.${name}`, values, storage()));
-    const bind = (pipeline, buffers) => device.createBindGroup({
-      layout: pipeline.getBindGroupLayout(0),
-      entries: buffers.map((allocation, binding) => ({
-        binding,
-        resource: allocation.byteOffset === undefined ? { buffer: allocation.buffer }
-          : { buffer: allocation.buffer, offset: allocation.byteOffset, size: allocation.byteSize },
-      })),
-    });
+      : keep(allocator.allocate("ef2-conf.pair", chunkRows * rowBytes, storage() | GPUBufferUsage.COPY_DST));
+    const out = keep(allocatePairSized(allocator, "ef2-conf.init", pairs, rowBytes,
+                                       storage() | GPUBufferUsage.COPY_SRC, segmentRows));
 
     const constants = new Float32Array(channels * 2 + weights.boundaries.length + tokens * 3);
     constants.set(weights.zNormScale, 0);
@@ -488,78 +602,121 @@ export async function esmfold2ConfidencePairInit(device, input, weights, options
       throw new Error("ef2 confidence: pairBias is required (see docs/EF2FAST.md)");
     }
     const biasWhole = input.pairBiasBuffer !== undefined ? { buffer: input.pairBiasBuffer }
-      : input.fillPairBias !== undefined ? undefined : up("pairbias", input.pairBias);
+      : input.fillPairBias !== undefined ? undefined
+        : input.pairBias.byteLength <= maxBuf ? up("pairbias", input.pairBias) : undefined;
     const biasChunk = biasWhole !== undefined ? undefined
-      : keep(allocator.allocate("ef2-conf.pairbias", chunkRows * channels * 4, storage()));
+      : keep(allocator.allocate("ef2-conf.pairbias", chunkRows * rowBytes, storage() | GPUBufferUsage.COPY_DST));
     const prodOut = up("prodOut", weights.sToZProdOut);
     const constantsBuffer = up("constants", constants);
     const rowsBuffer = projected4?.rows ?? up("rows", input.rows);
     const colsBuffer = projected4?.cols ?? up("cols", input.cols);
     const embedding = up("embedding", weights.distanceEmbedding);
-    const rowsOf = (allocation, start, rows) => rangeOf(allocation, start * channels * 4, rows * channels * 4);
+    const rowsOf = (allocation, start, rows) => rangeOf(allocation, start * rowBytes, rows * rowBytes);
 
-    device.pushErrorScope("validation");
     if (projected4 !== undefined) {
-      const encoder = device.createCommandEncoder({ label: "ef2-confidence-s-to-z" });
-      const sPass = encoder.beginComputePass({ label: "ef2-conf.s-to-z" });
-      sPass.setPipeline(sToZShader);
-      const groups = Math.ceil(tokens * channels / 64);
-      for (const bindGroup of projected4.dispatches) {
-        sPass.setBindGroup(0, bindGroup);
-        sPass.dispatchWorkgroups(Math.min(groups, GRID_WIDTH), Math.ceil(groups / GRID_WIDTH));
+      const inRowBytes = weights.singleInputs * 4;
+      for (let tStart = 0; tStart < tokens; tStart += projected4.sChunkTokens) {
+        const tCount = Math.min(projected4.sChunkTokens, tokens - tStart);
+        device.queue.writeBuffer(
+          projected4.source.buffer, 0,
+          input.normed.buffer, input.normed.byteOffset + tStart * inRowBytes, tCount * inRowBytes,
+        );
+        device.queue.writeBuffer(projected4.sChunk.buffer, 0, Uint32Array.of(tCount, 0, tStart * channels, 0));
+        // eslint-disable-next-line no-await-in-loop
+        await submitChecked(device, () => {
+          const encoder = device.createCommandEncoder({ label: "ef2-confidence-s-to-z" });
+          const sPass = encoder.beginComputePass({ label: "ef2-conf.s-to-z" });
+          sPass.setPipeline(sToZShader);
+          const groups = Math.ceil(tCount * channels / 64);
+          for (const entry of projected4.entries) {
+            sPass.setBindGroup(0, bind(sToZShader, [projected4.source, entry.weight, entry.out, projected4.sChunk]));
+            sPass.dispatchWorkgroups(...dispatchGrid(groups));
+          }
+          sPass.end();
+          return [encoder.finish()];
+        });
       }
-      sPass.end();
-      device.queue.submit([encoder.finish()]);
     }
-    for (let start = 0; start < pairs; start += chunkRows) {
-      const rows = Math.min(chunkRows, pairs - start);
+    let chunkIndex = 0;
+    for (let start = 0; start < pairs;) {
+      const segEnd = (Math.floor(start / segmentRows) + 1) * segmentRows;
+      const rows = Math.min(chunkRows, pairs - start, segEnd - start);
       device.queue.writeBuffer(chunk.buffer, 0, Uint32Array.of(start, rows, 0, 0));
       if (input.pairSpill !== undefined) {
-        input.pairSpill.writeTo(device, pairChunk.buffer, 0, start * channels * 4, rows * channels * 4);
+        input.pairSpill.writeTo(device, pairChunk.buffer, 0, start * rowBytes, rows * rowBytes);
+      } else if (pairChunk !== undefined) {
+        device.queue.writeBuffer(
+          pairChunk.buffer, 0,
+          input.pair.buffer, input.pair.byteOffset + start * rowBytes, rows * rowBytes,
+        );
+      }
+      if (biasChunk !== undefined) {
+        if (input.fillPairBias !== undefined) {
+          // eslint-disable-next-line no-await-in-loop
+          await input.fillPairBias(start, rows, biasChunk);
+        } else {
+          device.queue.writeBuffer(
+            biasChunk.buffer, 0,
+            input.pairBias.buffer, input.pairBias.byteOffset + start * rowBytes, rows * rowBytes,
+          );
+        }
       }
       // eslint-disable-next-line no-await-in-loop
-      if (biasChunk !== undefined) await input.fillPairBias(start, rows, biasChunk);
-      const encoder = device.createCommandEncoder({ label: "ef2-confidence-pair-init" });
-      let pass = encoder.beginComputePass({ label: "ef2-conf.project" });
-      pass.setPipeline(project);
-      pass.setBindGroup(0, bind(project, [left, right, prodOut, projected, chunk]));
-      const cells = rows * channels;
-      pass.dispatchWorkgroups(Math.min(Math.ceil(cells / 64), GRID_WIDTH),
-                              Math.ceil(Math.ceil(cells / 64) / GRID_WIDTH));
-      pass.end();
-      pass = encoder.beginComputePass({ label: "ef2-conf.init" });
-      pass.setPipeline(init);
-      pass.setBindGroup(0, bind(init, [
-        pairWhole !== undefined ? rowsOf(pairWhole, start, rows) : pairChunk,
-        constantsBuffer, rowsBuffer, colsBuffer, projected, embedding,
-        rowsOf(out, start, rows),
-        biasWhole !== undefined ? rowsOf(biasWhole, start, rows) : biasChunk,
-        chunk]));
-      pass.dispatchWorkgroups(Math.min(rows, GRID_WIDTH), Math.ceil(rows / GRID_WIDTH));
-      pass.end();
-      device.queue.submit([encoder.finish()]);
+      await submitChecked(device, () => {
+        const encoder = device.createCommandEncoder({ label: "ef2-confidence-pair-init" });
+        let pass = encoder.beginComputePass({ label: "ef2-conf.project" });
+        pass.setPipeline(project);
+        pass.setBindGroup(0, bind(project, [left, right, prodOut, projected, chunk]));
+        pass.dispatchWorkgroups(...dispatchGrid(Math.ceil(rows * channels / 64)));
+        pass.end();
+        pass = encoder.beginComputePass({ label: "ef2-conf.init" });
+        pass.setPipeline(init);
+        pass.setBindGroup(0, bind(init, [
+          pairWhole !== undefined ? rowsOf(pairWhole, start, rows) : pairChunk,
+          constantsBuffer, rowsBuffer, colsBuffer, projected, embedding,
+          rowsOf(out, start, rows),
+          biasWhole !== undefined ? rowsOf(biasWhole, start, rows) : biasChunk,
+          chunk]));
+        pass.dispatchWorkgroups(...dispatchGrid(rows));
+        pass.end();
+        return [encoder.finish()];
+      });
+      chunkIndex += 1;
       // Bounded, so the host's writes above do not pile up as staging memory.
       // eslint-disable-next-line no-await-in-loop
-      if ((start / chunkRows) % 16 === 15) await device.queue.onSubmittedWorkDone();
+      if (chunkIndex % 16 === 0) await device.queue.onSubmittedWorkDone();
+      start += rows;
     }
     // 🔴 ON THE DEVICE WHEN THE FOLD ASKS, because its only reader is the
     // block stack - which took it back as a host array to upload again.
     if (options.keepOnDevice === true) {
-      const error = await device.popErrorScope();
-      if (error !== null) throw new Error(`WebGPU validation failed: ${error.message}`);
       allocations.splice(allocations.indexOf(out), 1);
       return out;
     }
-    const readback = keep(allocator.allocate("ef2-conf.rb-init", pairs * channels * 4,
+    const rbChunkRows = Math.min(pairs, segmentRows, Math.floor(maxBuf / rowBytes));
+    if (rbChunkRows < 1) {
+      throw new RangeError(`ef2 confidence pair init readback: a single row (${rowBytes} bytes) exceeds maxBufferSize`);
+    }
+    const readback = keep(allocator.allocate("ef2-conf.rb-init", rbChunkRows * rowBytes,
                                              GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST));
-    const encoder = device.createCommandEncoder({ label: "ef2-confidence-init-readback" });
-    encoder.copyBufferToBuffer(out.buffer, 0, readback.buffer, 0, pairs * channels * 4);
-    device.queue.submit([encoder.finish()]);
-    const error = await device.popErrorScope();
-    if (error !== null) throw new Error(`WebGPU validation failed: ${error.message}`);
-    await readback.buffer.mapAsync(GPUMapMode.READ);
-    const copy = new Float32Array(readback.buffer.getMappedRange().slice(0));
-    readback.buffer.unmap();
+    const copy = new Float32Array(pairs * channels);
+    for (let start = 0; start < pairs;) {
+      const segEnd = (Math.floor(start / segmentRows) + 1) * segmentRows;
+      const rows = Math.min(rbChunkRows, pairs - start, segEnd - start);
+      const byteCount = rows * rowBytes;
+      const from = rangeOf(out, start * rowBytes, byteCount);
+      // eslint-disable-next-line no-await-in-loop
+      await submitChecked(device, () => {
+        const encoder = device.createCommandEncoder({ label: "ef2-confidence-init-readback" });
+        encoder.copyBufferToBuffer(from.buffer, from.byteOffset, readback.buffer, 0, byteCount);
+        return [encoder.finish()];
+      });
+      // eslint-disable-next-line no-await-in-loop
+      await readback.buffer.mapAsync(GPUMapMode.READ, 0, byteCount);
+      copy.set(new Float32Array(readback.buffer.getMappedRange(0, byteCount)), start * channels);
+      readback.buffer.unmap();
+      start += rows;
+    }
     return copy;
   } finally {
     for (let index = allocations.length - 1; index >= 0; index -= 1) allocations[index].release();
@@ -573,81 +730,220 @@ export async function esmfold2ConfidenceReadouts(device, input, weights, options
   const single = weights.singleChannels;
   const paeBins = weights.paeBins;
   const pairs = tokens * tokens;
+  const pairRowBytes = channels * 4;
+  const paeRowBytes = paeBins * 4;
+  const maxStorage = storageCeiling(device);
+  const maxBuf = bufferCeiling(device);
+  const align = storageAlignment(device);
+  const maxGroups = maxDispatchWorkgroups(device);
   const pipelines = pipelineCacheForDevice(device);
   const allocator = options.allocator ?? new GpuBufferAllocator(device);
   const allocations = [];
   const keep = (a) => { allocations.push(a); return a; };
   try {
-    // These read the pair across rows, so they take every segment of one that is several buffers.
-    const segmentRows = input.pairAllocation?.segmentRows ?? pairs;
     const [scoreProject, paeProject, outProject, pool] = await Promise.all([
-      pipelines.get(`ef2-conf-project:${pairs}:${channels}:1:${segmentRows}`,
-        createProjectRowsShader({ rows: pairs, inChannels: channels, outChannels: 1, segmentRows })),
-      pipelines.get(`ef2-conf-project:${pairs}:${channels}:${paeBins}:${segmentRows}`,
-        createProjectRowsShader({ rows: pairs, inChannels: channels, outChannels: paeBins, segmentRows })),
-      pipelines.get(`ef2-conf-project:${tokens}:${channels}:${single}`,
-        createProjectRowsShader({ rows: tokens, inChannels: channels, outChannels: single })),
-      pipelines.get(`ef2-conf-pool:${tokens}:${channels}:${segmentRows}`,
-        createPoolShader({ tokens, channels, segmentRows })),
+      pipelines.get(`ef2-conf-project:${channels}:1`,
+        createProjectRowsShader({ inChannels: channels, outChannels: 1 })),
+      pipelines.get(`ef2-conf-project:${channels}:${paeBins}`,
+        createProjectRowsShader({ inChannels: channels, outChannels: paeBins })),
+      pipelines.get(`ef2-conf-project:${channels}:${single}`,
+        createProjectRowsShader({ inChannels: channels, outChannels: single })),
+      pipelines.get(`ef2-conf-pool:${tokens}:${channels}`,
+        createPoolShader({ tokens, channels })),
     ]);
 
     const up = (name, values) => keep(allocator.upload(`ef2-conf.${name}`, values, storage()));
+    const bind = (pipeline, buffers) => bindBuffers(device, pipeline, buffers);
     const pair = input.pairAllocation ?? (input.pairBuffer !== undefined ? { buffer: input.pairBuffer }
-      : up("finished", input.pair));
-    const pairRest = pair.segments === undefined ? [] : segmentBuffers(pair).slice(1);
-    const pairFirst = pair.segments === undefined ? pair : { buffer: pair.segments[0].buffer };
-    const scores = keep(allocator.allocate("ef2-conf.scores", pairs * 4, storage()));
-    const pooled = keep(allocator.allocate("ef2-conf.pooled", tokens * channels * 4, storage()));
-    const singleOut = keep(allocator.allocate("ef2-conf.single", tokens * single * 4,
-                                              storage() | GPUBufferUsage.COPY_SRC));
-    const paeOut = keep(allocator.allocate("ef2-conf.pae", pairs * paeBins * 4,
+      : keep(uploadPairSized(device, allocator, "ef2-conf.finished", input.pair, pairs, pairRowBytes, storage())));
+    const pairSegmentRows = pair.segmentRows ?? pairs;
+
+    // Phase 1: row-attention pooling -> single representation, chunked by token rows so every
+    // binding (pair slice, scores, pooled, singleOut, readSingle) and dispatch stays within limits.
+    const tokenPairBytes = tokens * pairRowBytes;
+    const pairSegBytes = pairSegmentRows * pairRowBytes;
+    const pairLeadMax = tokenPairBytes % align === 0
+      && (pair.segments === undefined || pairSegBytes % align === 0)
+      ? 0 : align - gcd(align, pairRowBytes);
+    const poolChunkTokens = Math.min(
+      tokens,
+      Math.floor((maxStorage - pairLeadMax) / tokenPairBytes),
+      Math.floor(maxStorage / (tokens * 4)),
+      Math.floor(maxStorage / pairRowBytes),
+      Math.floor(Math.min(maxStorage, maxBuf) / (single * 4)),
+      Math.floor((maxGroups * 64) / tokens),
+      maxGroups,
+      Math.floor((maxGroups * 64) / single),
+    );
+    if (poolChunkTokens < 1) {
+      throw new RangeError(
+        `ef2 confidence readouts: a single token row (${tokenPairBytes} bytes) exceeds device limits`,
+      );
+    }
+
+    const singleOutHost = new Float32Array(tokens * single);
+    const poolHeld = [];
+    const keepPool = (a) => { poolHeld.push(a); return a; };
+    try {
+      const poolAttn = keepPool(allocator.upload("ef2-conf.poolAttn", weights.poolingAttention, storage()));
+      const maskBuf = keepPool(allocator.upload("ef2-conf.mask", input.tokenMask, storage()));
+      const poolOut = keepPool(allocator.upload("ef2-conf.poolOut", weights.poolingOutput, storage()));
+      const scores = keepPool(allocator.allocate("ef2-conf.scores", poolChunkTokens * tokens * 4, storage()));
+      const pooled = keepPool(allocator.allocate("ef2-conf.pooled", poolChunkTokens * pairRowBytes, storage()));
+      const singleOut = keepPool(allocator.allocate("ef2-conf.single", poolChunkTokens * single * 4,
+                                                    storage() | GPUBufferUsage.COPY_SRC));
+      const readSingle = keepPool(allocator.allocate("ef2-conf.rb-single", poolChunkTokens * single * 4,
+                                                     GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST));
+      const scoreChunk = keepPool(allocator.allocate("ef2-conf.score-chunk", 16,
+                                                     GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST));
+      const poolChunk = keepPool(allocator.allocate("ef2-conf.pool-chunk", 16,
+                                                    GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST));
+      const outChunk = keepPool(allocator.allocate("ef2-conf.out-chunk", 16,
+                                                   GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST));
+      for (let iStart = 0; iStart < tokens;) {
+        const pStart = iStart * tokens;
+        const segEnd = (Math.floor(pStart / pairSegmentRows) + 1) * pairSegmentRows;
+        const inSeg = Math.floor((segEnd - pStart) / tokens);
+        if (inSeg >= 1) {
+          const iCount = Math.min(poolChunkTokens, inSeg, tokens - iStart);
+          const pCount = iCount * tokens;
+          const slice = alignedSlice(pair, pStart * pairRowBytes, pCount * pairRowBytes, align);
+          const singleBytes = iCount * single * 4;
+          device.queue.writeBuffer(scoreChunk.buffer, 0, Uint32Array.of(pCount, slice.leadElements, 0, 0));
+          device.queue.writeBuffer(poolChunk.buffer, 0, Uint32Array.of(iCount, slice.leadElements, 0xffffffff, 0));
+          device.queue.writeBuffer(outChunk.buffer, 0, Uint32Array.of(iCount, 0, 0, 0));
+          // eslint-disable-next-line no-await-in-loop
+          await submitChecked(device, () => {
+            const encoder = device.createCommandEncoder({ label: "ef2-confidence-pool" });
+            const pass = encoder.beginComputePass({ label: "ef2-confidence-pool" });
+            pass.setPipeline(scoreProject);
+            pass.setBindGroup(0, bind(scoreProject, [slice, poolAttn, scores, scoreChunk]));
+            pass.dispatchWorkgroups(...dispatchGrid(Math.ceil(pCount / 64)));
+            pass.setPipeline(pool);
+            pass.setBindGroup(0, bind(pool, [slice, scores, maskBuf, pooled, slice, poolChunk]));
+            pass.dispatchWorkgroups(...dispatchGrid(iCount));
+            pass.setPipeline(outProject);
+            pass.setBindGroup(0, bind(outProject, [pooled, poolOut, singleOut, outChunk]));
+            pass.dispatchWorkgroups(...dispatchGrid(Math.ceil(iCount * single / 64)));
+            pass.end();
+            encoder.copyBufferToBuffer(singleOut.buffer, 0, readSingle.buffer, 0, singleBytes);
+            return [encoder.finish()];
+          });
+          // eslint-disable-next-line no-await-in-loop
+          await readSingle.buffer.mapAsync(GPUMapMode.READ, 0, singleBytes);
+          singleOutHost.set(new Float32Array(readSingle.buffer.getMappedRange(0, singleBytes)), iStart * single);
+          readSingle.buffer.unmap();
+          iStart += iCount;
+        } else {
+          // This single token row straddles a segment boundary between two adjacent pair segments.
+          const firstRows = segEnd - pStart;
+          const secondRows = tokens - firstRows;
+          if (secondRows > pairSegmentRows) {
+            throw new RangeError(
+              `ef2 confidence readouts: token row (${tokens} rows) spans more than two segments of ${pairSegmentRows}`,
+            );
+          }
+          const slice0 = alignedSlice(pair, pStart * pairRowBytes, firstRows * pairRowBytes, align);
+          const slice1 = alignedSlice(pair, segEnd * pairRowBytes, secondRows * pairRowBytes, align);
+          const singleBytes = single * 4;
+          device.queue.writeBuffer(scoreChunk.buffer, 0, Uint32Array.of(firstRows, slice0.leadElements, 0, 0));
+          // eslint-disable-next-line no-await-in-loop
+          await submitChecked(device, () => {
+            const encoder = device.createCommandEncoder({ label: "ef2-confidence-score-head" });
+            const pass = encoder.beginComputePass({ label: "ef2-confidence-score-head" });
+            pass.setPipeline(scoreProject);
+            pass.setBindGroup(0, bind(scoreProject, [slice0, poolAttn, scores, scoreChunk]));
+            pass.dispatchWorkgroups(...dispatchGrid(Math.ceil(firstRows / 64)));
+            pass.end();
+            return [encoder.finish()];
+          });
+          device.queue.writeBuffer(scoreChunk.buffer, 0, Uint32Array.of(secondRows, slice1.leadElements, firstRows, 0));
+          device.queue.writeBuffer(
+            poolChunk.buffer, 0,
+            Uint32Array.of(1, slice0.leadElements, firstRows * channels, 0),
+          );
+          device.queue.writeBuffer(outChunk.buffer, 0, Uint32Array.of(1, 0, 0, 0));
+          // eslint-disable-next-line no-await-in-loop
+          await submitChecked(device, () => {
+            const encoder = device.createCommandEncoder({ label: "ef2-confidence-pool-straddle" });
+            const pass = encoder.beginComputePass({ label: "ef2-confidence-pool-straddle" });
+            pass.setPipeline(scoreProject);
+            pass.setBindGroup(0, bind(scoreProject, [slice1, poolAttn, scores, scoreChunk]));
+            pass.dispatchWorkgroups(...dispatchGrid(Math.ceil(secondRows / 64)));
+            pass.setPipeline(pool);
+            pass.setBindGroup(0, bind(pool, [slice0, scores, maskBuf, pooled, slice1, poolChunk]));
+            pass.dispatchWorkgroups(1, 1);
+            pass.setPipeline(outProject);
+            pass.setBindGroup(0, bind(outProject, [pooled, poolOut, singleOut, outChunk]));
+            pass.dispatchWorkgroups(...dispatchGrid(Math.ceil(single / 64)));
+            pass.end();
+            encoder.copyBufferToBuffer(singleOut.buffer, 0, readSingle.buffer, 0, singleBytes);
+            return [encoder.finish()];
+          });
+          // eslint-disable-next-line no-await-in-loop
+          await readSingle.buffer.mapAsync(GPUMapMode.READ, 0, singleBytes);
+          singleOutHost.set(new Float32Array(readSingle.buffer.getMappedRange(0, singleBytes)), iStart * single);
+          readSingle.buffer.unmap();
+          iStart += 1;
+        }
+      }
+    } finally {
+      for (let index = poolHeld.length - 1; index >= 0; index -= 1) poolHeld[index].release();
+    }
+
+    // Phase 2: PAE logits projection + readback, chunked by pair rows so paeOut, readPae,
+    // the pair slice, and dispatch workgroups stay within device limits even past 725+ tokens.
+    const pairRowLeadMax = pairRowBytes % align === 0 ? 0 : align - gcd(align, pairRowBytes);
+    const alignPairRows = align / gcd(align, pairRowBytes);
+    let paeChunkRows = Math.min(
+      pairs,
+      Math.floor(maxStorage / pairRowBytes),
+      Math.floor(Math.min(maxStorage, maxBuf) / paeRowBytes),
+      Math.floor((maxGroups * 64) / paeBins),
+    );
+    if (paeChunkRows < pairs && paeChunkRows >= alignPairRows) {
+      paeChunkRows = Math.floor(paeChunkRows / alignPairRows) * alignPairRows;
+    } else if (paeChunkRows < pairs) {
+      paeChunkRows = Math.min(paeChunkRows, Math.floor((maxStorage - pairRowLeadMax) / pairRowBytes));
+    }
+    if (paeChunkRows < 1) {
+      throw new RangeError(
+        `ef2 confidence readouts: a single PAE row (${paeRowBytes} bytes) exceeds device limits`,
+      );
+    }
+
+    const paeLogits = new Float32Array(pairs * paeBins);
+    const paeWeight = up("paeWeight", weights.pae);
+    const paeOut = keep(allocator.allocate("ef2-conf.pae", paeChunkRows * paeRowBytes,
                                            storage() | GPUBufferUsage.COPY_SRC));
-    const bind = (pipeline, buffers) => device.createBindGroup({
-      layout: pipeline.getBindGroupLayout(0),
-      entries: buffers.map((allocation, binding) => ({
-        binding, resource: { buffer: allocation.buffer },
-      })),
-    });
-    const rowsOf = (cells) => {
-      const groups = Math.ceil(cells / 64);
-      return [Math.min(groups, GRID_WIDTH), Math.ceil(groups / GRID_WIDTH)];
-    };
-
-    device.pushErrorScope("validation");
-    const encoder = device.createCommandEncoder({ label: "ef2-confidence-readouts" });
-    const pass = encoder.beginComputePass({ label: "ef2-confidence-readouts" });
-    pass.setPipeline(scoreProject);
-    pass.setBindGroup(0, bind(scoreProject,
-      [pairFirst, up("poolAttn", weights.poolingAttention), scores, ...pairRest]));
-    pass.dispatchWorkgroups(...rowsOf(pairs));
-    pass.setPipeline(pool);
-    pass.setBindGroup(0, bind(pool, [pairFirst, scores, up("mask", input.tokenMask), pooled, ...pairRest]));
-    pass.dispatchWorkgroups(Math.min(tokens, GRID_WIDTH), Math.ceil(tokens / GRID_WIDTH));
-    pass.setPipeline(outProject);
-    pass.setBindGroup(0, bind(outProject,
-      [pooled, up("poolOut", weights.poolingOutput), singleOut]));
-    pass.dispatchWorkgroups(...rowsOf(tokens * single));
-    pass.setPipeline(paeProject);
-    pass.setBindGroup(0, bind(paeProject, [pairFirst, up("paeWeight", weights.pae), paeOut, ...pairRest]));
-    pass.dispatchWorkgroups(...rowsOf(pairs * paeBins));
-    pass.end();
-
-    const readSingle = keep(allocator.allocate("ef2-conf.rb-single", tokens * single * 4,
-      GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST));
-    const readPae = keep(allocator.allocate("ef2-conf.rb-pae", pairs * paeBins * 4,
-      GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST));
-    encoder.copyBufferToBuffer(singleOut.buffer, 0, readSingle.buffer, 0, tokens * single * 4);
-    encoder.copyBufferToBuffer(paeOut.buffer, 0, readPae.buffer, 0, pairs * paeBins * 4);
-    device.queue.submit([encoder.finish()]);
-    const error = await device.popErrorScope();
-    if (error !== null) throw new Error(`WebGPU validation failed: ${error.message}`);
-    const read = async (allocation) => {
-      await allocation.buffer.mapAsync(GPUMapMode.READ);
-      const copy = new Float32Array(allocation.buffer.getMappedRange().slice(0));
-      allocation.buffer.unmap();
-      return copy;
-    };
-    return { single: await read(readSingle), paeLogits: await read(readPae) };
+    const readPae = keep(allocator.allocate("ef2-conf.rb-pae", paeChunkRows * paeRowBytes,
+                                            GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST));
+    const paeChunk = keep(allocator.allocate("ef2-conf.pae-chunk", 16,
+                                             GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST));
+    for (let start = 0; start < pairs;) {
+      const segEnd = (Math.floor(start / pairSegmentRows) + 1) * pairSegmentRows;
+      const rows = Math.min(paeChunkRows, pairs - start, segEnd - start);
+      const slice = alignedSlice(pair, start * pairRowBytes, rows * pairRowBytes, align);
+      const byteCount = rows * paeRowBytes;
+      device.queue.writeBuffer(paeChunk.buffer, 0, Uint32Array.of(rows, slice.leadElements, 0, 0));
+      // eslint-disable-next-line no-await-in-loop
+      await submitChecked(device, () => {
+        const encoder = device.createCommandEncoder({ label: "ef2-confidence-pae" });
+        const pass = encoder.beginComputePass({ label: "ef2-confidence-pae" });
+        pass.setPipeline(paeProject);
+        pass.setBindGroup(0, bind(paeProject, [slice, paeWeight, paeOut, paeChunk]));
+        pass.dispatchWorkgroups(...dispatchGrid(Math.ceil(rows * paeBins / 64)));
+        pass.end();
+        encoder.copyBufferToBuffer(paeOut.buffer, 0, readPae.buffer, 0, byteCount);
+        return [encoder.finish()];
+      });
+      // eslint-disable-next-line no-await-in-loop
+      await readPae.buffer.mapAsync(GPUMapMode.READ, 0, byteCount);
+      paeLogits.set(new Float32Array(readPae.buffer.getMappedRange(0, byteCount)), start * paeBins);
+      readPae.buffer.unmap();
+      start += rows;
+    }
+    return { single: singleOutHost, paeLogits };
   } finally {
     for (let index = allocations.length - 1; index >= 0; index -= 1) allocations[index].release();
   }
@@ -667,6 +963,12 @@ export async function esmfold2ConfidenceFold(device, input, weights, options = {
   const dPair = weights.pairChannels;
   const dSingle = weights.singleChannels;
   const dInputs = weights.singleInputs;
+  const pairs = tokens * tokens;
+  const pairRowBytes = dPair * 4;
+  const maxStorage = storageCeiling(device);
+  const maxBuf = bufferCeiling(device);
+  const align = storageAlignment(device);
+  const maxGroups = maxDispatchWorkgroups(device);
   const allocator = options.allocator ?? new GpuBufferAllocator(device);
 
   const normed = layerNorm(input.sInputs, tokens, dInputs,
@@ -684,99 +986,149 @@ export async function esmfold2ConfidenceFold(device, input, weights, options = {
     normed, repCoordinates, pairBias: input.pairBias, pairBiasBuffer: input.pairBiasBuffer,
     fillPairBias: input.fillPairBias,
   }, weights, { allocator, keepOnDevice: true });
-  // 🔴 THE HEAD'S TWO PAIR-SIZED INPUTS ARE DEAD ONCE THE PAIR INIT HAS BEEN
-  // SUBMITTED: the blocks run on its output. Handing them back here rather than
-  // after the head takes 2 x tokens^2 x 256 floats off the fold's peak, which is
-  // this head's block stack - 492 MiB at 502 tokens. Submitted work keeps what
-  // it binds.
-  input.releaseInputs?.();
-
-  // 🔴 PAIR INIT -> BLOCKS -> READOUTS ON THE DEVICE. Each stage handed the
-  // next a host array: the initial pair read back, copied and uploaded to the
-  // blocks, their output read back and copied, the residual added on the host,
-  // and the sum uploaded to the readouts - ~0.9 s of a ~1.5 s head at 255
-  // tokens, around ~0.1 s of block arithmetic. The same kernels and the same
-  // f32 add, now on the device.
-  const pairMask = new Float32Array(tokens * tokens);
-  for (let i = 0; i < tokens; i += 1) {
-    for (let j = 0; j < tokens; j += 1) {
-      pairMask[i * tokens + j] = input.tokenMask[i] * input.tokenMask[j];
-    }
-  }
-  const elements = tokens * tokens * dPair;
-  // See confidence.js: their line adds the stack's input a second
-  // time - `pair = pair + folding_trunk(pair)` - so the blocks run on a COPY
-  // of the initial pair and the initial pair is added back. Where the card is
-  // tight the copy is the one on the host, read back once and added back a chunk
-  // of rows at a time, and the blocks run in place.
-  const initialSpill = input.spillInitial !== true ? undefined
-    : await spillToHost(device, allocator, initial, elements * 4, "ef2-conf.init");
-  if (initialSpill !== undefined) await settleReleasedMemory(device);
-  const stackPair = initialSpill !== undefined ? initial
-    : allocator.allocate("ef2-conf.stack-pair", elements * 4,
-                         GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST);
+  let stackPair = initial;
   let readouts;
   try {
+    // 🔴 THE HEAD'S TWO PAIR-SIZED INPUTS ARE DEAD ONCE THE PAIR INIT HAS BEEN
+    // SUBMITTED: the blocks run on its output. Handing them back here rather than
+    // after the head takes 2 x tokens^2 x 256 floats off the fold's peak, which is
+    // this head's block stack - 492 MiB at 502 tokens. Submitted work keeps what
+    // it binds.
+    input.releaseInputs?.();
+
+    // 🔴 PAIR INIT -> BLOCKS -> READOUTS ON THE DEVICE. Each stage handed the
+    // next a host array: the initial pair read back, copied and uploaded to the
+    // blocks, their output read back and copied, the residual added on the host,
+    // and the sum uploaded to the readouts - ~0.9 s of a ~1.5 s head at 255
+    // tokens, around ~0.1 s of block arithmetic. The same kernels and the same
+    // f32 add, now on the device.
+    const pairMask = new Float32Array(pairs);
+    for (let i = 0; i < tokens; i += 1) {
+      for (let j = 0; j < tokens; j += 1) {
+        pairMask[i * tokens + j] = input.tokenMask[i] * input.tokenMask[j];
+      }
+    }
+    const elements = pairs * dPair;
+    const initSegmentRows = initial.segmentRows ?? pairs;
+    // See confidence.js: their line adds the stack's input a second
+    // time - `pair = pair + folding_trunk(pair)` - so the blocks run on a COPY
+    // of the initial pair and the initial pair is added back. Where the card is
+    // tight the copy is the one on the host, read back once and added back a chunk
+    // of rows at a time, and the blocks run in place.
+    const segBytes = initSegmentRows * pairRowBytes;
+    const maxPieceBytes = Math.floor(Math.min(SPILL_PIECE_BYTES, maxBuf, segBytes) / 4) * 4;
+    let spillPieceBytes = maxPieceBytes;
+    if (initial.segments !== undefined && segBytes % spillPieceBytes !== 0) {
+      let pieceRows = Math.min(initSegmentRows, Math.floor(maxPieceBytes / pairRowBytes));
+      while (pieceRows > 1 && initSegmentRows % pieceRows !== 0) pieceRows -= 1;
+      if (pieceRows >= 1) spillPieceBytes = pieceRows * pairRowBytes;
+    }
+    const initialSpill = input.spillInitial !== true ? undefined
+      : await spillToHost(device, allocator, initial, elements * 4, "ef2-conf.init", spillPieceBytes);
+    if (initialSpill !== undefined) await settleReleasedMemory(device);
     if (initialSpill === undefined) {
-      const copy = device.createCommandEncoder({ label: "ef2-conf.stack-copy" });
-      copy.copyBufferToBuffer(initial.buffer, 0, stackPair.buffer, 0, elements * 4);
-      device.queue.submit([copy.finish()]);
+      stackPair = allocatePairSized(allocator, "ef2-conf.stack-pair", pairs, pairRowBytes,
+                                    GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST,
+                                    initSegmentRows);
+      await submitChecked(device, () => {
+        const copy = device.createCommandEncoder({ label: "ef2-conf.stack-copy" });
+        if (initial.segments === undefined) {
+          copy.copyBufferToBuffer(initial.buffer, 0, stackPair.buffer, 0, elements * 4);
+        } else {
+          for (let index = 0; index < initial.segments.length; index += 1) {
+            copy.copyBufferToBuffer(
+              initial.segments[index].buffer, 0,
+              stackPair.segments[index].buffer, 0, initial.segments[index].byteLength,
+            );
+          }
+        }
+        return [copy.finish()];
+      });
     }
     await new Esmfold2TrunkGpu(device, { allocator, sequentialTriangle: true }).run(
       { buffer: stackPair, pairMask }, weights.blocks,
       { n: tokens, channels: dPair, readback: false, ...input.trunk });
-    device.pushErrorScope("validation");
+    const stackSegRows = stackPair.segmentRows ?? pairs;
+    const alignPairRows = align / gcd(align, pairRowBytes);
+    const add = await pipelineCacheForDevice(device).get("ef2-conf-add", createAddShader(elements));
     if (initialSpill === undefined) {
-      const add = await pipelineCacheForDevice(device).get(`ef2-conf-add:${elements}`,
-                                                           createAddShader(elements));
-      const encoder = device.createCommandEncoder({ label: "ef2-conf.residual" });
-      const pass = encoder.beginComputePass({ label: "ef2-conf.residual" });
-      pass.setPipeline(add);
-      pass.setBindGroup(0, device.createBindGroup({
-        layout: add.getBindGroupLayout(0),
-        entries: [stackPair, initial].map((allocation, binding) => ({
-          binding, resource: { buffer: allocation.buffer } })),
-      }));
-      const groups = Math.ceil(elements / 64);
-      pass.dispatchWorkgroups(Math.min(groups, GRID_WIDTH), Math.ceil(groups / GRID_WIDTH));
-      pass.end();
-      device.queue.submit([encoder.finish()]);
-    } else {
-      const chunkRows = Math.min(CONFIDENCE_CHUNK, tokens * tokens);
-      const held = allocator.allocate("ef2-conf.initial-chunk", chunkRows * dPair * 4,
-                                      GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST);
-      try {
-        for (let start = 0; start < tokens * tokens; start += chunkRows) {
-          const rows = Math.min(chunkRows, tokens * tokens - start);
-          // eslint-disable-next-line no-await-in-loop
-          const add = await pipelineCacheForDevice(device).get(`ef2-conf-add:${rows * dPair}`,
-                                                               createAddShader(rows * dPair));
-          initialSpill.writeTo(device, held.buffer, 0, start * dPair * 4, rows * dPair * 4);
+      let addChunkRows = Math.min(
+        pairs,
+        stackSegRows,
+        Math.floor(maxStorage / pairRowBytes),
+        Math.floor((maxGroups * 64) / dPair),
+      );
+      if (addChunkRows < pairs && addChunkRows >= alignPairRows) {
+        addChunkRows = Math.floor(addChunkRows / alignPairRows) * alignPairRows;
+      }
+      if (addChunkRows < 1 || (addChunkRows < pairs && addChunkRows % alignPairRows !== 0)) {
+        throw new RangeError(`ef2 confidence residual: cannot align chunk rows to ${align} bytes under device limits`);
+      }
+      for (let start = 0; start < pairs;) {
+        const segEnd = (Math.floor(start / stackSegRows) + 1) * stackSegRows;
+        const rows = Math.min(addChunkRows, pairs - start, segEnd - start);
+        const byteCount = rows * pairRowBytes;
+        // eslint-disable-next-line no-await-in-loop
+        await submitChecked(device, () => {
           const encoder = device.createCommandEncoder({ label: "ef2-conf.residual" });
           const pass = encoder.beginComputePass({ label: "ef2-conf.residual" });
           pass.setPipeline(add);
-          pass.setBindGroup(0, device.createBindGroup({
-            layout: add.getBindGroupLayout(0),
-            entries: [
-              { binding: 0, resource: (({ buffer, byteOffset, byteSize }) => ({ buffer, offset: byteOffset, size: byteSize }))(
-                rangeOf(stackPair, start * dPair * 4, rows * dPair * 4)) },
-              { binding: 1, resource: { buffer: held.buffer, offset: 0, size: rows * dPair * 4 } },
-            ],
-          }));
-          const groups = Math.ceil(rows * dPair / 64);
-          pass.dispatchWorkgroups(Math.min(groups, GRID_WIDTH), Math.ceil(groups / GRID_WIDTH));
+          pass.setBindGroup(0, bindBuffers(device, add, [
+            rangeOf(stackPair, start * pairRowBytes, byteCount),
+            rangeOf(initial, start * pairRowBytes, byteCount),
+          ]));
+          pass.dispatchWorkgroups(...dispatchGrid(Math.ceil(rows * dPair / 64)));
           pass.end();
-          device.queue.submit([encoder.finish()]);
+          return [encoder.finish()];
+        });
+        start += rows;
+      }
+    } else {
+      let chunkRows = Math.min(
+        CONFIDENCE_CHUNK,
+        pairs,
+        stackSegRows,
+        Math.floor(maxStorage / pairRowBytes),
+        Math.floor((maxGroups * 64) / dPair),
+      );
+      if (chunkRows < pairs && chunkRows >= alignPairRows) {
+        chunkRows = Math.floor(chunkRows / alignPairRows) * alignPairRows;
+      }
+      if (chunkRows < 1 || (chunkRows < pairs && chunkRows % alignPairRows !== 0)) {
+        throw new RangeError(`ef2 confidence residual: cannot align chunk rows to ${align} bytes under device limits`);
+      }
+      const held = allocator.allocate("ef2-conf.initial-chunk", chunkRows * pairRowBytes,
+                                      GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST);
+      try {
+        let chunkIndex = 0;
+        for (let start = 0; start < pairs;) {
+          const segEnd = (Math.floor(start / stackSegRows) + 1) * stackSegRows;
+          const rows = Math.min(chunkRows, pairs - start, segEnd - start);
+          const byteCount = rows * pairRowBytes;
+          initialSpill.writeTo(device, held.buffer, 0, start * pairRowBytes, byteCount);
           // eslint-disable-next-line no-await-in-loop
-          if ((start / chunkRows) % 16 === 15) await device.queue.onSubmittedWorkDone();
+          await submitChecked(device, () => {
+            const encoder = device.createCommandEncoder({ label: "ef2-conf.residual" });
+            const pass = encoder.beginComputePass({ label: "ef2-conf.residual" });
+            pass.setPipeline(add);
+            pass.setBindGroup(0, bindBuffers(device, add, [
+              rangeOf(stackPair, start * pairRowBytes, byteCount),
+              { buffer: held.buffer, byteOffset: 0, byteSize: byteCount },
+            ]));
+            pass.dispatchWorkgroups(...dispatchGrid(Math.ceil(rows * dPair / 64)));
+            pass.end();
+            return [encoder.finish()];
+          });
+          chunkIndex += 1;
+          // eslint-disable-next-line no-await-in-loop
+          if (chunkIndex % 16 === 0) await device.queue.onSubmittedWorkDone();
+          start += rows;
         }
         await device.queue.onSubmittedWorkDone();
       } finally {
         held.release();
       }
     }
-    const error = await device.popErrorScope();
-    if (error !== null) throw new Error(`WebGPU validation failed: ${error.message}`);
     readouts = await esmfold2ConfidenceReadouts(device, {
       tokens, pairAllocation: stackPair, tokenMask: input.tokenMask,
     }, weights, { allocator });
@@ -806,41 +1158,64 @@ export async function esmfold2ConfidenceFold(device, input, weights, options = {
   }
   const plddtLogits = await (async () => {
     const shader = await pipelineCacheForDevice(device).get(
-      `ef2-conf-plddt:${atoms}:${dSingle}:${bins}`,
-      createPlddtLogitsShader({ atoms, channels: dSingle, bins }));
-    const held = [
-      allocator.upload("ef2-conf.plddt-source", normedAtoms, storage()),
-      allocator.upload("ef2-conf.plddt-weight", weights.plddtWeight, storage()),
-      allocator.upload("ef2-conf.plddt-table", table, storage()),
-      allocator.allocate("ef2-conf.plddt-logits", atoms * bins * 4,
-                         storage() | GPUBufferUsage.COPY_SRC),
-      allocator.allocate("ef2-conf.plddt-readback", atoms * bins * 4,
-                         GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST),
-    ];
+      `ef2-conf-plddt:${dSingle}:${bins}`,
+      createPlddtLogitsShader({ channels: dSingle, bins }));
+    const atomChunk = Math.min(
+      atoms,
+      Math.floor(maxStorage / (dSingle * 4)),
+      Math.floor(Math.min(maxStorage, maxBuf) / (bins * 4)),
+      Math.floor(maxStorage / 4),
+      Math.floor((maxGroups * 64) / bins),
+    );
+    if (atomChunk < 1) {
+      throw new RangeError(`ef2 confidence pLDDT: a single atom row (${dSingle * 4} bytes) exceeds device limits`);
+    }
+    const held = [];
+    const keepPlddt = (a) => { held.push(a); return a; };
     try {
-      const [source, weight, tableBuffer, out, readback] = held;
-      device.pushErrorScope("validation");
-      const encoder = device.createCommandEncoder({ label: "ef2-conf.plddt" });
-      const pass = encoder.beginComputePass({ label: "ef2-conf.plddt" });
-      pass.setPipeline(shader);
-      pass.setBindGroup(0, device.createBindGroup({
-        layout: shader.getBindGroupLayout(0),
-        entries: [source, weight, tableBuffer, out].map((allocation, binding) => ({
-          binding, resource: { buffer: allocation.buffer } })),
-      }));
-      const groups = Math.ceil(atoms * bins / 64);
-      pass.dispatchWorkgroups(Math.min(groups, GRID_WIDTH), Math.ceil(groups / GRID_WIDTH));
-      pass.end();
-      encoder.copyBufferToBuffer(out.buffer, 0, readback.buffer, 0, atoms * bins * 4);
-      device.queue.submit([encoder.finish()]);
-      const error = await device.popErrorScope();
-      if (error !== null) throw new Error(`WebGPU validation failed: ${error.message}`);
-      await readback.buffer.mapAsync(GPUMapMode.READ);
-      const copy = new Float32Array(readback.buffer.getMappedRange().slice(0));
-      readback.buffer.unmap();
-      return copy;
+      const source = keepPlddt(allocator.allocate("ef2-conf.plddt-source", atomChunk * dSingle * 4,
+                                                  storage() | GPUBufferUsage.COPY_DST));
+      const weight = keepPlddt(allocator.upload("ef2-conf.plddt-weight", weights.plddtWeight, storage()));
+      const tableBuffer = keepPlddt(allocator.allocate("ef2-conf.plddt-table", atomChunk * 4,
+                                                       storage() | GPUBufferUsage.COPY_DST));
+      const out = keepPlddt(allocator.allocate("ef2-conf.plddt-logits", atomChunk * bins * 4,
+                                               storage() | GPUBufferUsage.COPY_SRC));
+      const readback = keepPlddt(allocator.allocate("ef2-conf.plddt-readback", atomChunk * bins * 4,
+                                                    GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST));
+      const plddtChunk = keepPlddt(allocator.allocate("ef2-conf.plddt-chunk", 16,
+                                                      GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST));
+      const result = new Float32Array(atoms * bins);
+      for (let start = 0; start < atoms; start += atomChunk) {
+        const count = Math.min(atomChunk, atoms - start);
+        const byteCount = count * bins * 4;
+        device.queue.writeBuffer(
+          source.buffer, 0,
+          normedAtoms.buffer, normedAtoms.byteOffset + start * dSingle * 4, count * dSingle * 4,
+        );
+        device.queue.writeBuffer(
+          tableBuffer.buffer, 0,
+          table.buffer, table.byteOffset + start * 4, count * 4,
+        );
+        device.queue.writeBuffer(plddtChunk.buffer, 0, Uint32Array.of(count, 0, 0, 0));
+        // eslint-disable-next-line no-await-in-loop
+        await submitChecked(device, () => {
+          const encoder = device.createCommandEncoder({ label: "ef2-conf.plddt" });
+          const pass = encoder.beginComputePass({ label: "ef2-conf.plddt" });
+          pass.setPipeline(shader);
+          pass.setBindGroup(0, bindBuffers(device, shader, [source, weight, tableBuffer, out, plddtChunk]));
+          pass.dispatchWorkgroups(...dispatchGrid(Math.ceil(count * bins / 64)));
+          pass.end();
+          encoder.copyBufferToBuffer(out.buffer, 0, readback.buffer, 0, byteCount);
+          return [encoder.finish()];
+        });
+        // eslint-disable-next-line no-await-in-loop
+        await readback.buffer.mapAsync(GPUMapMode.READ, 0, byteCount);
+        result.set(new Float32Array(readback.buffer.getMappedRange(0, byteCount)), start * bins);
+        readback.buffer.unmap();
+      }
+      return result;
     } finally {
-      for (const allocation of held) allocation.release();
+      for (let index = held.length - 1; index >= 0; index -= 1) held[index].release();
     }
   })();
   const plddtPerAtom = categoricalMean(plddtLogits, atoms, bins, 0, 1);
