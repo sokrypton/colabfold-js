@@ -133,8 +133,12 @@ const constraintDistance = (text) => {
   const at = text.lastIndexOf("@");
   if (at < 0) return { body: text, maxDistance: DEFAULT_CONSTRAINT_DISTANCE };
   const value = Number(text.slice(at + 1).trim());
-  return Number.isFinite(value) && value > 0 ? { body: text.slice(0, at), maxDistance: value } : null;
+  return constraintDistanceOk(value) ? { body: text.slice(0, at), maxDistance: value } : null;
 };
+/** A bound is written as float32: past float32's largest (or not finite) it becomes inf and restrains nothing, so it is
+ * refused (colabfold-jax #77; colabfold-cpp constraints.h constraintDistanceOk). */
+export const MAX_CONSTRAINT_DISTANCE = 3.4028234663852886e38;
+export const constraintDistanceOk = (d) => typeof d === "number" && Number.isFinite(d) && d > 0 && d <= MAX_CONSTRAINT_DISTANCE;
 /** A constraint row's distance when it names none: boltz's own pocket default. */
 export const DEFAULT_CONSTRAINT_DISTANCE = 6;
 

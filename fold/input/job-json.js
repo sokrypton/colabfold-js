@@ -48,7 +48,7 @@
  * error names the field, because "unsupported job" sends the reader looking.
  */
 import { parseSmiles } from "../../shared/chem/smiles.js";
-import { CONSTRAINT_TYPES, NUCLEIC_TYPES, bondSeparator, entitiesProblem, parseBond, parseCrosslink, parsePocket, parseContact }
+import { CONSTRAINT_TYPES, NUCLEIC_TYPES, bondSeparator, constraintDistanceOk, entitiesProblem, parseBond, parseCrosslink, parsePocket, parseContact }
   from "./entities.js";
 import { crosslinker } from "../../shared/chem/crosslinkers.js";
 import { userCcdCodes } from "../../shared/af3/featurise/ccd-component.js";
@@ -985,7 +985,7 @@ export function jobFromJson(text) {
     checkKeys(body, kind[0] === "pocket" ? ["binder", "contacts", "maxDistance", "force"]
       : ["token1", "token2", "maxDistance", "force"], where);
     const d = body.maxDistance;
-    if (typeof d !== "number" || !(d > 0)) refuse(`${where}: maxDistance must be a positive number of Angstrom`);
+    if (!constraintDistanceOk(d)) refuse(`${where}: maxDistance must be a finite positive number of Angstrom a float32 holds`);
     if (body.force === true) {
       refuse(`${where}: force (steering the sampler toward the constraint) is not implemented here`);
     }

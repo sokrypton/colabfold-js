@@ -68,6 +68,20 @@ describe("constraints in a job", () => {
     raw.constraints[0].contact.force = true;
     expect(() => jobFromJson(JSON.stringify(raw))).toThrow(/force/);
   });
+  it("refuses a bound float32 cannot hold, which became inf and restrained nothing (colabfold-jax #77)", () => {
+    for (const bad of [1e39, 1e308, -1, 0]) {
+      const raw = JSON.parse(fixture("constraints/contact.json"));
+      raw.constraints[0].contact.maxDistance = bad;
+      expect(() => jobFromJson(JSON.stringify(raw))).toThrow(/finite positive number of Angstrom a float32 holds/);
+      expect(() => applyConstraints({}, [{ kind: "contact", maxDistance: bad }], "boltz2"))
+        .toThrow(/finite positive number of Angstrom a float32 holds/);
+    }
+    expect(() => jobFromJson('{"name":"c","dialect":"alphafold3","version":4,"modelSeeds":[1],"sequences":[{"protein":{"id":"A","sequence":"MK"}},'
+      + '{"protein":{"id":"B","sequence":"GS"}}],"constraints":[{"contact":{"token1":["A",1],"token2":["B",1],"maxDistance":1e999}}]}'))
+      .toThrow(/finite positive number of Angstrom a float32 holds/);
+    expect(parseContact("A10 - B44 @ 1e39")).toBe(null);
+    expect(parseContact("A10 - B44 @ 3.4028234663852886e38").maxDistance).toBe(3.4028234663852886e38);
+  });
   it("is refused by a model trained on neither", () => {
     expect(() => applyConstraints({}, [{ kind: "contact", maxDistance: 8 }], null, "protenix2")).toThrow(/not trained/);
   });

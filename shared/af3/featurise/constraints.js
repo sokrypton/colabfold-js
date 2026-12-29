@@ -69,8 +69,9 @@ function boltzTokens(tokens, batch, end, where) {
 
 function checkCommon(constraint, where) {
   const d = constraint.maxDistance;
-  if (typeof d !== "number" || !(d > 0)) {
-    throw new Error(`${where}: maxDistance must be a positive number of Angstrom`);
+  // (written as float32: past its largest, or not finite, a bound becomes inf - colabfold-cpp constraints.h)
+  if (typeof d !== "number" || !Number.isFinite(d) || !(d > 0) || d > 3.4028234663852886e38) {
+    throw new Error(`${where}: maxDistance must be a finite positive number of Angstrom a float32 holds`);
   }
   if (constraint.force === true) {
     throw new Error(`${where}: force (steering the sampler toward the constraint) is not implemented;`
