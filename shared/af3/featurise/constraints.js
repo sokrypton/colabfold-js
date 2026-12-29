@@ -24,24 +24,23 @@ export const CONSTRAINT_FAMILIES = Object.freeze({ boltz2: "boltz2", chai1: "cha
 
 const PROTEIN_LETTERS = "ARNDCQEGHILKMFPSTWYVX";
 
-/** Per token: [asym (0-based), residue, Set of atom names]; asym -1 for padding. */
+/**
+ * Per token: [asym (0-based), residue, exact ligand atom ID or ""]; asym -1 for padding. A ligand token is named by
+ * the full CCD atom ID its span records (af3-any-model model_features.py reads the layout's): decoding the four model
+ * characters collapses distinct IDs - lower case, and names past four characters (colabfold-cpp bc6eee3).
+ */
 function constraintTokens(batch) {
   const tokens = batch.asymId.length;
   const dense = batch.refMask.length / tokens;
+  const ligandAtom = new Array(tokens).fill("");
+  for (const span of batch.ligandSpans ?? []) {
+    (span.atomNames ?? []).forEach((name, k) => { ligandAtom[span.from + k] = name; });
+  }
   const out = [];
   for (let t = 0; t < tokens; t += 1) {
-    const names = new Set();
-    for (let slot = 0; slot < dense; slot += 1) {
-      const flat = t * dense + slot;
-      if (batch.refMask[flat] === 0) continue;
-      let name = "";
-      for (let c = 0; c < 4; c += 1) {
-        const v = batch.refAtomNameChars[flat * 4 + c];
-        if (v > 0 && v < 64) name += String.fromCharCode(v + 32);
-      }
-      names.add(name.trim());
-    }
-    out.push([names.size === 0 ? -1 : batch.asymId[t] - 1, batch.residueIndex[t], names]);
+    let live = false;
+    for (let slot = 0; slot < dense && !live; slot += 1) live = batch.refMask[t * dense + slot] !== 0;
+    out.push([live ? batch.asymId[t] - 1 : -1, batch.residueIndex[t], ligandAtom[t]]);
   }
   return out;
 }
@@ -58,10 +57,13 @@ function boltzTokens(tokens, batch, end, where) {
     throw new Error(`${where} ${describe(end)}: boltz2 conditions polymer residues, not atoms`);
   }
   const hit = [];
-  tokens.forEach(([asym, residue, names], t) => {
-    if (asym === end.asym && residue === end.residue && (!ligand || names.has(end.atom))) hit.push(t);
+  tokens.forEach(([asym, residue, atom], t) => {
+    if (asym === end.asym && residue === end.residue && (!ligand || atom === end.atom)) hit.push(t);
   });
   if (hit.length === 0) throw new Error(`${where} ${describe(end)} names no token of the input`);
+  if (ligand && hit.length > 1) {
+    throw new Error(`${where} ${describe(end)}: ambiguous ligand atom matches multiple tokens`);
+  }
   return hit;
 }
 

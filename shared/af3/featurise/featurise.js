@@ -1101,7 +1101,11 @@ export function featuriseProtein(sequence, options = {}) {
       // (`fromUser`: a component the job's userCCD defines keeps its own conformer - the caller marks it, colabfold-cpp af4b0f6)
       const fromUser = ligand.fromUser === true || part.fromUser === true ? { fromUser: true } : {};
       if (oneToken) { ligandSpans.push({ from: ligandToken, count: 1, code: part.code, bonds: [], ...fromUser }); break; }
+      // (`atomNames`: each atomised token's exact CCD atom ID - the four model characters can collapse two of them, so
+      // a constraint naming a ligand atom reads these; colabfold-cpp bc6eee3. Never a model feature - strings are not
+      // exported - and a one-token ligand has none, as cpp's span carries an empty list that is not written either)
       ligandSpans.push({ from: ligandToken + part.from, count: part.count, code: part.code,
+                         atomNames: ligand.atoms.slice(part.from, part.from + part.count).map((atom) => atom.name),
                          bonds: ligand.bonds
                            .filter((b) => b.from >= part.from && b.from < part.from + part.count)
                            .map((b) => ({ ...b, from: b.from - part.from, to: b.to - part.from })), ...fromUser });

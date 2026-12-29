@@ -108,7 +108,7 @@ export function parseBond(value) {
     const match = /^\s*([A-Za-z]+)\s*(\d+)\s*(?::\s*([A-Za-z0-9']+)\s*)?$/.exec(side);
     if (match === null) return null;
     return { chain: match[1].toUpperCase(), residue: Number(match[2]),
-             atom: match[3] === undefined ? null : match[3].toUpperCase() };
+             atom: match[3] === undefined ? null : match[3] };   // (an atom ID is case-sensitive: Cl1 is not CL1)
   };
   const from = end(sides[0]);
   const to = end(sides[1]);
@@ -126,7 +126,7 @@ const constraintEnd = (text) => {
   const match = CONSTRAINT_END.exec(text);
   if (match === null) return null;
   return { chain: match[1].toUpperCase(), residue: Number(match[2]),
-           atom: match[3] === undefined ? null : match[3].toUpperCase() };
+           atom: match[3] === undefined ? null : match[3] };   // (an atom ID is case-sensitive: Cl1 is not CL1)
 };
 /** The `@ 6` that ends a constraint row: its distance in Angstrom, 6 when absent. */
 const constraintDistance = (text) => {
