@@ -36,7 +36,6 @@
  * conformer is an UNSEEDED ETKDG in the vendor, a random draw: here it is shared/chem's, each atom placed on its
  * SMILES atom.
  */
-import { cyclicPeriods } from "../af3/featurise/cyclic.js";
 import { loopOf, ELEMENT_SYMBOLS } from "../af3/featurise/ccd-component.js";
 import { STANDARD_COMPONENTS } from "../af3/featurise/standard-components.js";
 import { CROSSLINKER_COMPONENTS, DIAZIRINE_ATOMS, NHS_ATOMS, crosslinker } from "../chem/crosslinkers.js";
@@ -358,10 +357,19 @@ export function featuriseBioemu2(job, options = {}) {
   });
 
   // declared covalent bonds (System.bonds -> _add_extra_covalent_bonds); a coordination bond is resolved as one is, and
-  // refused in the same words, then left out of the features
+  // refused in the same words, then left out of the features; a cyclic chain's ring bond is one more covalent one
+  // (bioemu2RingBonds)
   const keyIndex = new Map(atomKeys.map((k, i) => [k.join("\u0000"), i]));
-  for (const [list, kept] of [[bonds, true], [job.coordinationBonds ?? [], false]]) {
+  const rings = bioemu2RingBonds(job);
+  for (const [list, kept] of [[bonds, true], [job.coordinationBonds ?? [], false], [rings, true]]) {
     for (const [first, second] of list) {
+      if (list === rings) {
+        for (const [id, residue, atom] of [first, second]) {
+          if (!keyIndex.has([id, residue, atom].join("\u0000"))) {
+            throw new Error(`BioEmu2: cyclic chain ${id}: residue ${residue} has no ${atom} atom to close its ring on`);
+          }
+        }
+      }
       const a = keyIndex.get(first.join("\u0000"));
       const b = keyIndex.get(second.join("\u0000"));
       if (a === undefined || b === undefined) {
@@ -386,11 +394,6 @@ export function featuriseBioemu2(job, options = {}) {
     asym_id: Int32Array.from(tok.asym),
     entity_id: Int32Array.from(tok.entity),
     sym_id: Int32Array.from(tok.sym),
-    // a cyclic chain: each of its tokens its residue count, read by the trunk's relative encoding (bioemu2.py _relpos)
-    ...(() => {
-      const period = cyclicPeriods(tok.asym, Array.from(centre, (c) => atoms.residue[c]), chainOrder.map((c) => c.cyclic === true));
-      return period === null ? {} : { cyclic_period: period };
-    })(),
     token_center_atom_index: centre,
     token_pad_mask: new Int32Array(T).fill(1),
     token_bonds: tokenBonds,
@@ -699,7 +702,26 @@ function contactFeatures(contacts, chainInfo, residueOfAtom, tokenOfAtom, atomNa
  * and the structure's LINK records state, though the features read only the covalent ones (bioemu2_export.h's twin).
  */
 export function bioemu2DeclaredBonds(job) {
-  return [...(job?.bondedAtomPairs ?? []), ...(job?.coordinationBonds ?? [])];
+  return [...(job?.bondedAtomPairs ?? []), ...(job?.coordinationBonds ?? []), ...bioemu2RingBonds(job ?? {})];
+}
+
+/**
+ * The head-to-tail bond of each cyclic chain, as a declared bond (colabfold-jax bioemu2_features.ring_bonds,
+ * colabfold-cpp ringBonds): the last residue's C to the first's N, O3' to P for a nucleic acid. BioEmu2 is told of a
+ * ring by this bond alone, a token bond as any declared covalent link is (the vendor's System.bonds), its residue
+ * offsets unwrapped: wrapping the trunk's relative position instead (AF3's cyclic_period) held the termini 2.8 A apart
+ * on every sample and target measured, and told of the bond the same rings close.
+ */
+export function bioemu2RingBonds(job) {
+  const out = [];
+  for (const c of job.chains ?? []) {
+    if (c.cyclic !== true) continue;
+    const n = c.sequence.length;
+    if (n < 2) throw new Error(`BioEmu2: cyclic chain ${c.id} has one residue; a ring needs two`);
+    const protein = c.kind === "protein";
+    out.push([[c.id, n, protein ? "C" : "O3'"], [c.id, 1, protein ? "N" : "P"]]);
+  }
+  return out;
 }
 
 export function bioemu2JobFromAf3Json(json, { a3mGiven = false, pairedA3mGiven = false } = {}) {

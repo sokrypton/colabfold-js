@@ -29,7 +29,6 @@
 import { ONE_TARGET, PRELUDE, memoSource } from "../runtime/execution.js";
 import { BIOEMU2 } from "../../shared/bioemu2/weights.js";
 import { linearRows } from "../../cpu/bioemu2/host.js";
-import { glslWithCyclic, hasCyclic } from "../../shared/af3/featurise/cyclic.js";
 
 /** @typedef {import("../runtime/storage.js").Tensor} Tensor */
 
@@ -161,15 +160,11 @@ void main() {
 export function relativeEncoding(execution, call) {
   const { features: f, tokens, tables } = call;
   const identity = execution.upload(tokenIdentity(f, tokens), "bioemu2.identity");
-  // a head-to-tail cyclic chain (the featuriser's cyclic_period): its residue offset wraps, read from its own lane
-  const cyclic = hasCyclic(f.cyclic_period);
-  const period = cyclic ? execution.upload(Float32Array.from(f.cyclic_period), "bioemu2.cyclic-period") : null;
   const out = execution.allocate(tokens * tokens * 256, "bioemu2.relative");
   execution.dispatch({
-    source: relativeSource(tokens, cyclic),
+    source: relativeSource(tokens),
     output: out,
     inputs: {
-      ...(cyclic ? { periodTex: period } : {}),
       identityTex: identity,
       resTex: tables.relPos,
       tokTex: tables.relToken,
@@ -179,7 +174,6 @@ export function relativeEncoding(execution, call) {
     label: `bioemu2.relative:${tokens}`,
   });
   execution.release(identity);
-  if (period !== null) execution.release(period);
   return out;
 }
 
@@ -370,11 +364,6 @@ export function sequenceEmbedder(execution, call) {
 }
 
 // Every builder above, memoised on its arguments (`memoSource` in webgl/runtime/execution.js).
-// (cyclic: only a fold with a cyclic chain compiles the wrapping kernel; every other keeps its exact source)
-export const relativeSource = memoSource((tokens, cyclic = false) => (cyclic
-  ? glslWithCyclic(relativeSourceUncached(tokens), {
-    anchor: "int clipBin(int value, int high) { return min(max(value, 0), high); }",
-    finds: ["resI - resJ"], period: "int(fetch1(periodTex, j))", periodFn: "uniform sampler2D periodTex;\n" })
-  : relativeSourceUncached(tokens)));
+export const relativeSource = memoSource(relativeSourceUncached);
 export const assembleSource = memoSource(assembleSourceUncached);
 export const msaInputSource = memoSource(msaInputSourceUncached);

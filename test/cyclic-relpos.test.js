@@ -9,7 +9,6 @@ import { relativePositionBins } from "../cpu/esmfold2/pair-features.js";
 import { relativeEncodingSource, tokenIdentity, identityIsCyclic } from "../webgl/af3/trunk/embedder.js";
 import { rawRelativeSource } from "../webgl/af3/diffusion/conditioning.js";
 import { relativeEncodingSource as ef2Relative } from "../webgl/esmfold2/pair-features.js";
-import { relativeSource as bioemu2Relative } from "../webgl/bioemu2/sequence.js";
 import { pairEmbedSource } from "../webgl/af2/evoformer/input-embedder.js";
 
 // The kernels' integer form (cyclic.js WRAP_WGSL / WRAP_GLSL), written out in JS with truncating division.
@@ -58,7 +57,6 @@ test("a fold with no cyclic chain compiles the same WebGL sources; a cyclic one 
     [relativeEncodingSource(9, 128), relativeEncodingSource(9, 128, true)],
     [rawRelativeSource(9, 139), rawRelativeSource(9, 139, true)],
     [ef2Relative(9, 128), ef2Relative(9, 128, true)],
-    [bioemu2Relative(9), bioemu2Relative(9, true)],
     [pairEmbedSource({ length: 9, targetChannels: 22, pairChannels: 128, chains: false }),
       pairEmbedSource({ length: 9, targetChannels: 22, pairChannels: 128, chains: false, cyclic: true })],
     [pairEmbedSource({ length: 9, targetChannels: 22, pairChannels: 128, chains: true }),
