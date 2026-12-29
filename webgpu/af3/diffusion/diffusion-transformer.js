@@ -1286,7 +1286,11 @@ ${kSplits > 1
 }`;
   })();
 
-  const attend = `${subgroups ? "enable subgroups;\nenable subgroup_size_control;\n" : ""}${common}
+  // Skip generating the scalar attend kernel when the register-flash path is
+  // active: its `var<workgroup> logits: array<f32, tokens>` (+ k_tile) grows
+  // with token count and would fail 16 KiB workgroup-storage validation for a
+  // pipeline that is never dispatched.
+  const attend = shape.flashAttend === true ? null : `${subgroups ? "enable subgroups;\nenable subgroup_size_control;\n" : ""}${common}
 @group(0) @binding(0) var<storage, read> q: array<f32>;
 @group(0) @binding(1) var<storage, read> k: array<f32>;
 @group(0) @binding(2) var<storage, read> v: array<f32>;
@@ -2846,8 +2850,19 @@ export class Af3DiffusionTransformerGpu {
       && this.device.features.has("subgroup-size-control")
       && info.subgroupMinSize === info.subgroupMaxSize;
     const samples = Math.max(1, weights.samples ?? 1);
+    // 🔴 THE TOKEN ATTENTION ON THE SHARED FLASH KERNEL (AF2's register flash, webgpu/kernels/attention.js):
+    // a key chunk staged once for 64 queries, where `attend` gives every (query, head) its own workgroup and
+    // re-reads all T keys and values for it - 10 GB a call at 262 tokens. The score scaled as `attend`
+    // scales it, the gate left to attention-output, one mask for every sample. Measured on the A100, 24
+    // blocks a call, with the ampere prior's g4v softmax (7936301): 68 tokens 1.11 -> 1.27 ms (ceil(T/64)
+    // x heads workgroups starve the card), 100 1.78 -> 1.57, 128 2.59 -> 1.79, 262 7.70 -> 3.25, 600
+    // 33.6 -> 8.17. So by default above 80 tokens; the knob forces either arm.
+    // Resolved before `shape` so the unused scalar `attend` shader is neither generated nor compiled
+    // when flash attention is active.
+    const flashTuning = weights.flashAttend ?? deviceTuning(this.device).diffusionFlashAttend;
+    const flashAttend = (flashTuning ?? tokens > 80) !== false && dimension % 4 === 0;
     const shape = { tokens, channels, condChannels, pairChannels, heads, dimension, samples,
-                    attendSubgroups, normSubgroups,
+                    attendSubgroups, normSubgroups, flashAttend,
                     normSplit: (weights.normSplit
                       ?? deviceTuning(this.device).diffusionNormSplit) === true,
                     subgroupSize: info.subgroupMaxSize ?? 32,
@@ -2880,15 +2895,6 @@ export class Af3DiffusionTransformerGpu {
                     // `txBlockOrder`.
                     upGate: txHasUpGate(weights.superBlocks?.[0]?.blocks?.[0]) };
     const sources = createDiffusionTransformerShaders(shape, sampleOffsets);
-    // 🔴 THE TOKEN ATTENTION ON THE SHARED FLASH KERNEL (AF2's register flash, webgpu/kernels/attention.js):
-    // a key chunk staged once for 64 queries, where `attend` gives every (query, head) its own workgroup and
-    // re-reads all T keys and values for it - 10 GB a call at 262 tokens. The score scaled as `attend`
-    // scales it, the gate left to attention-output, one mask for every sample. Measured on the A100, 24
-    // blocks a call, with the ampere prior's g4v softmax (7936301): 68 tokens 1.11 -> 1.27 ms (ceil(T/64)
-    // x heads workgroups starve the card), 100 1.78 -> 1.57, 128 2.59 -> 1.79, 262 7.70 -> 3.25, 600
-    // 33.6 -> 8.17. So by default above 80 tokens; the knob forces either arm.
-    const flashTuning = weights.flashAttend ?? deviceTuning(this.device).diffusionFlashAttend;
-    const flashAttend = (flashTuning ?? tokens > 80) !== false && dimension % 4 === 0;
     // 🔴 THE LANE COUNT IS PART OF THE KEY. It is baked into every one of these
     // sources as a workgroup size, so a cache that ignored it would hand a
     // later run the pipeline compiled for a different width.
