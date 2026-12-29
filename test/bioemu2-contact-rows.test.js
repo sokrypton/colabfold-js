@@ -8,8 +8,8 @@ import { readFileSync } from "node:fs";
 import { describe, it } from "./harness.js";
 import { expandEntities } from "../fold/input/entities.js";
 import { jobInputJson } from "../fold/input/job-json.js";
-import { bioemu2ContactsFromRows } from "../fold/bioemu2/model.js";
-import { parseContacts } from "../shared/bioemu2/featurise.js";
+import { bioemu2ContactsFromRows, bioemu2Features } from "../fold/bioemu2/model.js";
+import { CONTACT_CLASSES, parseContacts } from "../shared/bioemu2/featurise.js";
 
 const SEQ_6MRR = "GWSTELEKHREELKEFLKKEGITNVEIRIDNGRLEVRVEGGTERLKRFLEELRQKLEKKGYTVDIKIE";
 const contactsOf = (entities) => bioemu2ContactsFromRows(expandEntities(entities).constraints,
@@ -47,5 +47,59 @@ describe("BioEmu2's contacts from Contact rows", () => {
       { type: "protein", value: "GSHMKLE", copies: 1 },
       { type: "pocket", value: "B: A9, A12 @ 6", copies: 1 },
     ]), /not pockets/);
+  });
+
+  it("featurises a page Contact-row job end-to-end when contacts are passed (string or object)", async () => {
+    const entities = [
+      { type: "protein", value: SEQ_6MRR, copies: 1 },
+      { type: "contact", value: "A5 - A60 @ 8", copies: 1 },
+      { type: "contact", value: "A10:CA - A40 @ 12", copies: 1 },
+    ];
+    const jobJson = jobInputJson({ name: "t", seed: 1, entities });
+    const contacts = bioemu2ContactsFromRows(expandEntities(entities).constraints, jobJson);
+
+    const fromString = await bioemu2Features(jobJson, { contacts });
+    const T = fromString.tokens;
+    assert.equal(T, SEQ_6MRR.length);
+    const pair1 = 4 * T + 59;
+    const pair2 = 9 * T + 39;
+    assert.equal(fromString.features.contact_conditioning[pair1 * 5 + CONTACT_CLASSES.CONTACT], 1);
+    assert.equal(fromString.features.contact_threshold[pair1], 8);
+    assert.equal(fromString.features.contact_conditioning[pair2 * 5 + CONTACT_CLASSES.CONTACT], 1);
+    assert.equal(fromString.features.contact_threshold[pair2], 12);
+
+    const parsedJob = JSON.parse(jobJson);
+    const fromObject = await bioemu2Features(parsedJob, { contacts: JSON.stringify(contacts) });
+    assert.equal(fromObject.features.contact_threshold[pair1], 8);
+    assert.equal(parsedJob.constraints.length, 2);
+  });
+
+  it("still refuses job.constraints when contacts are not passed or empty", async () => {
+    const entities = [
+      { type: "protein", value: SEQ_6MRR, copies: 1 },
+      { type: "contact", value: "A5 - A60 @ 8", copies: 1 },
+    ];
+    const jobJson = jobInputJson({ name: "t", seed: 1, entities });
+    await assert.rejects(() => bioemu2Features(jobJson), /constraints are not read/);
+    await assert.rejects(() => bioemu2Features(jobJson, { contacts: null }), /constraints are not read/);
+    await assert.rejects(() => bioemu2Features(jobJson, { contacts: "" }), /constraints are not read/);
+    await assert.rejects(() => bioemu2Features(jobJson, { contacts: [] }), /constraints are not read/);
+  });
+
+  it("still refuses non-contact (pocket) constraints even when contacts are passed", async () => {
+    const entities = [
+      { type: "protein", value: SEQ_6MRR, copies: 1 },
+      { type: "protein", value: "GSHMKLE", copies: 1 },
+      { type: "contact", value: "A5 - B2 @ 8", copies: 1 },
+      { type: "pocket", value: "B: A9, A12 @ 6", copies: 1 },
+    ];
+    const jobJson = jobInputJson({ name: "t", seed: 1, entities });
+    const contacts = [{ token1: { asym_id: "A", res_id: 5 }, token2: { asym_id: "B", res_id: 2 }, max_distance: 8 }];
+    await assert.rejects(() => bioemu2Features(jobJson, { contacts }), /constraints are not read/);
+
+    const pocketOnlyJson = jobInputJson({
+      name: "t", seed: 1, entities: entities.filter((e) => e.type !== "contact"),
+    });
+    await assert.rejects(() => bioemu2Features(pocketOnlyJson, { contacts }), /constraints are not read/);
   });
 });

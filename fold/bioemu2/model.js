@@ -122,7 +122,21 @@ export function bioemu2ContactsFromRows(constraints, jobJson) {
  */
 export async function bioemu2Features(jobJson, { alignment = null, pairedAlignment = null, proteinChains = [],
                                                  mode = "structure", contacts = null, maxMsa = null, signal } = {}) {
-  const job = bioemu2JobFromAf3Json(typeof jobJson === "string" ? JSON.parse(jobJson) : jobJson);
+  const raw = typeof jobJson === "string" ? JSON.parse(jobJson) : jobJson;
+  const parsedContacts = contacts === null || contacts === undefined || contacts === "" ? null
+    : parseContacts(typeof contacts === "string" ? JSON.parse(contacts) : contacts);
+  // Contact rows are translated into `contacts` (bioemu2ContactsFromRows), while jobInputJson still records them in
+  // `constraints` for the archive. Drop `constraints` on a shallow copy only when non-empty `contacts` were supplied
+  // and every constraint in the job is a plain contact (not a pocket or force constraint), so non-contact or
+  // untranslated constraints are still refused by bioemu2JobFromAf3Json.
+  const onlyContactConstraints = Array.isArray(raw?.constraints) && raw.constraints.length > 0
+    && raw.constraints.every((entry) => entry !== null && typeof entry === "object" && !Array.isArray(entry)
+      && Object.keys(entry).length === 1 && Object.hasOwn(entry, "contact")
+      && entry.contact !== null && typeof entry.contact === "object" && !Array.isArray(entry.contact)
+      && entry.contact.force !== true);
+  const jobInput = parsedContacts !== null && parsedContacts.length > 0 && onlyContactConstraints
+    ? (({ constraints: _constraints, ...rest }) => rest)(raw) : raw;
+  const job = bioemu2JobFromAf3Json(jobInput);
   // each protein chain's slice of the merged alignment, by sequence (a homomer's copies share one)
   if (alignment !== null && proteinChains.length > 0) {
     const lengths = proteinChains.map((chain) => chain.length);
@@ -138,8 +152,6 @@ export async function bioemu2Features(jobJson, { alignment = null, pairedAlignme
       chain.pairedMsa = found.paired;
     }
   }
-  const parsedContacts = contacts === null || contacts === "" ? null
-    : parseContacts(typeof contacts === "string" ? JSON.parse(contacts) : contacts);
   const ccd = await fetchComponents(job, { signal });
   const templates = await smilesTemplates(job);
   return { job, ...featuriseBioemu2(job, { ccd, mode, contacts: parsedContacts, smilesTemplates: templates,
