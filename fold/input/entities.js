@@ -782,6 +782,7 @@ export function expandEntities(entities) {
   /** Which chains asked for an alignment. See the push below. */
   const chainMsa = [];
   const templates = [];
+  const proteinContexts = new Map();
   /** Which name each distinct SMILES was given; see `ligandName`. */
   const smilesCodes = new Map();
   // every chain's id as the job names it, in asym order: the polymers, then the ligands (chainIdsByAsym)
@@ -803,6 +804,7 @@ export function expandEntities(entities) {
             code: modification.code.trim().toUpperCase(),
           });
         }
+        if (entity.proteinContext !== undefined) proteinContexts.set(chains.length, entity.proteinContext);
         chainKinds.push(entity.type);
         // 🔴 PER CHAIN, IN CHAIN ORDER, like chainKinds above it. Whether a
         // protein gets an alignment is the entity's choice and the copies
@@ -948,6 +950,7 @@ export function expandEntities(entities) {
     ...(bonds.length === 0 ? {} : { bonds }),
     ...(coordinationBonds.length === 0 ? {} : { coordinationBonds }),
     ...(constraints.length === 0 ? {} : { constraints }),
+    ...(proteinContexts.size === 0 ? {} : { proteinContexts }),
     sequence: chains.join(":"),
   };
 }

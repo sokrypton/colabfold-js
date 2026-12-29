@@ -35,8 +35,37 @@ export const CHAI_ESM_LETTERS = Object.freeze({
   SMC: "C", SME: "M", SNC: "C", SNN: "N", TOX: "W", TPO: "T", TPQ: "Y", TRQ: "W", TRY: "W", TYS: "Y", YCM: "C",
 });
 const AF3_LETTERS = "ARNDCQEGHILKMFPSTWYV";
+const ESM_COMMON_LETTERS = "LAGVSERTIDPKQNFYMHWCX";
+const AMINO_ACIDS = Object.freeze({
+  ALA: "A", ARG: "R", ASN: "N", ASP: "D", CYS: "C", GLN: "Q", GLU: "E", GLY: "G",
+  HIS: "H", ILE: "I", LEU: "L", LYS: "K", MET: "M", PHE: "F", PRO: "P", SER: "S",
+  THR: "T", TRP: "W", TYR: "Y", VAL: "V",
+});
 
-export function esm2Inputs(batch) {
+function esmId(letter) {
+  const at = ESM_COMMON_LETTERS.indexOf(letter);
+  if (at < 0) throw new Error(`Invalid ESM letter "${letter}"`);
+  return 4 + at;
+}
+
+/**
+ * Append a full uncropped protein chain in place of a cropped one (twin of
+ * colabfold-cpp featurise/af3_extras.h appendEsmContext), leaving retained
+ * positions to the caller's normal token/PTM mapping.
+ */
+export function appendEsmContext(ids, proteinContexts, chain, retained, chai) {
+  const context = proteinContexts instanceof Map ? proteinContexts.get(chain) : proteinContexts?.[chain];
+  if (context === undefined) return null;
+  if (context.indices.length !== retained) throw new Error("proteinContext does not match protein rows");
+  for (const code of context.residues) {
+    if (Object.hasOwn(AMINO_ACIDS, code)) ids.push(esmId(AMINO_ACIDS[code]));
+    else if (chai && Object.hasOwn(CHAI_ESM_LETTERS, code)) ids.push(esmId(CHAI_ESM_LETTERS[code]));
+    else ids.push(24);
+  }
+  return context;
+}
+
+export function esm2Inputs(batch, proteinContexts = batch.proteinContexts) {
   const { aatype, residueOfToken, chainOfResidue, chainKinds } = batch;
   if (!aatype || !residueOfToken || !chainOfResidue || !chainKinds) {
     throw new Error("esm2Inputs needs a batch's aatype, residueOfToken, chainOfResidue and chainKinds");
@@ -60,9 +89,20 @@ export function esm2Inputs(batch) {
     for (let r = 0; r < chainOfResidue.length; r += 1) if (chainOfResidue[r] === chain) residues.push(r);
     if (residues.length === 0) continue;
     ids.push(BOS);
-    for (const r of residues) { ids.push(index.get(letterOf.get(r) ?? "X") ?? UNK); rowOfResidue.set(r, row++); }
+    const first = ids.length;
+    const context = appendEsmContext(ids, proteinContexts, chain, residues.length, true);
+    for (let i = 0; i < residues.length; i += 1) {
+      const r = residues[i];
+      const id = index.get(letterOf.get(r) ?? "X") ?? UNK;
+      const offset = context ? context.indices[i] : i;
+      if (context) ids[first + offset] = id;
+      else ids.push(id);
+      rowOfResidue.set(r, row + offset);
+    }
+    const chainLen = ids.length - first;
+    chainLengths.push(chainLen);
+    row += chainLen;
     ids.push(EOS);
-    chainLengths.push(residues.length);
   }
   const tokenRow = new Int32Array(tokens).fill(-1);
   for (let t = 0; t < tokens; t += 1) {
