@@ -54,7 +54,46 @@ export function canonicallyNamedLigand(component) {
   return { ...component, atoms: component.atoms.map((atom) => (atom.element === 1 ? atom : { ...atom, name: names[k++] })) };
 }
 
+/**
+ * A job's declared bonds with each endpoint on a canonically renamed SMILES ligand (canonicallyNamedLigand) moved to its
+ * new name. The job names a SMILES atom as AlphaFold 3 does - element and counter, C1, O1 - and the rename took those
+ * names away, so an endpoint was looked up under a name the ligand no longer has (colabfold-cpp af4b0f6,
+ * remapSmilesBondAtoms). `asym` counts the polymer chains, then the ligands.
+ *
+ * @param {object[]|undefined} bonds `{from, to}` endpoints `{asym, residue, atom}`
+ * @param {string} sequence the polymer chains, ':'-joined
+ * @param {object[]|undefined} ligands the components BEFORE the rename
+ */
+export function canonicalSmilesBonds(bonds, sequence, ligands) {
+  if (bonds === undefined || bonds === null || ligands === undefined) return bonds;
+  const renames = ligands.map((component) => {
+    const names = component?.canonicalNames;
+    if (!Array.isArray(names)) return null;
+    const rename = new Map();
+    let k = 0;
+    for (const atom of component.atoms) if (atom.element !== 1) rename.set(atom.name, names[k++]);
+    return rename;
+  });
+  if (renames.every((rename) => rename === null)) return bonds;
+  const polymers = sequence.split(":").filter((chain) => chain !== "").length;
+  const moved = (end) => {
+    const rename = typeof end?.atom === "string" && end.atom !== "" ? renames[end.asym - polymers] ?? null : null;
+    return rename !== null && rename.has(end.atom) ? { ...end, atom: rename.get(end.atom) } : end;
+  };
+  return bonds.map((bond) => ({ ...bond, from: moved(bond.from), to: moved(bond.to) }));
+}
+
 export function af3BatchFromA3m(sequence, alignment, options = {}) {
+  // (boltz2, intellifold2: a declared bond's SMILES endpoints renamed with the ligand's atoms - canonicalSmilesBonds,
+  // colabfold-cpp af4b0f6; a polymer end is never renamed, so the UNK rule below reads the same names)
+  if (options.canonicalSmilesNames === true && (options.bonds !== undefined || options.coordinationBonds !== undefined)) {
+    options = {
+      ...options,
+      ...(options.bonds === undefined ? {} : { bonds: canonicalSmilesBonds(options.bonds, sequence, options.ligands) }),
+      ...(options.coordinationBonds === undefined
+        ? {} : { coordinationBonds: canonicalSmilesBonds(options.coordinationBonds, sequence, options.ligands) }),
+    };
+  }
   // 🔴 OpenBind-0 (OpenFold3 v0.5.0) REFUSES a job whose own paired alignments are not one row-aligned block: each
   // distinct protein sequence's paired file is cut at 8,191 rows and all must then be one depth (create_paired_from_
   // precomputed raises; the sample is marked invalid and nothing folds). CASP17's 9yw4 carries 5,344 / 6,443 / 1 / 9,944

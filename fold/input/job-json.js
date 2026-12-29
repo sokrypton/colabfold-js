@@ -574,6 +574,11 @@ function readEntry(entry, index, state) {
     refuse(`${where}: no sequence`);
   }
   const modifications = [];
+  // (written as an object instead of a list, a string threw "is not iterable" and an object was not a job's refusal;
+  // colabfold-cpp job.h refuses it by name - 9b87a90)
+  if (body.modifications !== undefined && body.modifications !== null && !Array.isArray(body.modifications)) {
+    refuse(`${where}: modifications is not a list`);
+  }
   for (const modification of body.modifications ?? []) {
     // The open-source dialect names a base modification differently from a
     // protein one (modificationType / basePosition), so the field is read

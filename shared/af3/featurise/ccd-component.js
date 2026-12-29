@@ -324,7 +324,8 @@ export function ligandChain(components) {
   for (const component of components) {
     const from = atoms.length;
     residues.push({ code: component.code, from, count: component.atoms.length, glycan: component.glycan === true,
-                    graph: component.graph, type: component.type ?? "", oneLetter: component.oneLetter ?? null });
+                    graph: component.graph, type: component.type ?? "", oneLetter: component.oneLetter ?? null,
+                    ...(component.fromUser === true ? { fromUser: true } : {}) });
     atoms.push(...component.atoms);
     for (const bond of component.bonds) bonds.push({ ...bond, from: bond.from + from, to: bond.to + from });
   }

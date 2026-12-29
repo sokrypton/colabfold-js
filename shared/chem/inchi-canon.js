@@ -6533,21 +6533,24 @@ function hillTerms(atoms, numH) {
   const counts = new Map();
   for (const a of atoms) counts.set(a, (counts.get(a) ?? 0) + 1);
   const terms = [];
+  // (an H that is an ATOM - a component of hydrogen alone - counts with the implicit ones, one H term: colabfold-cpp
+  // af4b0f6)
+  const totalH = numH + (counts.get("H") ?? 0);
   const hasC = counts.has("C");
   if (hasC) {
     terms.push(["C", counts.get("C")]);
-    if (numH) terms.push(["H", numH]);
+    if (totalH) terms.push(["H", totalH]);
   }
-  const others = [...counts.keys()].filter((e) => e !== "C").sort((x, y) => (x < y ? -1 : x > y ? 1 : 0));
-  let hDone = hasC || !numH;
+  const others = [...counts.keys()].filter((e) => e !== "C" && e !== "H").sort((x, y) => (x < y ? -1 : x > y ? 1 : 0));
+  let hDone = hasC || !totalH;
   for (const e of others) {
     if (!hDone && "H" < e) {
-      terms.push(["H", numH]);
+      terms.push(["H", totalH]);
       hDone = true;
     }
     terms.push([e, counts.get(e)]);
   }
-  if (!hDone) terms.push(["H", numH]);
+  if (!hDone) terms.push(["H", totalH]);
   return terms.map(([e, n]) => [e === "C" ? "A" : e, n]);
 }
 

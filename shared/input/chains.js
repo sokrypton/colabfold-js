@@ -559,16 +559,21 @@ export function pairA3msBySpecies(a3mTexts, { anyLetter = false, pairable = unde
  * That species pairing written back into each chain's own A3Ms, for the pools that read row k of every chain as one
  * organism (Boltz-2, IntelliFold-2, RF3, Chai-1, the Protenix family); a hit with no partner joins its chain's unpaired
  * rows. Only for raw hit lists - AF3's own pipeline's pairedMsa: some row names two species, and the depths are unequal
- * (unless the pool refuses those, as Protenix's does) or at the pipeline's 50,000 cap. A row-aligned block such as
- * ColabFold's stays as given, and this returns null (colabfold-cpp fc7437d, msa.h rowAlignBySpecies).
+ * or at the pipeline's 50,000 cap. A row-aligned block such as ColabFold's stays as given, and this returns null
+ * (colabfold-cpp fc7437d, msa.h rowAlignBySpecies).
+ *
+ * 🔴 THE PROTENIX FAMILY IS NOT REFUSED FOR UNEQUAL DEPTHS ANY MORE (colabfold-cpp af4b0f6): genuine Protenix pairs a
+ * raw hit list by species itself (`pair_chains_by_species`) and reads the paired file as unpaired rows too, AHEAD of the
+ * unpaired file (`msa_pair_as_unpair`: `p_a3m + u_a3m`) - so with `prependUnpaired` a chain's unmatched hits go before
+ * its own unpairedMsa rather than after it, and a chain with none keeps its unpairedMsa as given.
  *
  * @param {number[][]} picked pairA3msBySpecies's rows
- * @param {boolean} refusesUnequal
+ * @param {boolean} prependUnpaired the unmatched hits ahead of the chain's unpairedMsa (the Protenix family)
  * @param {string[]} paired each chain's own pairedMsa ("" none)
  * @param {string[]} unpaired each chain's own unpairedMsa
  * @returns {?{paired: string[], unpaired: string[]}}
  */
-export function rowAlignBySpecies(picked, refusesUnequal, paired, unpaired) {
+export function rowAlignBySpecies(picked, prependUnpaired, paired, unpaired) {
   const PIPELINE_CAP = 50000;   // (AF3's data/pipeline.py: its UniProt search's max_sequences)
   const alignments = paired.map((text) => (text === "" ? null : parseA3m(text, { anyLetter: true })));
   const depths = new Set();
@@ -584,7 +589,7 @@ export function rowAlignBySpecies(picked, refusesUnequal, paired, unpaired) {
       mixed = speciesOf.get(row) !== species;
     }
   }
-  if (!mixed || (depths.size > 1 ? refusesUnequal : Math.min(...depths) < PIPELINE_CAP)) return null;
+  if (!mixed || (depths.size === 1 && Math.min(...depths) < PIPELINE_CAP)) return null;
   const outPaired = paired.slice(), outUnpaired = unpaired.slice();
   alignments.forEach((a, c) => {
     const depth = a === null ? 0 : a.descriptions.length;
@@ -597,8 +602,17 @@ export function rowAlignBySpecies(picked, refusesUnequal, paired, unpaired) {
       used.add(row[c]);
     }
     outPaired[c] = text;
+    let later = "";
+    if (prependUnpaired) {
+      let extra = false;
+      for (let row = 1; row < depth && !extra; row += 1) extra = !used.has(row);
+      if (!extra) return;
+      later = outUnpaired[c];
+      outUnpaired[c] = "";
+    }
     outUnpaired[c] += outUnpaired[c] === "" ? record(0) : "\n";
     for (let row = 1; row < depth; row += 1) if (!used.has(row)) outUnpaired[c] += record(row);
+    if (later !== "") outUnpaired[c] += (later[0] === "\n" ? "" : "\n") + later;
   });
   return { paired: outPaired, unpaired: outUnpaired };
 }
@@ -636,7 +650,7 @@ export function mergeJobAlignments(perChain, chains, chainKinds) {
   // one without (ColabFold's, row-aligned already) row by row
   const ownPaired = perChain.paired.map((t) => t ?? ""), ownUnpaired = perChain.unpaired.map((t) => t ?? "");
   // (and those hits written back row-aligned into each chain's own texts, for the pools that read them by position -
-  // per whether the pool refuses unequal depths: rowAlignBySpecies)
+  // the Protenix family's with the unmatched hits ahead of the unpairedMsa: rowAlignBySpecies)
   let bySpeciesRows = null;
   const paired = () => {
     if (!perChain.paired.some(Boolean)) return null;
@@ -646,8 +660,8 @@ export function mergeJobAlignments(perChain, chains, chainKinds) {
         { anyLetter, pairable: chainKinds.map((kind) => kind === "protein"), picked });
       if (bySpecies !== null) {
         bySpeciesRows = {
-          unequal: rowAlignBySpecies(picked, false, ownPaired, ownUnpaired),
-          equalOnly: rowAlignBySpecies(picked, true, ownPaired, ownUnpaired),
+          appended: rowAlignBySpecies(picked, false, ownPaired, ownUnpaired),
+          prepended: rowAlignBySpecies(picked, true, ownPaired, ownUnpaired),
         };
         return bySpecies;
       }

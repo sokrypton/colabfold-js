@@ -385,7 +385,10 @@ export function af3MsaFromA3m(alignment, options = {}) {
   // query or a paired row go (dedupeUnpairedAgainstPaired). Protenix's and OpenDDE's unpaired MSA carries their paired
   // rows by design (pairedIntoUnpaired) and is left as it is; genuine Protenix is what decides those.
   let pairedRows = options.pairing === false && options.protenixUnpairedMsa !== true ? null : paired;
-  const resolved = options.pairing === true && unpaired !== null && options.protenixUnpairedMsa !== true;
+  // (...but an alignment of the query alone gives applyProtenixMsa nothing to rebuild, so its second copy of the query
+  // goes here too - ByteDance's featuriser keeps one row, as for a job with no alignment; colabfold-cpp 32cde90)
+  const queryOnly = unpaired !== null && unpaired.depth === 1 && (pairedRows === null || pairedRows.depth <= 1);
+  const resolved = options.pairing === true && unpaired !== null && (options.protenixUnpairedMsa !== true || queryOnly);
   if (resolved && pairedRows !== null) pairedRows = pairedByHits(pairedRows, options.chainOfColumn);
   if (resolved) {
     const keyOf = (aligned, from, to) => {

@@ -231,6 +231,10 @@ export function rdkitViewOfGraph(graph, presetTags = null) {
     const closures = entries.filter((e) => typeof e === "number" && graph.bonds[e].ring).length;
     const unsaturated = entries.some((e) => typeof e === "number"
       && (graph.bonds[e].order > 1 || graph.bonds[e].aromatic));
+    // (a secondary phosphine or arsine has two bonds in the permutation, and a bracket H that writtenNeighbourOrder put
+    // BETWEEN them is one spurious swap against RDKit's H-last; a leading H costs two, and an explicit [H] keeps its
+    // written place - colabfold-cpp af4b0f6)
+    if (degree === 2 && bracketHs === 1 && (atom.element === 15 || atom.element === 33) && written[1] === "H") swaps += 1;
     if (degree === 3 && bracketHs !== 1 && closures === 1 && !unsaturated) swaps += 1;
     let tag = atom.chirality === "@" ? CHI_CCW : CHI_CW;
     if (swaps % 2) tag = tag === CHI_CCW ? CHI_CW : CHI_CCW;

@@ -29,7 +29,7 @@ import {
 } from "../../shared/af3/featurise/template-input.js";
 import { ONE_LETTER } from "../../webgpu/af3/fold.js";
 import { BACKBONE_SLOTS, NUM_DENSE, slotOf } from "../../shared/af3/featurise/template-features.js";
-import { firstAtomSiteBlock, parseCIFPolySeq, parseCIFAtoms } from "../../shared/input/mmcif-atoms.js";
+import { firstAtomSiteBlock, hasPolySeqTag, parseCIFPolySeq, parseCIFAtoms } from "../../shared/input/mmcif-atoms.js";
 
 const RCSB = "https://files.rcsb.org/download";
 const AFDB_API = "https://alphafold.ebi.ac.uk/api/prediction";
@@ -514,7 +514,7 @@ export function residuesFromCif(text, chain, policy = {}) {
   // (AF3 counts unresolved residues only where the file lists its sequence; otherwise a chain's i-th residue is its
   // number i - colabfold-cpp 2580d57, alphafold3 structure/parsing.py:1212-1225)
   const rank = new Map();
-  if (!block.includes("_entity_poly_seq.") && !block.includes("_pdbx_poly_seq_scheme.")) {
+  if (!hasPolySeqTag(block)) {
     for (const atom of parsed) {
       if (!labelled(atom)) continue;
       if (!rank.has(atom.chain)) rank.set(atom.chain, new Map());

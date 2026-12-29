@@ -72,6 +72,9 @@ export function coordinateAtoms(pdb) {
     const line = lines[index];
     const record = line.slice(...RECORD);
     if (record !== "ATOM  " && record !== "HETATM") continue;
+    // A blank coordinate column is no position: Number("") is 0, and the atom sat at the origin (colabfold-cpp
+    // templates.h chainResidues, af4b0f6). A record cut short before the columns is skipped too.
+    if (line.slice(...X).trim() === "" || line.slice(...Y).trim() === "" || line.slice(...Z).trim() === "") continue;
     const x = Number(line.slice(...X));
     const y = Number(line.slice(...Y));
     const z = Number(line.slice(...Z));

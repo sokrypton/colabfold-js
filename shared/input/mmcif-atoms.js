@@ -158,6 +158,59 @@ export function firstAtomSiteBlock(text) {
 }
 
 /**
+ * An mmCIF coordinate or occupancy, as colabfold-cpp templates.h cif_detail::parseFloat (af4b0f6): `?`, `.` and an
+ * empty value are NaN; a standard uncertainty after the mantissa is dropped ("1.23(4)" is 1.23, never 1.234); a value
+ * that is not a number - "0x10", "3.5xyz", "1(2)3" - is refused rather than read as its leading digits, and an
+ * infinite one is NaN.
+ */
+export function cifNumber(value) {
+  const sv = trimView(value);
+  if (sv === "" || sv === "?" || sv === ".") return NaN;
+  const n = sv.length;
+  let num = "", i = 0;
+  const digits = () => { let k = 0; while (i < n && sv[i] >= "0" && sv[i] <= "9") { num += sv[i]; i += 1; k += 1; } return k; };
+  if (sv[0] === "+" || sv[0] === "-") { num += sv[i]; i += 1; }
+  const body = i;
+  let seen = digits();
+  if (i < n && sv[i] === ".") { num += sv[i]; i += 1; seen += digits(); }
+  let ok = seen > 0;
+  if (ok && i < n && sv[i] === "(") {
+    let k = i + 1;
+    while (k < n && sv[k] >= "0" && sv[k] <= "9") k += 1;
+    ok = k > i + 1 && k < n && sv[k] === ")";
+    i = k + 1;
+  }
+  if (ok && i < n && (sv[i] === "e" || sv[i] === "E")) {
+    num += sv[i]; i += 1;
+    if (i < n && (sv[i] === "+" || sv[i] === "-")) { num += sv[i]; i += 1; }
+    ok = digits() > 0;
+  }
+  if (ok && i === n) {
+    const v = Number(num);
+    return Number.isFinite(v) ? v : NaN;
+  }
+  const word = sv.slice(body).toLowerCase();
+  if (word === "nan" || word === "inf" || word === "infinity") return NaN;
+  throw new Error(`invalid mmCIF coordinate or occupancy: ${sv}`);
+}
+
+/**
+ * Whether a block has an actual `_entity_poly_seq.*` or `_pdbx_poly_seq_scheme.*` tag line - not one inside a comment,
+ * a quoted value or a semicolon text field (colabfold-cpp templates.h hasPolySeqTag, af4b0f6).
+ */
+export function hasPolySeqTag(block) {
+  const at = { pos: 0 };
+  while (at.pos <= block.length) {
+    const raw = nextRawLine(block, at);
+    if (raw[0] === ";") { skipTextField(block, at); continue; }
+    let line = trimView(raw);
+    if (ciStartsWith(line, "loop_") && line.length > 5 && isSpace(line.charCodeAt(5))) line = trimView(line.slice(5));
+    if (ciStartsWith(line, "_entity_poly_seq.") || ciStartsWith(line, "_pdbx_poly_seq_scheme.")) return true;
+  }
+  return false;
+}
+
+/**
  * The first `_atom_site` loop's first model - the reading stops there, a later block's atoms are not this structure's.
  * @returns {RawAtom[]}
  */
@@ -197,10 +250,10 @@ export function parseCIFAtoms(text) {
         // templateIndices index; NaN where the file has none)
         labelSeq: parseInt(pick(row, "label_seq_id", "."), 10),
         iCode: iCode === "." || iCode === "?" ? "" : iCode,
-        x: parseFloat(pick(row, "Cartn_x", "0")),
-        y: parseFloat(pick(row, "Cartn_y", "0")),
-        z: parseFloat(pick(row, "Cartn_z", "0")),
-        occupancy: parseFloat(pick(row, "occupancy", "1")) || 0,
+        x: cifNumber(pick(row, "Cartn_x", "0")),
+        y: cifNumber(pick(row, "Cartn_y", "0")),
+        z: cifNumber(pick(row, "Cartn_z", "0")),
+        occupancy: cifNumber(pick(row, "occupancy", "1")) || 0,
         element: pick(row, "type_symbol", "").toUpperCase(),
         entity: pick(row, "label_entity_id", ""),
       });
@@ -227,8 +280,10 @@ export function parseCIFPolySeq(text) {
     if (ce < 0 || cn < 0 || cm < 0) continue;
     const seen = new Set();
     while (at.pos <= text.length) {
+      const saved = at.pos;
       const line = trimView(nextRawLine(text, at));
-      if (isLoopTerminator(line)) break;
+      // (the terminator is read again by nextLoop: a `loop_` straight after this one was skipped - af4b0f6)
+      if (isLoopTerminator(line)) { if (saved < text.length) at.pos = saved; break; }
       const row = splitFields(line);
       if (row.length < columns.length) continue;
       const num = parseInt(row[cn], 10);

@@ -32,7 +32,7 @@
  * biases make its response to a zero state non-zero. `lmZeroTokens` is the list
  * of tokens that need that constant instead of a tower output.
  */
-import { canonicallyNamedLigand } from "../af3/featurise/batch.js";
+import { canonicalSmilesBonds, canonicallyNamedLigand } from "../af3/featurise/batch.js";
 import { featuriseProtein } from "../af3/featurise/featurise.js";
 
 /** ESM-C's alphabet, which is what the language model is tokenised in. */
@@ -129,6 +129,10 @@ export function featuriseForEsmfold2(input, options = {}) {
     ...request,
     // a SMILES ligand's atoms named element + RDKit canonical rank, as esm's tokenize_ligand_smiles names them
     ...(request.ligands === undefined ? {} : { ligands: request.ligands.map(canonicallyNamedLigand) }),
+    // ...and a declared bond's endpoint on one moved to its new name (canonicalSmilesBonds)
+    ...(request.bonds === undefined ? {} : { bonds: canonicalSmilesBonds(request.bonds, request.sequence, request.ligands) }),
+    ...(request.coordinationBonds === undefined ? {}
+      : { coordinationBonds: canonicalSmilesBonds(request.coordinationBonds, request.sequence, request.ligands) }),
     // 🔴 NO OXT AND NO OP3. See the note at the top; measured, this is what
     // takes ubiquitin's first 40 residues from 312 atoms to the 311 the model
     // was handed.

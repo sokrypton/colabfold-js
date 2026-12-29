@@ -201,7 +201,9 @@ export function stereoOfParsed(parsed) {
       if (b.parity !== "+" && b.parity !== "-") continue;
       doubles.push({ a: offset + b.a, b: offset + b.b, cis: b.parity === "-" });
     }
-    offset += comp.atoms.length;
+    // (a component of hydrogen alone, H2, has no heavy atom and still one atom in the restored molecule - colabfold-cpp
+    // af4b0f6)
+    offset += comp.atoms.length === 0 ? (comp.hydrogens > 0 ? 1 : 0) : comp.atoms.length;
   }
   return { centres, doubles };
 }

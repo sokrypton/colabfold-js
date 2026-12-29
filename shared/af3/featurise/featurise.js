@@ -682,12 +682,20 @@ export function featuriseProtein(sequence, options = {}) {
       if (source !== null && !protein && options.modifiedNucleotideKeepsOp3 === true) {
         source = { ...source, atoms: source.atoms.map((atom) => (atom.name === "OP3" ? { ...atom, leaving: false } : atom)) };
       }
+      // (chai-1, `chaiConformers` / `terminalAtoms: "nucleic"`: a modified residue that ENDS a protein chain has no OXT
+      // either - chai-lab's cached conformers carry no OXT for any residue, its SEP is N,CA,CB,OG,C,O,P,O1P,O2P,O3P;
+      // colabfold-cpp 138680b)
+      const dropsProteinTerminal = protein && (options.chaiConformers === true || options.terminalAtoms === "nucleic");
+      if (source !== null && dropsProteinTerminal) {
+        source = { ...source, atoms: source.atoms.map((atom) => (atom.name === "OXT" || atom.name === "OXT'"
+          ? { ...atom, leaving: true } : atom)) };
+      }
       // (ESMFold2, `modifiedTerminalLast`: esm's prepare_input keeps a modified residue's leaving atoms only where it ENDS
       // the chain, a nucleotide's too - a 5' 2-methylguanosine loses its OP3)
       const endsHere = options.modifiedTerminalLast === true ? at === chain.length - 1
         : protein ? at === chain.length - 1 : at === 0;
       const modification = asked === null ? null
-        : polymerResidue(source, endsHere && !dropsTerminal
+        : polymerResidue(source, endsHere && !dropsTerminal && !dropsProteinTerminal
           && options.modifiedAsOneToken !== true && !atEnds, protein ? "OXT" : "OP3");
       if (modification !== null && asked.standard === true) modification.standard = true;
       residues.push({
@@ -1090,11 +1098,13 @@ export function featuriseProtein(sequence, options = {}) {
     // (a span per COMPONENT, each with its own bonds: a writer names and numbers residues by them)
     const oneToken = freeResidue(index);
     for (const part of partsOf(ligand)) {
-      if (oneToken) { ligandSpans.push({ from: ligandToken, count: 1, code: part.code, bonds: [] }); break; }
+      // (`fromUser`: a component the job's userCCD defines keeps its own conformer - the caller marks it, colabfold-cpp af4b0f6)
+      const fromUser = ligand.fromUser === true || part.fromUser === true ? { fromUser: true } : {};
+      if (oneToken) { ligandSpans.push({ from: ligandToken, count: 1, code: part.code, bonds: [], ...fromUser }); break; }
       ligandSpans.push({ from: ligandToken + part.from, count: part.count, code: part.code,
                          bonds: ligand.bonds
                            .filter((b) => b.from >= part.from && b.from < part.from + part.count)
-                           .map((b) => ({ ...b, from: b.from - part.from, to: b.to - part.from })) });
+                           .map((b) => ({ ...b, from: b.from - part.from, to: b.to - part.from })), ...fromUser });
     }
     // Identical codes are one entity, and each occurrence is a copy of it -
     // the same rule chainIdentity applies to repeated sequences.
@@ -1667,13 +1677,16 @@ export function featuriseProtein(sequence, options = {}) {
         // kitchen-sink DNA, 6OG at 1 and 6MA at 2, against rf3's batch: 67-70 both ways, not 69-70.
         const spanOf = (residue) => modifiedSpans.find((other) => other.residue === residue);
         if (!both && nitrogen >= 0 && sameChain(span.residue - 1) && spanOf(span.residue - 1) === undefined) {
-          link(span.from - 1, span.from + nitrogen);
+          link(span.from - 1, span.from + (span.oneToken === true ? 0 : nitrogen));
         }
+        // (a one-token modified residue's atoms are one token: its N and C are that token, not an offset past it -
+        // colabfold-cpp af4b0f6)
         if (carbon >= 0 && sameChain(span.residue + 1) && (!both || spanOf(span.residue + 1) !== undefined)) {
           const next = spanOf(span.residue + 1);
-          const into = next === undefined ? 0
+          let into = next === undefined ? 0
             : next.atoms.findIndex((atom) => atom.name === (nucleic ? "P" : "N"));
-          if (into >= 0) link(span.from + carbon, span.from + span.count + into);
+          if (next !== undefined && next.oneToken === true && into >= 0) into = 0;
+          if (into >= 0) link(span.from + (span.oneToken === true ? 0 : carbon), span.from + span.count + into);
         }
       }
     }
@@ -2086,8 +2099,12 @@ export function featuriseProtein(sequence, options = {}) {
     }
   }
   if (options.queryOnce === true && sequences > 1) {
+    // (on the polymer columns alone: a ligand's column is not the query's sequence, and comparing it kept a self-MSA
+    // twice beside a ligand - colabfold-cpp af4b0f6)
     let self = true;
-    for (let at = tokens; at < sequences * tokens && self; at += 1) self = msa[at] === msa[at % tokens];
+    for (let row = 1; row < sequences && self; row += 1) {
+      for (let token = 0; token < polymerTokens && self; token += 1) self = msa[row * tokens + token] === msa[token];
+    }
     if (self) {
       sequences = 1;
       msa = msa.slice(0, tokens); msaMask = msaMask.slice(0, tokens); deletionMatrix = deletionMatrix.slice(0, tokens);
@@ -2219,11 +2236,21 @@ export function featuriseProtein(sequence, options = {}) {
     const key = `${asymId[token]}:${residueIndex[token]}`;
     share.set(key, (share.get(key) ?? 0) + 1);
   }
+  // 🔴 A LIGAND'S ATOM IS NOT A RESIDUE'S, EVEN WHEN ITS NAME IS: a calcium ion is one token reading UNK, its one atom
+  // named CA, so the tables below gave it the unknown residue's alpha-carbon position (ESMFold2, IntelliFold-2, and
+  // Boltz-2's raw last group - genuine Boltz-2's stored CA is at the origin). An atomised ligand keeps its own
+  // conformer, and so does a one-token one the job's userCCD defines (colabfold-cpp af4b0f6 keepOwnConformer)
+  const keepOwnConformer = new Uint8Array(tokens);
+  ligands.forEach((ligand, k) => {
+    if (freeResidue(k)) { if (ligand.fromUser === true) keepOwnConformer[ligandStart[k]] = 1; return; }
+    for (let atom = 0; atom < ligand.atoms.length; atom += 1) keepOwnConformer[ligandStart[k] + atom] = 1;
+  });
   const overrideConformer = (token, table) => {
     if (share.get(`${asymId[token]}:${residueIndex[token]}`) > 1) return;
     // (boltz2's one-token modified residue reads UNK or N but keeps its own conformer, whole: overwritten with the
     // unknown residue's coordinates its bonds were up to 7 A long - colabfold-cpp a9d9cbb)
     if (residueOfToken[token] >= 0 && residues[residueOfToken[token]].modification !== null) return;
+    if (keepOwnConformer[token] === 1) return;
     const entry = table[POLYMER_TYPE_NAMES[aatype[token]]];
     if (entry === undefined) return;
     for (let slot = 0; slot < DENSE; slot += 1) {
@@ -2260,6 +2287,7 @@ export function featuriseProtein(sequence, options = {}) {
     for (let token = 0; token < tokens; token += 1) overrideConformer(token, ESMFOLD2_CONFORMERS);
     // ...a ligand it lists too (a ligand token is one atom, named in slot 0; the dictionary's ideal one otherwise)
     for (const span of ligandSpans) {
+      if (span.fromUser === true) continue;   // (the job's own definition of the code, not biohub's)
       const entry = ESMFOLD2_CONFORMERS[span.code];
       if (entry === undefined) continue;
       for (let token = span.from; token < span.from + span.count; token += 1) {

@@ -88,7 +88,7 @@ export function splitMerged(text, lengths, chainIds, keepGapRows = false) {
  * unpairedProfile}` or one string). The unpaired block is read BEFORE deduplication against the paired one
  * (`unpairedProfile`), which is the raw per-chain file a genuine run reads.
  */
-export function perChainTexts(alignment, sequences, kinds, coversNucleic, refusesUnequal = false) {
+export function perChainTexts(alignment, sequences, kinds, coversNucleic, prependUnpaired = false) {
   const lengths = [], ids = [];
   sequences.forEach((one, c) => {
     if (coversNucleic || (kinds[c] ?? "protein") === "protein") { lengths.push(one.length); ids.push(c + 1); }
@@ -104,7 +104,7 @@ export function perChainTexts(alignment, sequences, kinds, coversNucleic, refuse
   // - and an AF3 pipeline's raw hits, paired by species and written back row-aligned where they were not (af3_export.h,
   // colabfold-cpp fc7437d: rowAlignBySpecies)
   if (alignment.perChain !== undefined) {
-    const aligned = alignment.perChain.bySpecies?.[refusesUnequal ? "equalOnly" : "unequal"] ?? null;
+    const aligned = alignment.perChain.bySpecies?.[prependUnpaired ? "prepended" : "appended"] ?? null;
     if (aligned !== null) return { paired: aligned.paired.slice(), unpaired: aligned.unpaired.slice() };
     return { paired: alignment.perChain.paired.slice(), unpaired: alignment.perChain.unpaired.slice() };
   }
