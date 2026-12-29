@@ -10,6 +10,7 @@ import { ccdUrl } from "../af3/featurise/ccd-component.js";
 import { STANDARD_COMPONENTS } from "../af3/featurise/standard-components.js";
 import { smilesComponent } from "../chem/component.js";
 import { inchiRoundTrip } from "../chem/inchi-roundtrip.js";
+import { parseSmiles } from "../chem/smiles.js";
 import { CROSSLINKER_COMPONENTS } from "../chem/crosslinkers.js";
 
 function inlineUserCcdBlocks(text) {
@@ -98,11 +99,20 @@ export async function smilesTemplates(job) {
     if (chain.smiles == null) continue;
     const component = await smilesComponent(chain.smiles);
     const trip = inchiRoundTrip(chain.smiles);
+    // trip.order indexes parseSmiles(..., { rdkitHydrogens: true }), which retains stereo-defining [H] atoms that
+    // smilesComponent (rdkitHydrogens: false) merges; both parses keep all heavy atoms in identical SMILES order.
+    const componentHeavy = component.atoms.filter((atom) => atom.element !== 1);
+    const rdkitToHeavy = [];
+    let heavyIndex = 0;
+    for (const atom of parseSmiles(chain.smiles, { rdkitHydrogens: true }).atoms) {
+      rdkitToHeavy.push(atom.element === 1 ? -1 : heavyIndex++);
+    }
     const heavy = [];
     trip.atoms.forEach((atom, i) => { if (atom.element !== 1) heavy.push(i); });
     const placed = heavy.map((i, k) => {
       const from = trip.order[i];
-      const atom = from >= 0 ? component.atoms[from] : undefined;
+      const mapped = from >= 0 && from < rdkitToHeavy.length ? rdkitToHeavy[from] : -1;
+      const atom = mapped >= 0 ? componentHeavy[mapped] : undefined;
       if (atom === undefined || atom.element !== trip.bioemu2.element[k]) {
         throw new Error(`BioEmu2: SMILES ${chain.smiles}: the InChI round trip's atom ${i} has no matching SMILES atom`);
       }
