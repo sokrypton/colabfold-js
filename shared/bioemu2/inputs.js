@@ -140,6 +140,7 @@ export function splitA3mByChains(a3m, lengths) {
     let chain = 0;
     let column = 0;
     for (const c of line) {
+      if (c === ".") continue;
       const insertion = c >= "a" && c <= "z";
       if (!insertion) {
         while (chain < lengths.length - 1 && column >= lengths[chain]) { chain += 1; column = 0; }

@@ -491,6 +491,7 @@ function encodeRows(rows) {
     const dels = new Map();
     let count = 0;
     for (const c of row) {
+      if (c === ".") continue;
       if (c !== "-" && c >= "a" && c <= "z") { count += 1; continue; }
       if (count) { dels.set(res.length, count); count = 0; }
       const code = PROT[c];
@@ -524,14 +525,14 @@ function msaFeatures(chainInfo, residueOfAtom, tokenOfAtom, T, maxSeqs = MAX_SEQ
   if (heteromeric) {
     const pairedRows = new Map(protein.map((i) => [i, chainInfo[i].chain.pairedMsa
       ? a3mRows(chainInfo[i].chain.pairedMsa)
-        .slice(0, MAX_PAIRED_SEQS + 1).slice(1).filter((r) => r.replaceAll("-", "")).slice(0, MAX_PAIRED_SEQS)
+        .slice(0, MAX_PAIRED_SEQS + 1).slice(1).filter((r) => r.replaceAll("-", "").replaceAll(".", "")).slice(0, MAX_PAIRED_SEQS)
       : []]));
     const unpaired = new Map(protein.map((i) => [i, unpairedRows(i).slice(0, maxSeqs)]));
     const depth = Math.min(Math.min(...protein.map((i) => pairedRows.get(i).length)), maxSeqs - 1);
     for (const i of protein) {
       const combined = [seqs.get(i), ...pairedRows.get(i).slice(0, depth)];
       const u = unpaired.get(i);
-      const start = u.length && u[0].replaceAll("-", "").toUpperCase() === seqs.get(i).toUpperCase() ? 1 : 0;
+      const start = u.length && queryOf(u[0]) === seqs.get(i).toUpperCase() ? 1 : 0;
       combined.push(...u.slice(start, start + maxSeqs - combined.length));
       msas.set(i, encodeRows(combined));
     }
