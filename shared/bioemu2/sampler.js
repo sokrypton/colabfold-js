@@ -103,6 +103,8 @@ export async function steeredSample({ denoise, tables, mask, particles: P, draws
   stepScale = 1.0, noiseScale = 1.0, gamma0 = 0.8, gammaMin = 1.0, resamplingInterval = 3, groupSize = null,
   fkLambda = 4.0, numGdSteps = 20, companion = null, specs = DEFAULT_SPECS, trace = null }) {
   const group = groupSize ?? P;
+  // (colabfold-cpp steer.h refuses the same: a ragged last group would read past the particles and weigh NaN)
+  if (!(P % group === 0)) throw new Error("the particles must divide into resampling groups");
   const sig = schedule(numSteps);
   const gam = Array.from(sig, (s) => (s > gammaMin ? Math.fround(gamma0) : 0));
   const last = numSteps - 1;
@@ -213,6 +215,8 @@ const beta = (sigma, power) => {
 export async function fkcSample({ denoiseWithGrad, tables, mask, particles: P, draws, numSteps = 200, groupSize = null,
   essThreshold = 0.9, betaPower = 4.0, companion = null, specs = DEFAULT_SPECS, trace = null }) {
   const group = groupSize ?? P;
+  // (colabfold-cpp steer.h refuses the same: a ragged last group would read past the particles and weigh NaN)
+  if (!(P % group === 0)) throw new Error("the particles must divide into resampling groups");
   const sig = Array.from(schedule(numSteps));
   const nt = sig.length - 1;
   const n = mask.length;
