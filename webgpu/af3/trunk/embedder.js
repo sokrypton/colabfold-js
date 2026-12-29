@@ -39,6 +39,7 @@ import { boltz2ContactTable } from "../../../shared/af3/featurise/constraints.js
 import { rowPieces } from "./sequential-groups.js";
 import { boltzBondTypes } from "../../../shared/af3/boltz-bond-type.js";
 import { PAIRED_CODE_OFFSET, markPairedCodes } from "../../../shared/af3/msa-draw.js";
+import { hasCyclic, wgslWithCyclic } from "../../../shared/af3/featurise/cyclic.js";
 
 const GRID_WIDTH = 32_768;
 /** channels^2 x pairs a dispatch of the pair kernel, each its own submission: about 2 ms on an A10 and 6 ms on a T4. */
@@ -633,6 +634,13 @@ export class Af3EmbedderGpu {
                     contactTable: hasBondTypes(weights) && input.contactConditioning !== undefined };
     const sources = createEmbedderShaders(shape, packed.offsets, epsilon, variance,
                                           options.relative ?? "gather");
+    // A head-to-tail cyclic chain (features.cyclicPeriod, the featuriser's): the residue offset wraps at its period, a
+    // sixth feature row - and only such a fold compiles the wrapping kernel, so every other keeps its exact source
+    const cyclic = hasCyclic(input.features?.cyclicPeriod);
+    if (cyclic) sources.assemblePair = wgslWithCyclic(sources.assemblePair, {
+      anchor: "fn sym_id(t: u32) -> i32 { return features[4u * TOKENS + t]; }",
+      finds: ["residue_index(i) - residue_index(j)"], period: "cyclic_period(j)",
+      periodFn: "fn cyclic_period(t: u32) -> i32 { return features[5u * TOKENS + t]; }" });
     const key = `af3-embed:${tokens}:${sequences}:${featureWidth}:${pairChannels}`
       + `:${singleChannels}:${msaChannels}:${epsilon}:${variance}`
       + `:${options.relative ?? "gather"}:${pairInitFromSingle}`
@@ -646,7 +654,8 @@ export class Af3EmbedderGpu {
       // ...and protenix's MC dropout, which binds an eighth buffer and multiplies the recycled term
       + `:md${shape.recycleDropout}`
       // ...and boltz2's constraint table, which replaces the unspecified constant's read in the source
-      + `:ct${shape.contactTable}`;
+      + `:ct${shape.contactTable}`
+      + (cyclic ? ":cy" : "");
     // Compiled together, not one after another: the browser builds them in
     // parallel, and a serial loop put every one of them on a cold fold's path.
     const compiled = Object.fromEntries(await Promise.all(Object.entries(sources).map(
@@ -654,8 +663,8 @@ export class Af3EmbedderGpu {
     if (compileOnly) return undefined;
 
     // The five integer feature rows, packed in the order the shader indexes.
-    const featureData = new Int32Array(5 * tokens);
-    const names = ["residueIndex", "tokenIndex", "asymId", "entityId", "symId"];
+    const names = ["residueIndex", "tokenIndex", "asymId", "entityId", "symId", ...(cyclic ? ["cyclicPeriod"] : [])];
+    const featureData = new Int32Array(names.length * tokens);
     names.forEach((name, index) => {
       const source = input.features[name];
       if (source === undefined) throw new Error(`features.${name} is required`);

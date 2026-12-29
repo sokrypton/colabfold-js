@@ -33,6 +33,7 @@
 import { ONE_TARGET, PRELUDE, memoSource } from "../runtime/execution.js";
 import { layerNorm } from "../kernels/layer-norm.js";
 import { linear } from "../kernels/linear.js";
+import { glslWithCyclic } from "../../shared/af3/featurise/cyclic.js";
 
 /** @typedef {import("../runtime/storage.js").Tensor} Tensor */
 
@@ -56,6 +57,8 @@ export function tokenIdentity(features, tokens) {
     out[token * 8 + 2] = features.asymId[token];
     out[token * 8 + 3] = features.entityId[token];
     out[token * 8 + 4] = features.symId[token];
+    // ...and each token's cyclic chain period (0 none), read only by the kernel a cyclic fold compiles
+    if (features.cyclicPeriod) out[token * 8 + 5] = features.cyclicPeriod[token];
   }
   return out;
 }
@@ -201,7 +204,7 @@ export function zInit(execution, call) {
 
   const relative = execution.allocate(tokens * tokens * channels, "ef2.relative");
   execution.dispatch({
-    source: relativeEncodingSource(tokens, channels),
+    source: relativeEncodingSource(tokens, channels, call.cyclic === true),
     output: relative,
     inputs: { identityTex: identity, weightTex: w.relativePosition },
     label: `ef2.relative:${tokens}x${channels}`,
@@ -280,7 +283,13 @@ export function recycleProjection(execution, { pair, pairs, channels, weights, e
 }
 
 // Every builder above, memoised on its arguments (`memoSource` in webgl/runtime/execution.js).
-export const relativeEncodingSource = memoSource(relativeEncodingSourceUncached);
+// (cyclic: a head-to-tail cyclic chain's residue offset wraps at its period, the identity's lane 5 - only a fold with
+// one compiles this, so every other keeps its exact source)
+export const relativeEncodingSource = memoSource((tokens, channels, cyclic = false) => (cyclic
+  ? glslWithCyclic(relativeEncodingSourceUncached(tokens, channels), {
+    anchor: "int clipBin(int value, int high) { return min(max(value, 0), high); }",
+    finds: ["residueI - residueJ"], period: "int(fetch1(identityTex, j * 8 + 5))" })
+  : relativeEncodingSourceUncached(tokens, channels)));
 export const broadcastSumSource = memoSource(broadcastSumSourceUncached);
 export const tokenBondSource = memoSource(tokenBondSourceUncached);
 export const addSource = memoSource(addSourceUncached);

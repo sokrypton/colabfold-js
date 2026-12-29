@@ -195,6 +195,8 @@ export class AlphaFoldQueryOnlyGpu {
           extraHasDeletion: features.extraHasDeletion,
           extraDeletionValue: features.extraDeletionValue,
           residueIndex: features.residueIndex,
+          ...(features.cyclicPeriod === undefined ? {}
+            : { cyclicPeriod: features.cyclicPeriod, cyclicChain: features.cyclicChain }),
           aatype: features.aatype,
           previousMsaFirstRow: previousMsa,
           previousPair,

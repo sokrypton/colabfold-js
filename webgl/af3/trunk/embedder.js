@@ -49,6 +49,7 @@ import { add } from "../../runtime/elementwise.js";
 import { layerNorm } from "../../kernels/layer-norm.js";
 import { linear } from "../../kernels/linear.js";
 import { PAIRED_CODE_OFFSET } from "../../../shared/af3/msa-draw.js";
+import { glslWithCyclic, hasCyclic } from "../../../shared/af3/featurise/cyclic.js";
 
 /** @typedef {import("../../runtime/storage.js").Tensor} Tensor */
 
@@ -77,7 +78,9 @@ export const DN_CODE = 64;
  * residue index, the token index, then the asym, entity and symmetry ids.
  */
 export function tokenIdentity(features, tokens) {
-  const lanes = ["residueIndex", "tokenIndex", "asymId", "entityId", "symId"];
+  // ...and a sixth, each token's cyclic chain period, only where a chain is cyclic (identityIsCyclic)
+  const lanes = ["residueIndex", "tokenIndex", "asymId", "entityId", "symId",
+    ...(hasCyclic(features.cyclicPeriod) ? ["cyclicPeriod"] : [])];
   const out = new Float32Array(lanes.length * tokens);
   for (const [index, name] of lanes.entries()) {
     const lane = features[name];
@@ -397,7 +400,7 @@ export function embed(execution, call) {
 
   const relative = execution.allocate(pairs * pairChannels, "af3.embed.relative");
   execution.dispatch({
-    source: relativeEncodingSource(tokens, pairChannels),
+    source: relativeEncodingSource(tokens, pairChannels, identityIsCyclic(identity, tokens)),
     output: relative,
     inputs: { identityTex: identity, weightTex: w.positionActivations },
     label: `af3.embed.relative:${tokens}x${pairChannels}`,
@@ -480,5 +483,21 @@ float recycleDropFactor(int element) {
 export const recycleDropoutSource = memoSource(recycleDropoutSourceUncached);
 export const bondEmbeddingSource = memoSource(bondEmbeddingSourceUncached);
 export const pairInitSource = memoSource(pairInitSourceUncached);
-export const relativeEncodingSource = memoSource(relativeEncodingSourceUncached);
+/** Whether an identity tensor (tokenIdentity's) carries the cyclic period lane. */
+export function identityIsCyclic(identity, tokens) {
+  return identity.elements === 6 * tokens;
+}
+
+/**
+ * A relative-encoding kernel made to wrap a head-to-tail cyclic chain's residue offset at its period (the identity's
+ * sixth lane, which only such a fold carries): `cyclic` false is the kernel every other fold compiles, unchanged.
+ */
+export function cyclicIdentitySource(built, cyclic, find, anchor) {
+  return cyclic ? { ...built, code: glslWithCyclic(built.code, {
+    anchor, finds: [find], period: "int(fetch1(identityTex, 5 * L + j))" }) } : built;
+}
+
+export const relativeEncodingSource = memoSource((tokens, pairChannels, cyclic = false) => cyclicIdentitySource(
+  relativeEncodingSourceUncached(tokens, pairChannels), cyclic, "int(residueI) - int(residueJ)",
+  "int clampBin(int value, int high) { return clamp(value, 0, high); }"));
 export const msaEmbedSource = memoSource(msaEmbedSourceUncached);

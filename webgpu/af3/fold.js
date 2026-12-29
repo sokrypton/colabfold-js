@@ -223,7 +223,7 @@ export async function buildTargetFeat(batch, weights, device) {
     // and `targetFeatures` returns the atom half alone then.
     sum: weights.encoder?.targetFeatSum ?? null,
     isDna: batch.isDna, isRna: batch.isRna, isLigand: batch.isLigand,
-    isModified: batch.isModified, cyclicPeriod: batch.cyclicPeriod,
+    isModified: batch.isModified, cyclicPeriod: batch.cyclicPeriod ?? batch.features?.cyclicPeriod,
   }, batch.tokens, weights.dialect ?? weights.encoder?.dialect);
 }
 

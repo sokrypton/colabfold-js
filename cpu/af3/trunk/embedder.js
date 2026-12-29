@@ -32,6 +32,7 @@
  */
 import { layerNorm, linear } from "./pairformer.js";
 import { boltzBondType } from "../../../shared/af3/boltz-bond-type.js";
+import { cyclicOffset } from "../../../shared/af3/featurise/cyclic.js";
 
 /** AF3's relative encoding: 139 one-hot columns per token pair. */
 export function relativeEncoding(tokens, features, maxRelativeIdx = 32,
@@ -40,7 +41,7 @@ export function relativeEncoding(tokens, features, maxRelativeIdx = 32,
   const chainBins = 2 * maxRelativeChain + 2;       // 6
   const width = positionBins * 2 + 1 + chainBins;   // 139
   const output = new Float32Array(tokens * tokens * width);
-  const { residueIndex, tokenIndex, asymId, entityId, symId } = features;
+  const { residueIndex, tokenIndex, asymId, entityId, symId, cyclicPeriod } = features;
   const clamp = (value, high) => Math.min(Math.max(value, 0), high);
 
   for (let i = 0; i < tokens; i += 1) {
@@ -51,8 +52,10 @@ export function relativeEncoding(tokens, features, maxRelativeIdx = 32,
 
       // ...distance along the chain, with everything inter-chain sharing one
       // extra bin rather than being clipped into the far end of the range.
-      const offset = clamp(residueIndex[i] - residueIndex[j] + maxRelativeIdx,
-                           2 * maxRelativeIdx);
+      // (a head-to-tail cyclic chain's offset wraps at its period - features.cyclicPeriod, absent with none)
+      const d = cyclicPeriod === undefined ? residueIndex[i] - residueIndex[j]
+        : cyclicOffset(residueIndex[i] - residueIndex[j], cyclicPeriod[j]);
+      const offset = clamp(d + maxRelativeIdx, 2 * maxRelativeIdx);
       output[base + (sameChain ? offset : 2 * maxRelativeIdx + 1)] = 1;
 
       // ...distance along the residue, which only means anything for two tokens

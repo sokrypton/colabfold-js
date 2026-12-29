@@ -7,6 +7,7 @@
  */
 import { af3MsaFromA3m } from "./msa-features.js";
 import { featuriseProtein } from "./featurise.js";
+import { cyclicPeriods } from "./cyclic.js";
 import { applyChaiMsa, chaiTables } from "./chai-msa.js";
 import { applyBoltzMsa, applyProtenixMsa, applyRf3Msa, boltzChainMsa, perChainTexts, rf3ModificationKeys } from "./family-msa.js";
 import { applyConstraints } from "./constraints.js";
@@ -309,6 +310,12 @@ export function af3BatchFromA3m(sequence, alignment, options = {}) {
     profileMsa: rows.profileMsa,
     profileDeletionMatrix: rows.profileDeletionMatrix,
   });
+  // a cyclic chain's period (cyclic.js; colabfold-cpp af3_export.h): absent, and the batch is the bytes it was
+  if (options.polymerCyclic !== undefined) {
+    const period = cyclicPeriods(Array.from(batch.asymId, (asym) => (asym - 1 < options.polymerCyclic.length ? asym - 1 : -1)),
+      batch.residueIndex, options.polymerCyclic);
+    if (period !== null) batch.features.cyclicPeriod = period;
+  }
   // 🔴 CHAI-1 WITH NO ALIGNMENT FOLDS FROM AN ALL-GAP ONE (af3-any-model model_features.py _zero_msa, checked there
   // against chai's own captured features): the MSA mask, the profile and the mean deletion all zero, where AF3's
   // featuriser keeps the query's row and profile live. Only with no alignment at all.

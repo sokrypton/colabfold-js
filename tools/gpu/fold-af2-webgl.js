@@ -147,6 +147,8 @@ export async function main(device, args) {
     // `chainAware` is what makes the featuriser emit the asym, entity and
     // symmetry lanes the 73-row relative encoding reads.
     ...(multimer ? { chainAware: true, chainSequences: chains } : {}),
+    // --cyclic=1,0: which chains are head-to-tail cyclic (expandEntities' polymerCyclic)
+    ...(option(args, "cyclic", "") === "" ? {} : { polymerCyclic: option(args, "cyclic", "").split(",").map((flag) => flag === "1") }),
   };
   const features = makeA3mFeatures(a3m, featureTables, featureOptions);
 

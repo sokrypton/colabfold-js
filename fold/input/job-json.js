@@ -339,10 +339,10 @@ const ALLOWED_KEYS = {
   },
   alphafold3: {
     protein: ["id", "sequence", "modifications", "description", "unpairedMsa",
-              "unpairedMsaPath", "pairedMsa", "pairedMsaPath", "templates"],
-    dna: ["id", "sequence", "modifications", "description"],
+              "unpairedMsaPath", "pairedMsa", "pairedMsaPath", "templates", "cyclic"],
+    dna: ["id", "sequence", "modifications", "description", "cyclic"],
     rna: ["id", "sequence", "modifications", "description", "unpairedMsa",
-          "unpairedMsaPath"],
+          "unpairedMsaPath", "cyclic"],
     ligand: ["id", "ccdCodes", "smiles", "description"],
   },
 };
@@ -392,6 +392,38 @@ function checkChainIds(entities) {
       }
       seen.add(id);
     }
+  }
+}
+
+/**
+ * `cyclicChains`: the polymer chains folded head-to-tail cyclic, by id (colabfold-jax --cyclic and
+ * folding_input.py cyclic_chains). A row folds every copy alike, so a list naming some copies of an entry and not
+ * the others is refused. Sentences byte for byte colabfold-cpp's (featurise/job.h).
+ */
+function readCyclicChains(job, entities) {
+  const list = job.cyclicChains;
+  if (list === undefined || list === null) return;
+  if (!Array.isArray(list)) refuse("cyclicChains is a list of chain ids");
+  const named = [];
+  for (const id of list) {
+    if (typeof id !== "string") refuse(`cyclicChains: chain id ${String(id)} is not a string`);
+    let owner = null;
+    for (const entity of entities) if ((entity.ids ?? []).includes(id)) owner = entity;
+    if (owner === null) refuse(`cyclicChains: no chain "${id}" in this job`);
+    if (!["protein", "dna", "rna"].includes(owner.type)) {
+      refuse(`cyclicChains: chain ${id} is a ligand; only a protein, RNA or DNA chain can be cyclic`);
+    }
+    if (!named.includes(id)) named.push(id);
+  }
+  for (const entity of entities) {
+    const ids = entity.ids ?? [];
+    const hits = ids.filter((id) => named.includes(id)).length;
+    if (hits === 0) continue;
+    if (hits !== ids.length && entity.cyclic !== true) {
+      refuse(`cyclicChains names some of the copies ${ids.join(", ")} and not the others; copies of one entry fold`
+        + " alike - name every copy, or give the cyclic chain its own entry");
+    }
+    entity.cyclic = true;
   }
 }
 
@@ -573,6 +605,10 @@ function readEntry(entry, index, state) {
   if (typeof sequence !== "string" || sequence.trim() === "") {
     refuse(`${where}: no sequence`);
   }
+  // a head-to-tail cyclic chain (colabfold-jax folding_input.py; colabfold-cpp job.h, the same sentence)
+  if (body.cyclic !== undefined && body.cyclic !== null && typeof body.cyclic !== "boolean") {
+    refuse(`${where}: cyclic is true or false`);
+  }
   const modifications = [];
   // (written as an object instead of a list, a string threw "is not iterable" and an object was not a job's refusal;
   // colabfold-cpp job.h refuses it by name - 9b87a90)
@@ -595,7 +631,8 @@ function readEntry(entry, index, state) {
   const template = type === "protein" ? readTemplates(body, where) : undefined;
   return { type, value: sequence.trim().toUpperCase(), copies, modifications,
            ids: idsOf(body), inlineMsa,
-           ...(template === undefined ? {} : { template }) };
+           ...(template === undefined ? {} : { template }),
+           ...(body.cyclic === true ? { cyclic: true } : {}) };
 }
 
 /**
@@ -783,6 +820,7 @@ export function jobFromJson(text) {
   }
   const entities = entries.map((entry, index) => readEntry(entry, index, state));
   checkChainIds(entities);
+  readCyclicChains(job, entities);
   // 🔴 POLYMERS BEFORE LIGANDS, because expandEntities numbers chains in list
   // order and the featuriser appends ligand tokens after every polymer token.
   // A file listing its ligand first is perfectly legal and would otherwise

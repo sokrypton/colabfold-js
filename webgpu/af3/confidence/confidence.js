@@ -41,6 +41,7 @@ const asFloats = (values) =>
   (values instanceof Float32Array ? values : Float32Array.from(values));
 import { boltz2ContactTable } from "../../../shared/af3/featurise/constraints.js";
 import { boltzBondTypes } from "../../../shared/af3/boltz-bond-type.js";
+import { hasCyclic, wgslWithCyclic } from "../../../shared/af3/featurise/cyclic.js";
 import { chainTmInfo, tmPerBinFor, tmScoreD0 } from "../../../shared/heads/tm-score.js";
 // 🔴 THE ONE THING THIS FILE SHARES WITH THE CPU REFERENCE, and it is a
 // STATISTIC rather than a kernel: rf3's confidence inputs are normalised on the
@@ -1219,6 +1220,13 @@ export class Af3ConfidenceHeadGpu {
     const sources = createConfidenceShaders(
       shape, reembedding ? {} : embedPacked.offsets, headPacked.offsets, epsilon, variance,
       reembedding ? embedPacked.offsets : null);
+    // boltz2's re-embedded relative encoding, a head-to-tail cyclic chain's offset wrapped at its period (a sixth
+    // feature row) - only such a fold compiles it
+    const cyclic = reembedding && hasCyclic(input.features?.cyclicPeriod);
+    if (cyclic) sources.reembedPair = wgslWithCyclic(sources.reembedPair, {
+      anchor: "fn sym_id(t: u32) -> i32 { return features[4u * TOKENS + t]; }",
+      finds: ["residue_index(i) - residue_index(j)"], period: "cyclic_period(j)",
+      periodFn: "fn cyclic_period(t: u32) -> i32 { return features[5u * TOKENS + t]; }" });
     // 🔴 EVERY WIDTH IN `shape` IS IN THE KEY, because every one of them is a
     // `const` in the generated WGSL. This named `tokens` and `dense` and left
     // out the three channel widths, and IntelliFold-2 collided with AlphaFold 3
@@ -1231,7 +1239,7 @@ export class Af3ConfidenceHeadGpu {
       + `:re${reembedding}:hn${headPacked.offsets.logitsLnScale !== undefined}`
       + `:sh${headPacked.offsets.interHalfDistanceLogits !== undefined}`
       + `:ps${shape.preSymmetrisedPde}:cd${shape.confidenceCaDgram}:ab${shape.absentTerms}`
-      + `:ct${shape.contactTable}`;
+      + `:ct${shape.contactTable}${cyclic ? ":cy" : ""}`;
     // Compiled together, not one after another: the browser builds them in
     // parallel, and a serial loop put every one of them on a cold fold's path.
     const compiled = Object.fromEntries(await Promise.all(Object.entries(sources).map(
@@ -1317,8 +1325,9 @@ export class Af3ConfidenceHeadGpu {
         const rebuiltSingle = keep(this.allocator.allocate(
           "af3-conf.re-single", tokens * singleChannels * 4,
           storage | GPUBufferUsage.COPY_SRC));
-        const featureData = new Int32Array(5 * tokens);
-        ["residueIndex", "tokenIndex", "asymId", "entityId", "symId"]
+        const featureNames = ["residueIndex", "tokenIndex", "asymId", "entityId", "symId", ...(cyclic ? ["cyclicPeriod"] : [])];
+        const featureData = new Int32Array(featureNames.length * tokens);
+        featureNames
           .forEach((name, index) => {
             const source = input.features?.[name];
             if (source === undefined) {

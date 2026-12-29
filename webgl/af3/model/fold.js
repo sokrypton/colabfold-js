@@ -540,7 +540,7 @@ export function buildTargetFeat(execution, { batch, weights, flags, onStage }) {
     atomFeatures: tokenAct,
     sum: w.targetFeatSum ?? null,
     isDna: batch.isDna, isRna: batch.isRna, isLigand: batch.isLigand,
-    isModified: batch.isModified, cyclicPeriod: batch.cyclicPeriod,
+    isModified: batch.isModified, cyclicPeriod: batch.cyclicPeriod ?? batch.features?.cyclicPeriod,
   }), tokens, w.dialect ?? w.encoder?.dialect);
   return { values, width: values.length / tokens };
 }

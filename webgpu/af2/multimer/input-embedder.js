@@ -22,6 +22,7 @@
 import { ATTENTION_NORMALIZE_SHADER, createAttentionNormParameters } from "../../kernels/attention.js";
 import { GpuBufferAllocator } from "../../runtime/allocator.js";
 import { pipelineCacheForDevice } from "../../runtime/pipeline-cache.js";
+import { hasCyclic, wgslWithCyclic } from "../../../shared/af3/featurise/cyclic.js";
 
 const GRID_WIDTH = 32_768;
 const ceilDivide = (value, divisor) => Math.ceil(value / divisor);
@@ -35,8 +36,11 @@ const ceilDivide = (value, divisor) => Math.ceil(value / divisor);
  */
 export function residueIdentity(input) {
   const length = input.length;
-  const identity = new Float32Array(length * 4);
+  // ...and a fifth lane, each residue's cyclic chain period, only where a chain is head-to-tail cyclic
+  const cyclic = hasCyclic(input.cyclicPeriod);
+  const identity = new Float32Array(length * (cyclic ? 5 : 4));
   identity.set(input.residueIndex.subarray(0, length), 0);
+  if (cyclic) identity.set(input.cyclicPeriod.subarray(0, length), 4 * length);
   const lanes = [input.asymId, input.entityId, input.symId];
   lanes.forEach((lane, index) => {
     if (lane === undefined) return;
@@ -236,6 +240,16 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
 }`;
 
 /**
+ * The pair kernel for a fold with a head-to-tail cyclic chain: the same-chain residue offset wrapped at the period in
+ * the identity's fifth lane (the offset is read only where the chains match). Every other fold compiles PAIR_SHADER.
+ */
+const CYCLIC_PAIR_SHADER = wgslWithCyclic(PAIR_SHADER, {
+  anchor: "@group(0) @binding(7) var<storage, read_write> output: array<f32>;",
+  finds: ["i32(residue_ids[i]) - i32(residue_ids[j])"],
+  period: "i32(residue_ids[4u * p.length + j])",
+});
+
+/**
  * 🔴 THESE SHADERS NEED THEIR OWN CACHE KEYS. The pipeline cache is keyed by
  * name and refuses two different sources under one key - which is how this was
  * caught, on the first fold: adding MAX_RELATIVE_CHAIN to the shared COMMON
@@ -263,7 +277,8 @@ export async function encodeInputEmbedder(
   const [normalize, msaPipeline, pairPipeline, extraPipeline] = await Promise.all([
     execution.pipelines.get("embed:normalize", ATTENTION_NORMALIZE_SHADER),
     execution.pipelines.get("multimer:embed:msa", MSA_SHADER),
-    execution.pipelines.get("multimer:embed:pair", PAIR_SHADER),
+    hasCyclic(input.cyclicPeriod) ? execution.pipelines.get("multimer:embed:pair:cy", CYCLIC_PAIR_SHADER)
+      : execution.pipelines.get("multimer:embed:pair", PAIR_SHADER),
     execution.pipelines.get("multimer:embed:extra", EXTRA_SHADER),
   ]);
   const temporaries = [];
@@ -332,7 +347,8 @@ export class InputEmbedderGpu {
     const [normalize, msaPipeline, pairPipeline, extraPipeline] = await Promise.all([
       this.pipelines.get("embed:normalize", ATTENTION_NORMALIZE_SHADER),
       this.pipelines.get("multimer:embed:msa", MSA_SHADER),
-      this.pipelines.get("multimer:embed:pair", PAIR_SHADER),
+      hasCyclic(input.cyclicPeriod) ? this.pipelines.get("multimer:embed:pair:cy", CYCLIC_PAIR_SHADER)
+        : this.pipelines.get("multimer:embed:pair", PAIR_SHADER),
       this.pipelines.get("multimer:embed:extra", EXTRA_SHADER),
     ]);
     const allocations = [];

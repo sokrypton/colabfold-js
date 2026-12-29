@@ -36,6 +36,7 @@
  * conformer is an UNSEEDED ETKDG in the vendor, a random draw: here it is shared/chem's, each atom placed on its
  * SMILES atom.
  */
+import { cyclicPeriods } from "../af3/featurise/cyclic.js";
 import { loopOf, ELEMENT_SYMBOLS } from "../af3/featurise/ccd-component.js";
 import { STANDARD_COMPONENTS } from "../af3/featurise/standard-components.js";
 import { CROSSLINKER_COMPONENTS, DIAZIRINE_ATOMS, NHS_ATOMS, crosslinker } from "../chem/crosslinkers.js";
@@ -385,6 +386,11 @@ export function featuriseBioemu2(job, options = {}) {
     asym_id: Int32Array.from(tok.asym),
     entity_id: Int32Array.from(tok.entity),
     sym_id: Int32Array.from(tok.sym),
+    // a cyclic chain: each of its tokens its residue count, read by the trunk's relative encoding (bioemu2.py _relpos)
+    ...(() => {
+      const period = cyclicPeriods(tok.asym, Array.from(centre, (c) => atoms.residue[c]), chainOrder.map((c) => c.cyclic === true));
+      return period === null ? {} : { cyclic_period: period };
+    })(),
     token_center_atom_index: centre,
     token_pad_mask: new Int32Array(T).fill(1),
     token_bonds: tokenBonds,
@@ -707,6 +713,9 @@ export function bioemu2JobFromAf3Json(json, { a3mGiven = false, pairedA3mGiven =
   if (Array.isArray(json.constraints) && json.constraints.length > 0) {
     throw new Error("BioEmu2: a job's constraints are not read - remove them and give the contacts with --contacts");
   }
+  if (json.cyclicChains !== undefined && json.cyclicChains !== null && !Array.isArray(json.cyclicChains)) {
+    throw new Error("BioEmu2: cyclicChains is a list of chain ids");
+  }
   const proteins = new Set();
   let pairedPath = false;
   // (a modification must name a residue of its chain: colabfold-cpp 6648bd9)
@@ -721,6 +730,10 @@ export function bioemu2JobFromAf3Json(json, { a3mGiven = false, pairedA3mGiven =
   for (const entry of json.sequences) {
     const [[kind, e]] = Object.entries(entry);
     const ids = Array.isArray(e.id) ? e.id : [e.id];
+    if (["protein", "rna", "dna"].includes(kind) && e.cyclic !== undefined && e.cyclic !== null && typeof e.cyclic !== "boolean") {
+      throw new Error("BioEmu2: cyclic must be boolean");
+    }
+    const cyclic = ["protein", "rna", "dna"].includes(kind) && e.cyclic === true ? { cyclic: true } : {};
     for (const id of ids) {
       if (kind === "protein") {
         if (!a3mGiven && (e.unpairedMsaPath ?? "") !== "") {
@@ -729,15 +742,27 @@ export function bioemu2JobFromAf3Json(json, { a3mGiven = false, pairedA3mGiven =
         proteins.add(e.sequence ?? "");
         pairedPath ||= (e.pairedMsaPath ?? "") !== "";
         chains.push({ id, kind, sequence: e.sequence, unpairedMsa: e.unpairedMsa ?? null, pairedMsa: e.pairedMsa ?? null,
-                      modifications: modificationsOf(e, id, kind) });
+                      modifications: modificationsOf(e, id, kind), ...cyclic });
       } else if (kind === "rna" || kind === "dna") {
-        chains.push({ id, kind, sequence: e.sequence, modifications: modificationsOf(e, id, kind) });
+        chains.push({ id, kind, sequence: e.sequence, modifications: modificationsOf(e, id, kind), ...cyclic });
       } else if (kind === "ligand") {
         chains.push({ id, kind, ccdCodes: e.ccdCodes ?? null, smiles: e.smiles ?? null });
       } else {
         throw new Error(`BioEmu2: a ${kind} entry is not an input it takes`);
       }
     }
+  }
+  // cyclicChains (colabfold-cpp bioemu2_features.h, the same sentences): polymer chains by id
+  for (const id of json.cyclicChains ?? []) {
+    const found = typeof id === "string" ? chains.find((c) => c.id === id) : undefined;
+    if (found === undefined) {
+      if (typeof id !== "string") throw new Error(`BioEmu2: cyclicChains must be a string`);
+      throw new Error(`BioEmu2: cyclicChains names no chain of this job (${id})`);
+    }
+    if (!["protein", "rna", "dna"].includes(found.kind)) {
+      throw new Error(`BioEmu2: cyclicChains: chain ${id} is a ligand; only a protein, RNA or DNA chain can be cyclic`);
+    }
+    found.cyclic = true;
   }
   if (pairedPath && !pairedA3mGiven && proteins.size > 1) {     // (only a heteromer has paired rows)
     throw new Error("BioEmu2: pairedMsaPath is not read - inline the alignments instead, or give them with --a3m and --paired-a3m");

@@ -71,7 +71,7 @@ import { linear } from "../../kernels/linear.js";
 import { pairformerBlock } from "../trunk/pairformer-block.js";
 import { softmaxExpectationSource } from "../../heads/confidence.js";
 import { symmetriseSource } from "../trunk/trunk.js";
-import { RELATIVE_WIDTH, relativeEncodingSource } from "../trunk/embedder.js";
+import { RELATIVE_WIDTH, identityIsCyclic, relativeEncodingSource } from "../trunk/embedder.js";
 import { add } from "../../runtime/elementwise.js";
 
 /** @typedef {import("../../runtime/storage.js").Tensor} Tensor */
@@ -591,7 +591,7 @@ function boltz2Reembed(execution, call, w, pairMask, epsilon) {
   });
   const positioned = execution.allocate(pairs * pairChannels, "af3.conf.reembed.relpos");
   execution.dispatch({
-    source: relativeEncodingSource(tokens, pairChannels), output: positioned,
+    source: relativeEncodingSource(tokens, pairChannels, identityIsCyclic(call.identity, tokens)), output: positioned,
     inputs: { identityTex: call.identity, weightTex: r.relPosProject },
     label: `af3.conf.reembed.relpos:${tokens}x${pairChannels}`,
   });

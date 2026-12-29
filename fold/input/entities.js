@@ -546,6 +546,7 @@ export function modificationProblem(modification, sequence) {
  */
 export function entityProblem(entity) {
   if (!ENTITY_TYPES.includes(entity.type)) return `Unknown entity type ${entity.type}`;
+  if (entity.cyclic === true && !POLYMER_TYPES.includes(entity.type)) return "Only a protein, RNA or DNA chain can be cyclic";
   if (entity.type === "modification") {
     // (one that names a polymer chain was folded into it by foldModificationRows; this is what was left)
     return entity.problem ?? "A modification is a residue and a CCD code, as A3 SEP";
@@ -791,6 +792,8 @@ export function expandEntities(entities) {
   // every chain's id as the job names it, in asym order: the polymers, then the ligands (chainIdsByAsym)
   const polymerIds = [];
   const ligandIds = [];
+  /** One a polymer chain, chain order: its relative offset wraps head to tail (colabfold-jax cyclic_period). */
+  const polymerCyclic = [];
   for (const entity of entities) {
     // 🔴 A CONTACT IS NOT A CHAIN, and the `else` below would make it a LIGAND.
     // Handled after the loop, once the chains it names exist. Nor is a constraint.
@@ -799,6 +802,7 @@ export function expandEntities(entities) {
     for (let copy = 0; copy < entity.copies; copy += 1) {
       // the chain's id as the job names it (job-json.js keeps them as `chainIds`), "" where it names none
       (POLYMER_TYPES.includes(entity.type) ? polymerIds : ligandIds).push(entity.chainIds?.[copy] ?? "");
+      if (POLYMER_TYPES.includes(entity.type)) polymerCyclic.push(entity.cyclic === true);
       if (POLYMER_TYPES.includes(entity.type)) {
         for (const modification of entity.modifications ?? []) {
           modifications.push({
@@ -952,6 +956,7 @@ export function expandEntities(entities) {
     ...(bonds.length === 0 ? {} : { bonds }),
     ...(coordinationBonds.length === 0 ? {} : { coordinationBonds }),
     ...(constraints.length === 0 ? {} : { constraints }),
+    ...(polymerCyclic.includes(true) ? { polymerCyclic } : {}),
     sequence: chains.join(":"),
   };
 }

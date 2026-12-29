@@ -77,6 +77,10 @@ export function makeQueryOnlyFeatures(
   const identity = chainAware
     ? chainIdentity(length, options.chainLengths, options.chainSequences)
     : {};
+  // 🔴 A HEAD-TO-TAIL CYCLIC CHAIN (`polymerCyclic`, one flag a chain): each residue carries its chain's period
+  // (its length, 0 for a linear chain) and its chain, and the embedder wraps a SAME-chain offset at that period.
+  // Absent unless a chain is cyclic, so every other fold's features, and so its shaders, are unchanged.
+  const cyclic = cyclicChainFeatures(length, options.chainLengths, options.polymerCyclic);
   const atom37ToAtom14 = new Float32Array(length * 37);
   const atom37Mask = new Float32Array(length * 37);
   for (let residue = 0; residue < length; residue += 1) {
@@ -108,6 +112,7 @@ export function makeQueryOnlyFeatures(
       ...(chainAware
         ? { asymId: identity.asymId.slice(), entityId: identity.entityId.slice(),
           symId: identity.symId.slice() } : {}),
+      ...(cyclic === null ? {} : { cyclicPeriod: cyclic.period.slice(), cyclicChain: cyclic.chain.slice() }),
       extraMsa: new Float32Array(length), extraHasDeletion: new Float32Array(length),
       extraDeletionValue: new Float32Array(length), extraMsaMask: new Float32Array(length),
       residueIndex: residueIndex.slice(), aatype: aatype.slice(), seqMask: seqMask.slice(),
@@ -116,4 +121,26 @@ export function makeQueryOnlyFeatures(
     });
   }
   return result;
+}
+
+/**
+ * Each residue's cyclic period (its chain's length where that chain is head-to-tail cyclic, else 0) and its chain
+ * index, or null when no chain is cyclic. `polymerCyclic` is one flag a chain, in `chainLengths`' order.
+ */
+export function cyclicChainFeatures(length, chainLengths, polymerCyclic) {
+  if (polymerCyclic === undefined || !polymerCyclic.includes(true)) return null;
+  const lengths = chainLengths ?? [length];
+  if (polymerCyclic.length !== lengths.length) {
+    throw new RangeError(`polymerCyclic has ${polymerCyclic.length} flags for ${lengths.length} chains`);
+  }
+  const period = new Float32Array(length);
+  const chain = new Float32Array(length);
+  let at = 0;
+  lengths.forEach((chainLength, index) => {
+    period.fill(polymerCyclic[index] === true ? chainLength : 0, at, at + chainLength);
+    chain.fill(index, at, at + chainLength);
+    at += chainLength;
+  });
+  if (at !== length) throw new RangeError(`chainLengths sum to ${at}, not ${length}`);
+  return { period, chain };
 }

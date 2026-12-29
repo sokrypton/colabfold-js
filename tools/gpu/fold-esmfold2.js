@@ -347,10 +347,14 @@ export async function main(device, args = []) {
   // times, and a key absent from one of them is a key thrown away on whichever
   // path took it - which is exactly how `modifications` went missing in
   // web/app.js. CLAUDE.md's allow-list trap; forward the object.
+  // --cyclic=1,0: which polymer chains are head-to-tail cyclic (expandEntities' polymerCyclic)
+  const cyclicFlags = option(args, "cyclic", "") === "" ? []
+    : option(args, "cyclic", "").split(",").map((flag) => flag === "1");
   const entitiesFor = () =>
-    (kinds === "" && ligands.length === 0 && modifications.length === 0)
+    (kinds === "" && ligands.length === 0 && modifications.length === 0 && !cyclicFlags.includes(true))
       ? sequence
       : { sequence,
+          ...(cyclicFlags.includes(true) ? { polymerCyclic: cyclicFlags } : {}),
           ...(kinds === "" ? {} : { chainKinds: kinds.split(",") }),
           ...(ligands.length === 0 ? {} : { ligands }),
           ...(modifications.length === 0 ? {} : { modifications }) };

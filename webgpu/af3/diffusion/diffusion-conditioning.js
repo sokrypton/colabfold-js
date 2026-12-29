@@ -46,6 +46,7 @@ const CONDITIONING_STEP_WORK = 4e9;
 
 const STATIC_UPLOADS = new WeakMap();
 import { residentWeightBuffer } from "../../runtime/resident.js";
+import { hasCyclic, wgslWithCyclic } from "../../../shared/af3/featurise/cyclic.js";
 import { deviceTuning, shapedKnob } from "../../runtime/device-profile.js";
 import { singleCondPadding, singleCondPaddingWgsl, singleCondTail } from "../../../shared/af3/dialect.js";
 import { createTransitionShader, packTransitionWeights, transitionRowTile, transitionWidth }
@@ -749,7 +750,7 @@ export class Af3DiffusionConditioningGpu {
     await this.#compileFor(tokens, weights, dialect, undefined);
   }
 
-  async #compileFor(tokens, weights, dialect, reusePair) {
+  async #compileFor(tokens, weights, dialect, reusePair, cyclic = false) {
     const pairs = tokens * tokens;
     const pairChannels = weights.pairChannels;
     const seqChannels = weights.seqChannels;
@@ -778,6 +779,12 @@ export class Af3DiffusionConditioningGpu {
                     targetFeatWidth, noiseChannels, singleBias,
                     padding, tail, split, projectedRelpos, trunkPairChannels };
     const sources = createConditioningShaders(shape, noisePacked.offsets);
+    // A head-to-tail cyclic chain: the pair's residue offset wraps at its period, read from a sixth feature row - only
+    // such a fold compiles it, so every other keeps its exact source and key
+    if (cyclic) sources.pairInitial = wgslWithCyclic(sources.pairInitial, {
+      anchor: "fn sym_id(t: u32) -> i32 { return features[4u * TOKENS + t]; }",
+      finds: ["residue_index(i) - residue_index(j)"], period: "cyclic_period(j)",
+      periodFn: "fn cyclic_period(t: u32) -> i32 { return features[5u * TOKENS + t]; }" });
     const base = `af3-diffcond:${tokens}:${pairChannels}:${seqChannels}:${targetFeatWidth}`
       // 🔴 THE MODE IS IN THE KEY. Two of the three shapes can produce the same
       // dimensions with different kernels, and a cache indexed on dimensions
@@ -785,7 +792,7 @@ export class Af3DiffusionConditioningGpu {
       // has now paid for four times.
       + `:${noiseChannels}:${padding.join(",")}${tail ? `t${tail}` : ""}:${split ? trunkPairChannels : 0}`
       + `:${projectedRelpos ? `pr${trunkPairChannels}` : ""}`
-      + `:ts${trunkSingleChannels}${singleBias ? ":sb" : ""}`;
+      + `:ts${trunkSingleChannels}${singleBias ? ":sb" : ""}${cyclic ? ":cy" : ""}`;
     // Every pipeline here is ASKED FOR before any is awaited, so the browser
     // builds them together; awaited one by one they were ten serial compiles
     // on a cold denoiser call.
@@ -873,11 +880,12 @@ export class Af3DiffusionConditioningGpu {
     }
 
     const { shape, base, compiled, transitionPipelines, singleTile } =
-      await this.#compileFor(tokens, weights, input.dialect, reusePair);
+      await this.#compileFor(tokens, weights, input.dialect, reusePair, hasCyclic(input.features?.cyclicPeriod));
     // ...and the third mode, carried on the shape with it so `run` and the
     // shader factory cannot disagree about which kernel is compiled.
     const { split, projectedRelpos } = shape;
-    const featureNames = ["residueIndex", "tokenIndex", "asymId", "entityId", "symId"];
+    const featureNames = ["residueIndex", "tokenIndex", "asymId", "entityId", "symId",
+      ...(hasCyclic(input.features?.cyclicPeriod) ? ["cyclicPeriod"] : [])];
     for (const name of featureNames) {
       if (input.features[name] === undefined) throw new Error(`features.${name} is required`);
     }
@@ -927,7 +935,7 @@ export class Af3DiffusionConditioningGpu {
       const trunkSingle = persistentUpload("cond.trunk-single", input.trunkSingle);
       const targetFeat = persistentUpload("cond.target", input.targetFeat);
       const features = onlyIfNew(() => {
-        const featureData = new Int32Array(5 * tokens);
+        const featureData = new Int32Array(featureNames.length * tokens);
         featureNames.forEach((name, index) => {
           const source = input.features[name];
           for (let t = 0; t < tokens; t += 1) featureData[index * tokens + t] = source[t];

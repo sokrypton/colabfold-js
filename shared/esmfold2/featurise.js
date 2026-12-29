@@ -32,6 +32,7 @@
  * biases make its response to a zero state non-zero. `lmZeroTokens` is the list
  * of tokens that need that constant instead of a tower output.
  */
+import { cyclicPeriods } from "../af3/featurise/cyclic.js";
 import { canonicallyNamedLigand } from "../af3/featurise/batch.js";
 import { featuriseProtein } from "../af3/featurise/featurise.js";
 
@@ -306,6 +307,8 @@ export function featuriseForEsmfold2(input, options = {}) {
     tokenBonds: batch.bondMatrix ?? new Float32Array(tokens * tokens),
     tokenMask: new Float32Array(tokens).fill(1),
     sequence: batch.sequence, chains: batch.chains, chainKinds: batch.chainKinds,
+    // a cyclic chain: the trunk's, diffusion's and confidence head's relative encodings are AF3's, and wrap (cyclic.js)
+    cyclicPeriod: cyclicPeriods(Array.from(batch.asymId, (asym) => asym - 1), batch.residueIndex, request.polymerCyclic),
   };
 }
 

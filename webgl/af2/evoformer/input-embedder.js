@@ -45,6 +45,7 @@
  */
 import { ONE_TARGET, PRELUDE, memoSource } from "../../runtime/execution.js";
 import { layerNorm } from "../../kernels/layer-norm.js";
+import { glslWithCyclic } from "../../../shared/af3/featurise/cyclic.js";
 
 /** @typedef {import("../../runtime/storage.js").Tensor} Tensor */
 
@@ -383,9 +384,10 @@ export function inputEmbedder(execution, call) {
   });
 
   const chains = call.residueIdentity !== undefined;
+  const cyclic = call.cyclicTable !== undefined;
   const pair = execution.allocate(length * length * pairChannels, "embed.pair");
   execution.dispatch({
-    source: pairEmbedSource({ length, targetChannels, pairChannels, chains }),
+    source: pairEmbedSource({ length, targetChannels, pairChannels, chains, ...(cyclic ? { cyclic: true } : {}) }),
     output: pair,
     inputs: {
       targetTex: targetFeatures, previousPairTex: normalisedPair,
@@ -397,6 +399,7 @@ export function inputEmbedder(execution, call) {
       ...(chains
         ? { identityTex: call.residueIdentity }
         : { residueIndexTex: residueIndex }),
+      ...(cyclic ? { cyclicTex: call.cyclicTable } : {}),
       leftWeightTex: w.leftSingleWeight, leftBiasTex: w.leftSingleBias,
       rightWeightTex: w.rightSingleWeight, rightBiasTex: w.rightSingleBias,
       positionWeightTex: w.previousPositionWeight, positionBiasTex: w.previousPositionBias,
@@ -412,4 +415,16 @@ export function inputEmbedder(execution, call) {
 // Every builder above, memoised on its arguments (`memoSource` in webgl/runtime/execution.js).
 export const msaEmbedSource = memoSource(msaEmbedSourceUncached);
 export const extraMsaEmbedSource = memoSource(extraMsaEmbedSourceUncached);
-export const pairEmbedSource = memoSource(pairEmbedSourceUncached);
+// (a fold with a head-to-tail cyclic chain - `cyclic: true` in the shape - wraps a SAME-chain residue offset at the
+// chain's period, read from `cyclicTex`, `[period..., chain...]`; every other fold compiles the source above, unchanged)
+export const pairEmbedSource = memoSource((shape) => {
+  const built = pairEmbedSourceUncached(shape);
+  if (shape.cyclic !== true) return built;
+  const index = shape.chains ? "identityTex" : "residueIndexTex";
+  return glslWithCyclic(built, {
+    anchor: "uniform sampler2D relativeBiasTex;",
+    finds: [`int(fetch1(${index}, i)) - int(fetch1(${index}, j))`],
+    period: "(fetch1(cyclicTex, L + i) == fetch1(cyclicTex, L + j) ? int(fetch1(cyclicTex, j)) : 0)",
+    periodFn: "uniform sampler2D cyclicTex;\n",
+  });
+});

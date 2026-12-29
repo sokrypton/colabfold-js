@@ -54,6 +54,7 @@ import { foldingTrunk } from "../trunk.js";
 import { shimPair, towerSingle } from "../../esmc/tower.js";
 import { sumSource } from "../atom-transformer.js";
 import { linear } from "../../kernels/linear.js";
+import { hasCyclic } from "../../../shared/af3/featurise/cyclic.js";
 
 /** @typedef {import("../../runtime/storage.js").Tensor} Tensor */
 
@@ -196,14 +197,14 @@ export function foldEsmfold2(execution, call) {
   const identity = upload(tokenIdentity(features, tokens), "ef2.identity");
   const bonds = upload(features.tokenBonds, "ef2.bonds");
   const initial = zInit(execution, {
-    xInputs: sInputs, identity, bonds, languageModelPair,
+    xInputs: sInputs, identity, bonds, languageModelPair, cyclic: hasCyclic(features.cyclicPeriod),
     tokens, inputChannels: shape.singleInputs, channels, weights: w.featuriser,
   });
   execution.release(languageModelPair);
   // The same relative encoding the confidence head adds after its norm.
   const relative = execution.allocate(pairs * channels, "ef2.relative");
   execution.dispatch({
-    source: relativeEncodingSource(tokens, channels),
+    source: relativeEncodingSource(tokens, channels, hasCyclic(features.cyclicPeriod)),
     output: relative,
     inputs: { identityTex: identity, weightTex: w.featuriser.relativePosition },
     label: `ef2.relative:${tokens}x${channels}`,

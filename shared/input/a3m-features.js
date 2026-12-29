@@ -296,6 +296,7 @@ function planA3mFeatures(a3mText, tables, options) {
   const base = makeQueryOnlyFeatures(alignment.query, tables, {
     recycles: 0, chainLengths: options.chainLengths,
     chainAware: options.chainAware, chainSequences: options.chainSequences,
+    ...(options.polymerCyclic === undefined ? {} : { polymerCyclic: options.polymerCyclic }),
     legacyBreaks: options.legacyBreaks, forcePerChainNumbering: options.forcePerChainNumbering,
     maskedMsaCodes: [Float32Array.from(encoded.subarray(0, length))],
   })[0];
@@ -475,6 +476,10 @@ function finishRecycle(plan, assignments, context) {
       // than rebuilt, so there is one place that decides what the chains are.
       ...(base.asymId === undefined ? {} : {
         asymId: base.asymId.slice(), entityId: base.entityId.slice(), symId: base.symId.slice(),
+      }),
+      // ...and the head-to-tail cyclic chains, likewise only where one is
+      ...(base.cyclicPeriod === undefined ? {} : {
+        cyclicPeriod: base.cyclicPeriod.slice(), cyclicChain: base.cyclicChain.slice(),
       }),
       msaSequences: centers.length, extraSequences, targetChannels: 22, msaFeatureChannels: 49,
     };

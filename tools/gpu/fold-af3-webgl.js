@@ -60,7 +60,7 @@ import {
 import {
   AF3_HALF_WEIGHT_FLOOR, af3PoolFollowsFold, af3PoolLimitBytes, foldMsa,
 } from "../../webgl/af3/model/fold-batch.js";
-import { DIFFUSION_DEFAULTS, foldBatch } from "../../webgpu/af3/fold.js";
+import { DIFFUSION_DEFAULTS, foldBatch, toPdb } from "../../webgpu/af3/fold.js";
 import { relativeRms } from "./relative-rms.js";
 import { modelAlphaCarbons, superpose } from "./superpose.js";
 
@@ -197,6 +197,8 @@ export async function main(device, args) {
     maxSequences: maxMsa, ...(ligands.length === 0 ? {} : { ligands }),
     ...featuriserDialect(weights.trunk.dialect),
     ...(chainKinds === "" ? {} : { chainKinds: chainKinds.split(",") }),
+    // --cyclic=1,0: which polymer chains are head-to-tail cyclic (expandEntities' polymerCyclic)
+    ...(option(args, "cyclic", "") === "" ? {} : { polymerCyclic: option(args, "cyclic", "").split(",").map((flag) => flag === "1") }),
     ...(constraints.length === 0 ? {} : { constraints, modelName: weights.trunk.dialect.name ?? "this model" }),
   });
   const { tokens, dense } = batch;
@@ -590,6 +592,8 @@ export async function main(device, args) {
   }
 
   return {
+    // --pdb: this backend's structure through AF3's writer (a scorer outside this tool)
+    ...(flag(args, "pdb") && !trunkOnly ? { pdb: toPdb(batch, result.positions) } : {}),
     bundle, model: store.manifest?.model?.name ?? null,
     sequence: sequence.length, tokens, dense, atoms: tokens * dense,
     subsets: batch.subsets, queries: batch.shape.queries, keys: batch.shape.keys,

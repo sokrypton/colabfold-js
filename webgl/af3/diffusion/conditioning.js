@@ -48,6 +48,7 @@ import { layerNorm } from "../../kernels/layer-norm.js";
 import { linear } from "../../kernels/linear.js";
 import { singleCondPadding, singleCondSource, singleCondTail } from "../../../shared/af3/dialect.js";
 import { sumSource } from "./atom-attention.js";
+import { cyclicIdentitySource, identityIsCyclic } from "../trunk/embedder.js";
 
 /** @typedef {import("../../runtime/storage.js").Tensor} Tensor */
 
@@ -249,7 +250,7 @@ export function pairConditioning(execution, call) {
   // runs over the full 139 columns either way.
   const relative = execution.allocate(pairs * relativeWidth, "af3.diffcond.relative");
   execution.dispatch({
-    source: rawRelativeSource(tokens, relativeWidth),
+    source: rawRelativeSource(tokens, relativeWidth, identityIsCyclic(identity, tokens)),
     output: relative,
     inputs: { identityTex: identity },
     label: `af3.diffcond.relative:${tokens}x${relativeWidth}`,
@@ -504,4 +505,5 @@ void main() {
 export const singleConcatSource = memoSource(singleConcatSourceUncached);
 export const concatenateSource = memoSource(concatenateSourceUncached);
 export const broadcastRowSource = memoSource(broadcastRowSourceUncached);
-export const rawRelativeSource = memoSource(rawRelativeSourceUncached);
+export const rawRelativeSource = memoSource((tokens, relativeWidth, cyclic = false) => cyclicIdentitySource(
+  rawRelativeSourceUncached(tokens, relativeWidth), cyclic, "int(residueI) - int(residueJ)", "uniform sampler2D identityTex;"));

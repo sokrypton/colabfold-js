@@ -1,6 +1,7 @@
 import { ATTENTION_NORMALIZE_SHADER, createAttentionNormParameters } from "../../kernels/attention.js";
 import { GpuBufferAllocator } from "../../runtime/allocator.js";
 import { pipelineCacheForDevice } from "../../runtime/pipeline-cache.js";
+import { hasCyclic, wgslWithCyclic } from "../../../shared/af3/featurise/cyclic.js";
 
 const GRID_WIDTH = 32_768;
 const ceilDivide = (value, divisor) => Math.ceil(value / divisor);
@@ -155,6 +156,27 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
   output[index] = result;
 }`;
 
+/**
+ * The pair kernel for a fold with a head-to-tail cyclic chain: a same-chain residue offset wrapped at the chain's
+ * period, read from an extra binding of `[period, chain]` a residue (cyclicTable). Every other fold compiles
+ * PAIR_SHADER itself, unchanged, under its own key.
+ */
+const CYCLIC_PAIR_SHADER = wgslWithCyclic(PAIR_SHADER, {
+  anchor: "@group(0) @binding(7) var<storage, read_write> output: array<f32>;",
+  finds: ["i32(residue_index[i]) - i32(residue_index[j])"],
+  period: "select(0, i32(cyclic[j]), cyclic[p.length + i] == cyclic[p.length + j])",
+  periodFn: "@group(0) @binding(8) var<storage, read> cyclic: array<f32>;\n",
+});
+
+/** `[period..., chain...]` for a cyclic fold's pair kernel, or null for every other fold. */
+export function cyclicTable(input) {
+  if (!hasCyclic(input.cyclicPeriod)) return null;
+  const table = new Float32Array(2 * input.length);
+  table.set(input.cyclicPeriod.subarray(0, input.length), 0);
+  table.set(input.cyclicChain.subarray(0, input.length), input.length);
+  return table;
+}
+
 /** Encode the input embedding into an existing execution without crossing the CPU boundary. */
 export async function encodeInputEmbedder(
   execution,
@@ -172,10 +194,12 @@ export async function encodeInputEmbedder(
     throw new RangeError("resident recycle tensor shape mismatch");
   }
   const packed = packWeights(input);
+  const cyclic = cyclicTable(input);
   const [normalize, msaPipeline, pairPipeline, extraPipeline] = await Promise.all([
     execution.pipelines.get("embed:normalize", ATTENTION_NORMALIZE_SHADER),
     execution.pipelines.get("embed:msa", MSA_SHADER),
-    execution.pipelines.get("embed:pair", PAIR_SHADER),
+    cyclic === null ? execution.pipelines.get("embed:pair", PAIR_SHADER)
+      : execution.pipelines.get("embed:pair:cy", CYCLIC_PAIR_SHADER),
     execution.pipelines.get("embed:extra", EXTRA_SHADER),
   ]);
   const temporaries = [];
@@ -222,7 +246,8 @@ export async function encodeInputEmbedder(
     grid[0], grid[1]);
   grid = execution.linearGrid(pairElements);
   execution.dispatch(encoder, pairPipeline,
-    [target, previousPairNormalized, previousPositions, aatype, residueIndex, weights, params, pair], grid[0], grid[1]);
+    [target, previousPairNormalized, previousPositions, aatype, residueIndex, weights, params, pair,
+      ...(cyclic === null ? [] : [temporaryUpload("embed.cyclic", cyclic)])], grid[0], grid[1]);
   grid = execution.linearGrid(extraElements);
   execution.dispatch(encoder, extraPipeline, [extraMsaInput, hasDeletion, deletionValue, weights, params, extra],
     grid[0], grid[1]);
@@ -241,10 +266,12 @@ export class InputEmbedderGpu {
 
   async run(input) {
     const packed = packWeights(input);
+    const cyclic = cyclicTable(input);
     const [normalize, msaPipeline, pairPipeline, extraPipeline] = await Promise.all([
       this.pipelines.get("embed:normalize", ATTENTION_NORMALIZE_SHADER),
       this.pipelines.get("embed:msa", MSA_SHADER),
-      this.pipelines.get("embed:pair", PAIR_SHADER),
+      cyclic === null ? this.pipelines.get("embed:pair", PAIR_SHADER)
+        : this.pipelines.get("embed:pair:cy", CYCLIC_PAIR_SHADER),
       this.pipelines.get("embed:extra", EXTRA_SHADER),
     ]);
     const allocations = [];
@@ -323,7 +350,8 @@ export class InputEmbedderGpu {
       let dispatch = grid(msaElements);
       pass(msaPipeline, [target, msaFeatures, previousMsaNormalized, weights, params, msa], dispatch[0], dispatch[1]);
       dispatch = grid(pairElements);
-      pass(pairPipeline, [target, previousPairNormalized, previousPositions, aatype, residueIndex, weights, params, pair],
+      pass(pairPipeline, [target, previousPairNormalized, previousPositions, aatype, residueIndex, weights, params, pair,
+        ...(cyclic === null ? [] : [upload("embed.cyclic", cyclic)])],
         dispatch[0], dispatch[1]);
       dispatch = grid(extraElements);
       pass(extraPipeline, [extraMsaInput, hasDeletion, deletionValue, weights, params, extra], dispatch[0], dispatch[1]);

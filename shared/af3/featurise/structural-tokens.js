@@ -409,6 +409,8 @@ export function structuralBatch(batch, layout = structuralLayout(batch)) {
     tokensToQueries: gathers.tokensToQueries,
     tokensToKeys: gathers.tokensToKeys,
     tokenAtomsToPseudoBeta: gathers.tokenAtomsToPseudoBeta,
-    features: { residueIndex, tokenIndex, asymId, entityId, symId },
+    features: { residueIndex, tokenIndex, asymId, entityId, symId,
+      // each structural token its chain's period (colabfold-jax struct/cyclic_period): the denoiser's encoding wraps too
+      ...(batch.features?.cyclicPeriod === undefined ? {} : { cyclicPeriod: take(batch.features.cyclicPeriod) }) },
   };
 }

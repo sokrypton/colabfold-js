@@ -75,8 +75,10 @@ function linear(input, rows, inChannels, outChannels, weights) {
  *
  * @returns {Int32Array} four bin indices per pair: residue, token, sameEntity, chain
  */
+import { cyclicOffset } from "../../shared/af3/featurise/cyclic.js";
+
 export function relativePositionBins(features, n, residxBins = 32, chainBins = 2) {
-  const { residueIndex, asymId, symId, entityId, tokenIndex } = features;
+  const { residueIndex, asymId, symId, entityId, tokenIndex, cyclicPeriod } = features;
   const bins = new Int32Array(n * n * 4);
   const clip = (value, high) => Math.min(Math.max(value, 0), high);
   for (let i = 0; i < n; i += 1) {
@@ -85,7 +87,9 @@ export function relativePositionBins(features, n, residxBins = 32, chainBins = 2
       const sameChain = asymId[i] === asymId[j];
       const sameResidue = residueIndex[i] === residueIndex[j];
       bins[at] = sameChain
-        ? clip(residueIndex[i] - residueIndex[j] + residxBins, 2 * residxBins)
+        // (a head-to-tail cyclic chain's offset wraps at its period - features.cyclicPeriod, absent with none)
+        ? clip((cyclicPeriod ? cyclicOffset(residueIndex[i] - residueIndex[j], cyclicPeriod[j])
+          : residueIndex[i] - residueIndex[j]) + residxBins, 2 * residxBins)
         : 2 * residxBins + 1;
       bins[at + 1] = (sameChain && sameResidue)
         ? clip(tokenIndex[i] - tokenIndex[j] + residxBins, 2 * residxBins)

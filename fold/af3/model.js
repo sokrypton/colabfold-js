@@ -531,6 +531,8 @@ export async function foldAf3(options) {
     // What each chain's letters mean. Absent, every chain is protein, which is
     // what every caller before nucleic acids meant.
     chainKinds: options.chainKinds,
+    // ...and which polymer chains are head-to-tail cyclic (expandEntities' polymerCyclic): their relative position wraps
+    ...(options.polymerCyclic === undefined ? {} : { polymerCyclic: options.polymerCyclic }),
     // ...and each chain's id (expandEntities' chainIds), which rf3 numbers its units by
     ...(options.chainIds === undefined ? {} : { chainIds: options.chainIds }),
   });

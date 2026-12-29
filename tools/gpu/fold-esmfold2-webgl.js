@@ -21,7 +21,8 @@
  * refused by name rather than measured.
  */
 import { HttpTensorStore } from "../../shared/bundles/http-tensor-store.js";
-import { featuriseForEsmfold2 } from "../../shared/esmfold2/featurise.js";
+import { featuriseForEsmfold2, toDensePositions } from "../../shared/esmfold2/featurise.js";
+import { toPdb } from "../../webgpu/af3/fold.js";
 import {
   atomDecoderWeights, atomEncoderWeights, confidenceHeadWeights,
   conditioningWeights, denoiserWeights, featuriserWeights, trunkBlockWeights,
@@ -169,7 +170,9 @@ export async function main(device, args) {
   }
   const loadMs = Math.round(performance.now() - loadStart);
 
-  const features = featuriseForEsmfold2(sequence);
+  // --cyclic=1,0: which polymer chains are head-to-tail cyclic (expandEntities' polymerCyclic)
+  const features = featuriseForEsmfold2(option(args, "cyclic", "") === "" ? sequence
+    : { sequence, polymerCyclic: option(args, "cyclic", "").split(",").map((flag) => flag === "1") });
 
   const gl = createWebGL2Context();
   // 🔴 `narrowAlignedX` IS ON FOR THIS MODEL AND OFF FOR AlphaFold 2 AND 3,
@@ -337,6 +340,8 @@ export async function main(device, args) {
   if (memory.live !== 0) failures.push(`${memory.live} tensors left live`);
 
   return {
+    // --pdb: the structure through AF3's writer, as fold-esmfold2.js writes it (a scorer outside this tool)
+    ...(flag(args, "pdb") ? { pdb: toPdb(features.batch, toDensePositions(features, result.coordinates)) } : {}),
     bundles: { fold: foldBundle, tower: towerBundle },
     model: manifest.trunk?.source ?? null,
     sequence: sequence.length,

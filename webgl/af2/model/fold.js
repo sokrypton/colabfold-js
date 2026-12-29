@@ -89,6 +89,7 @@ import {
 import {
   recycleConvergenceDistance, shouldStopAfterRecycle, validatedRecycleTolerance,
 } from "../../../shared/af2/model/recycle-convergence.js";
+import { hasCyclic } from "../../../shared/af3/featurise/cyclic.js";
 
 /** @typedef {import("../../runtime/storage.js").Tensor} Tensor */
 /**
@@ -309,6 +310,11 @@ export async function foldAf2(execution, call) {
       symId: featuresByRecycle[0].symId,
     }), "af2.residue-identity")
     : undefined;
+  // ...and a head-to-tail cyclic chain's `[period..., chain...]`, only where one is (the embedder's cyclic kernel)
+  const cyclicTable = hasCyclic(featuresByRecycle[0].cyclicPeriod)
+    ? execution.upload(Float32Array.from([...featuresByRecycle[0].cyclicPeriod, ...featuresByRecycle[0].cyclicChain]),
+      "af2.cyclic")
+    : undefined;
 
   // 🔴 THE MULTIMER TEMPLATE'S FEATURES ARE CONSTANT ACROSS PASSES EVEN THOUGH
   // ITS EMBEDDING IS NOT. The geometry and the template's aatype depend on the
@@ -392,6 +398,7 @@ export async function foldAf2(execution, call) {
       previousPositions,
       aatype, residueIndex,
       ...(identity === undefined ? {} : { residueIdentity: identity }),
+      ...(cyclicTable === undefined ? {} : { cyclicTable }),
       weights: w.embedding,
       length,
       msaSequences: features.msaSequences,
@@ -549,7 +556,7 @@ export async function foldAf2(execution, call) {
     aatype, atom37ToAtom14, atom37Mask, residueIndex]) {
     execution.release(tensor);
   }
-  for (const tensor of [identity, templateGeometry, templateAatype]) {
+  for (const tensor of [identity, cyclicTable, templateGeometry, templateAatype]) {
     if (tensor !== undefined) execution.release(tensor);
   }
   if (templateUpdate !== null) execution.release(templateUpdate);

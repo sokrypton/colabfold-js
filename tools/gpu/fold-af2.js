@@ -472,6 +472,9 @@ export async function main(device, args) {
         // planA3mFeatures. Default on, matching AlphaFold's make_msa_features.
         deduplicateMsa: !args.includes("--no-dedupe"),
         halfPair,
+        // --cyclic=1,0: which chains are head-to-tail cyclic (expandEntities' polymerCyclic)
+        ...(option(args, "cyclic", "") === "" ? {}
+          : { polymerCyclic: option(args, "cyclic", "").split(",").map((flag) => flag === "1") }),
         chainLengths: chains, ...regime },
       paeBreaks, undefined, onProgress,
     );

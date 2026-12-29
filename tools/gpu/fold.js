@@ -211,6 +211,9 @@ export async function main(device, args) {
       ...featuriserDialect(batchDialect),
       ...(ligands.length === 0 ? {} : { ligands }),
       ...(chainKinds === "" ? {} : { chainKinds: chainKinds.split(",") }),
+      // --cyclic=1,0: which polymer chains are head-to-tail cyclic (expandEntities' polymerCyclic)
+      ...(option(args, "cyclic", "") === "" ? {}
+        : { polymerCyclic: option(args, "cyclic", "").split(",").map((flag) => flag === "1") }),
     })
     : { batch: batchFromDump(dump), rows: { msa: [], depth: 1, unpairedFrom: 0 } };
   const { batch, rows } = built;

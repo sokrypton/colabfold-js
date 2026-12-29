@@ -31,6 +31,7 @@ import { trunkBlockWeights } from "../../shared/esmfold2/weights.js";
 import { Esmfold2TrunkGpu } from "../esmfold2/trunk.js";
 import { GpuBufferAllocator, settleReleasedMemory } from "../runtime/allocator.js";
 import { FLUSH_MIN_BYTES } from "../af3/trunk/pair-track.js";
+import { hasCyclic } from "../../shared/af3/featurise/cyclic.js";
 
 const W_Q = BIOEMU2.windowQueries;
 const W_K = BIOEMU2.windowKeys;
@@ -525,18 +526,26 @@ export class Bioemu2Gpu {
   async relpos(steps, prefix, g, out, accumulate) {
     const o = this.ops;
     const { f, T } = g;
-    const ints = new Int32Array(4 * T);
+    // (a head-to-tail cyclic chain: its period a fifth row, and the residue offset wrapped at it - d - p * round(d / p),
+    // round half to even, in integers as shared/af3/featurise/cyclic.js writes it; only a cyclic fold has this source)
+    const cyclic = hasCyclic(f.cyclic_period);
+    const ints = new Int32Array((cyclic ? 5 : 4) * T);
     for (let t = 0; t < T; t += 1) {
       ints[t] = f.asym_id[t]; ints[T + t] = f.entity_id[t]; ints[2 * T + t] = f.residue_index[t]; ints[3 * T + t] = f.sym_id[t];
+      if (cyclic) ints[4 * T + t] = f.cyclic_period[t];
     }
-    g.tokenInts ??= o.buffer("tokenInts", 4 * T, ints);
+    g.tokenInts ??= o.buffer("tokenInts", ints.length, ints);
     const tables = await Promise.all(["embed_rel_pos/weight", "embed_rel_token/weight", "embed_same_entity/weight",
       "embed_rel_chain/weight"].map((n) => this.w(`${prefix}/${n}`, { half: false })));
     steps.push(await o.map(`relpos${accumulate ? "+" : ""}`, T * T * 256, [{ buffer: out, write: true }, { buffer: g.tokenInts, type: "i32" },
       ...tables.map((buffer) => ({ buffer }))],
     `let T = U(0u); let c = i % 256u; let p = i / 256u; let a = p / T; let b = p % T;
   let sameChain = b1[a] == b1[b]; let sameRes = b1[2u * T + a] == b1[2u * T + b]; let sameEnt = b1[T + a] == b1[T + b];
-  var dres = clamp(b1[2u * T + a] - b1[2u * T + b] + 32, 0, 64); if (!sameChain) { dres = 65; }
+  ${cyclic ? `var dd = b1[2u * T + a] - b1[2u * T + b]; let pp = b1[4u * T + b];
+  if (pp > 0) { let aa = abs(dd); var qq = aa / pp; let rr = aa - qq * pp;
+    if (2 * rr > pp || (2 * rr == pp && (qq & 1) == 1)) { qq = qq + 1; } dd = select(-(aa - qq * pp), aa - qq * pp, dd >= 0); }
+  var dres = clamp(dd + 32, 0, 64); if (!sameChain) { dres = 65; }`
+    : "var dres = clamp(b1[2u * T + a] - b1[2u * T + b] + 32, 0, 64); if (!sameChain) { dres = 65; }"}
   var dtok = clamp(i32(a) - i32(b) + 32, 0, 64); if (!(sameChain && sameRes)) { dtok = 65; }
   var dch = clamp(b1[3u * T + a] - b1[3u * T + b] + 2, 0, 4); if (!sameEnt) { dch = 5; }
   var v = b2[u32(dres) * 256u + c] + b3[u32(dtok) * 256u + c] + b5[u32(dch) * 256u + c];
