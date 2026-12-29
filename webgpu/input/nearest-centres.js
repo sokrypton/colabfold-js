@@ -47,6 +47,9 @@ const WORKGROUP = 64;
 // The most centres a tie-splitting search holds scores for: 4 KiB of workgroup memory, far inside the 16 KiB
 // every WebGPU device offers, and twice the 508 clusters AF-Multimer samples.
 const MAX_TIE_CENTRES = 1024;
+const DEFAULT_MAX_WORKGROUPS = 65535;
+const DEFAULT_MAX_STORAGE_BINDING_BYTES = 128 * 1024 * 1024;
+const DEFAULT_MAX_BUFFER_BYTES = 256 * 1024 * 1024;
 
 const SHADER = `
 struct Parameters {
@@ -168,9 +171,237 @@ async function pipelineFor(device) {
  *            words: number, rows: number, centres: number, splitTies?: boolean}} Search
  */
 
+const tieWordsOf = (search) => (search.splitTies ? Math.ceil(search.centres / 32) : 0);
+
 /**
- * Run every search in one submit and return each search's answer, in the order given, in the host loop's
- * shape: `{best: Uint16Array, ties: Uint32Array | undefined, tieWords: number}`.
+ * Partition searches into bounded row-slices and submit chunks so every dispatch
+ * stays within `maxComputeWorkgroupsPerDimension`, every storage binding stays
+ * within `maxStorageBufferBindingSize`, and every buffer stays within `maxBufferSize`.
+ * When all searches fit, this produces one chunk with one slice per search.
+ */
+function planChunks(searches, limits, stride) {
+  const maxWorkgroups = limits?.maxComputeWorkgroupsPerDimension ?? DEFAULT_MAX_WORKGROUPS;
+  const maxBufferBytes = limits?.maxBufferSize ?? DEFAULT_MAX_BUFFER_BYTES;
+  const maxStorageBytes = Math.min(
+    limits?.maxStorageBufferBindingSize ?? DEFAULT_MAX_STORAGE_BINDING_BYTES,
+    maxBufferBytes,
+  );
+  const paramBytes = (count) => (count === 0 ? 0 : (count - 1) * stride + 32);
+
+  const slices = [];
+  for (const [searchIndex, search] of searches.entries()) {
+    if (search.rows === 0) continue;
+    const tieWords = tieWordsOf(search);
+    if (search.centreWords.byteLength > maxStorageBytes) {
+      throw new RangeError(`nearest-centre search centres require ${search.centreWords.byteLength} bytes, `
+        + `past the device's ${maxStorageBytes}-byte storage binding limit`);
+    }
+    const rowLimits = [
+      maxWorkgroups,
+      Math.floor(maxStorageBytes / 4),
+      Math.floor(maxBufferBytes / ((1 + tieWords) * 4)),
+    ];
+    if (search.words > 0) rowLimits.push(Math.floor(maxStorageBytes / (search.words * 4)));
+    if (tieWords > 0) rowLimits.push(Math.floor(maxStorageBytes / (tieWords * 4)));
+    const maxSliceRows = Math.min(...rowLimits);
+    if (maxSliceRows < 1 || maxStorageBytes < 4 || maxBufferBytes < 32) {
+      throw new RangeError("nearest-centre search cannot fit even one row inside the device's WebGPU limits");
+    }
+    for (let rowStart = 0; rowStart < search.rows; rowStart += maxSliceRows) {
+      const rows = Math.min(maxSliceRows, search.rows - rowStart);
+      slices.push({ searchIndex, search, rowStart, rows, tieWords });
+    }
+  }
+
+  const chunks = [];
+  const makeChunk = () => ({
+    centreOffsets: new Map(),
+    centreUploads: [],
+    centreWordsTotal: 0,
+    extraWordsTotal: 0,
+    outputWordsTotal: 0,
+    tieWordsTotal: 0,
+    slices: [],
+  });
+
+  const tryAdd = (target, slice) => {
+    const { searchIndex, search, rows, tieWords } = slice;
+    const extraWordsLen = rows * search.words;
+    const hasCentres = target.centreOffsets.has(searchIndex);
+    const addCentreWords = hasCentres ? 0 : search.centreWords.length;
+    const nextCentreBytes = Math.max(4, (target.centreWordsTotal + addCentreWords) * 4);
+    const nextExtraBytes = Math.max(4, (target.extraWordsTotal + extraWordsLen) * 4);
+    const nextOutputBytes = Math.max(4, (target.outputWordsTotal + rows) * 4);
+    const nextTieBytes = Math.max(4, (target.tieWordsTotal + rows * tieWords) * 4);
+    const nextReadbackBytes = Math.max(4, (target.outputWordsTotal + rows
+      + target.tieWordsTotal + rows * tieWords) * 4);
+    const nextParamBytes = paramBytes(target.slices.length + 1);
+    if (nextCentreBytes > maxStorageBytes
+      || nextExtraBytes > maxStorageBytes
+      || nextOutputBytes > maxStorageBytes
+      || nextTieBytes > maxStorageBytes
+      || nextReadbackBytes > maxBufferBytes
+      || nextParamBytes > maxBufferBytes) {
+      return false;
+    }
+    let centreOffset = target.centreOffsets.get(searchIndex);
+    if (centreOffset === undefined) {
+      centreOffset = target.centreWordsTotal;
+      target.centreOffsets.set(searchIndex, centreOffset);
+      target.centreUploads.push({ offset: centreOffset, words: search.centreWords });
+      target.centreWordsTotal += search.centreWords.length;
+    }
+    const extraOffset = target.extraWordsTotal;
+    const outputOffset = target.outputWordsTotal;
+    const tieOffset = target.tieWordsTotal;
+    target.extraWordsTotal += extraWordsLen;
+    target.outputWordsTotal += rows;
+    target.tieWordsTotal += rows * tieWords;
+    target.slices.push({
+      ...slice,
+      centreOffset,
+      extraOffset,
+      outputOffset,
+      tieOffset,
+    });
+    return true;
+  };
+
+  let chunk = null;
+  for (const slice of slices) {
+    if (chunk === null || !tryAdd(chunk, slice)) {
+      chunk = makeChunk();
+      if (!tryAdd(chunk, slice)) {
+        throw new RangeError("nearest-centre search slice cannot fit inside the device's WebGPU limits");
+      }
+      chunks.push(chunk);
+    }
+  }
+  return chunks;
+}
+
+async function runChunk(device, pipeline, bindLayout, stride, chunk, results) {
+  const buffers = [];
+  const create = (descriptor) => {
+    const buffer = device.createBuffer(descriptor);
+    buffers.push(buffer);
+    return buffer;
+  };
+  let scopeOpen = false;
+  try {
+    device.pushErrorScope("validation");
+    scopeOpen = true;
+
+    const centres = create({
+      label: "features.centres", size: Math.max(4, chunk.centreWordsTotal * 4),
+      usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
+    });
+    const extras = create({
+      label: "features.extras", size: Math.max(4, chunk.extraWordsTotal * 4),
+      usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
+    });
+    const output = create({
+      label: "features.assignments", size: Math.max(4, chunk.outputWordsTotal * 4),
+      usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC,
+    });
+    const tieBuffer = create({
+      label: "features.ties", size: Math.max(4, chunk.tieWordsTotal * 4),
+      usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC,
+    });
+    // (one readback for both answers: the assignments, then the tie masks)
+    const readback = create({
+      label: "features.assignments.read",
+      size: Math.max(4, (chunk.outputWordsTotal + chunk.tieWordsTotal) * 4),
+      usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST,
+    });
+    const parameters = create({
+      label: "features.nearest-centres.parameters",
+      size: (chunk.slices.length - 1) * stride + 32,
+      usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+    });
+
+    for (const { offset, words } of chunk.centreUploads) {
+      if (words.byteLength > 0) {
+        device.queue.writeBuffer(centres, offset * 4, words);
+      }
+    }
+    for (const [index, slice] of chunk.slices.entries()) {
+      const { search } = slice;
+      const extraSlice = slice.rowStart === 0 && slice.rows === search.rows
+        && search.extraWords.length === slice.rows * search.words
+        ? search.extraWords
+        : search.extraWords.subarray(slice.rowStart * search.words,
+            (slice.rowStart + slice.rows) * search.words);
+      if (extraSlice.byteLength > 0) {
+        device.queue.writeBuffer(extras, slice.extraOffset * 4, extraSlice);
+      }
+      const block = new Uint32Array(8);
+      block.set([slice.rows, search.centres, search.words,
+        slice.extraOffset, slice.centreOffset, slice.outputOffset,
+        slice.tieWords, slice.tieOffset]);
+      device.queue.writeBuffer(parameters, stride * index, block);
+    }
+
+    const bind = device.createBindGroup({
+      layout: bindLayout,
+      entries: [
+        { binding: 0, resource: { buffer: centres } },
+        { binding: 1, resource: { buffer: extras } },
+        { binding: 2, resource: { buffer: parameters, size: 32 } },
+        { binding: 3, resource: { buffer: output } },
+        { binding: 4, resource: { buffer: tieBuffer } },
+      ],
+    });
+
+    const encoder = device.createCommandEncoder({ label: "features.nearest-centres" });
+    const pass = encoder.beginComputePass({ label: "features.nearest-centres" });
+    pass.setPipeline(pipeline);
+    for (const [index, slice] of chunk.slices.entries()) {
+      pass.setBindGroup(0, bind, [stride * index]);
+      pass.dispatchWorkgroups(slice.rows);
+    }
+    pass.end();
+    encoder.copyBufferToBuffer(output, 0, readback, 0, Math.max(4, chunk.outputWordsTotal * 4));
+    if (chunk.tieWordsTotal > 0) {
+      encoder.copyBufferToBuffer(tieBuffer, 0, readback,
+        chunk.outputWordsTotal * 4, chunk.tieWordsTotal * 4);
+    }
+    device.queue.submit([encoder.finish()]);
+
+    scopeOpen = false;
+    const error = await device.popErrorScope();
+    if (error !== null) {
+      throw new Error(`WebGPU nearest-centres validation failed: ${error.message}`);
+    }
+
+    await readback.mapAsync(GPUMapMode.READ);
+    const all = new Uint32Array(readback.getMappedRange().slice(0));
+    readback.unmap();
+
+    for (const slice of chunk.slices) {
+      const target = results[slice.searchIndex];
+      for (let row = 0; row < slice.rows; row += 1) {
+        target.best[slice.rowStart + row] = all[slice.outputOffset + row];
+      }
+      if (slice.tieWords > 0) {
+        const srcStart = chunk.outputWordsTotal + slice.tieOffset;
+        const srcEnd = srcStart + slice.rows * slice.tieWords;
+        target.ties.set(all.subarray(srcStart, srcEnd), slice.rowStart * slice.tieWords);
+      }
+    }
+  } finally {
+    if (scopeOpen) {
+      await device.popErrorScope().catch(() => null);
+    }
+    for (const buffer of buffers) buffer.destroy();
+  }
+}
+
+/**
+ * Run every search (in one submit when it fits device limits, or chunked to stay
+ * inside `maxComputeWorkgroupsPerDimension`, `maxStorageBufferBindingSize`, and
+ * `maxBufferSize`) and return each search's answer, in the order given, in the
+ * host loop's shape: `{best: Uint16Array, ties: Uint32Array | undefined, tieWords: number}`.
  *
  * @param {GPUDevice} device
  * @param {Search[]} searches
@@ -193,101 +424,26 @@ export async function assignNearestCentres(device, searches) {
     }
   }
 
-  const { pipeline, bindLayout } = await pipelineFor(device);
+  const results = searches.map((search) => {
+    const tieWords = tieWordsOf(search);
+    return {
+      best: new Uint16Array(search.rows),
+      ties: tieWords === 0 ? undefined : new Uint32Array(search.rows * tieWords),
+      tieWords,
+    };
+  });
 
-  // One buffer for every search's centres, one for every search's extras, and
-  // one for every search's answers, so the whole set is a single submit.
-  const centreLengths = searches.map((s) => s.centreWords.length);
-  const extraLengths = searches.map((s) => s.extraWords.length);
-  const offsets = (lengths) => {
-    let at = 0;
-    return lengths.map((length) => { const start = at; at += length; return start; });
-  };
-  const centreAt = offsets(centreLengths);
-  const extraAt = offsets(extraLengths);
-  const outputAt = offsets(searches.map((s) => s.rows));
-  const centreTotal = centreLengths.reduce((sum, n) => sum + n, 0);
-  const extraTotal = extraLengths.reduce((sum, n) => sum + n, 0);
-  const outputTotal = searches.reduce((sum, s) => sum + s.rows, 0);
-  const tieWordsOf = (s) => (s.splitTies ? Math.ceil(s.centres / 32) : 0);
-  const tieAt = offsets(searches.map((s) => s.rows * tieWordsOf(s)));
-  const tieTotal = searches.reduce((sum, s) => sum + s.rows * tieWordsOf(s), 0);
-
-  const centres = device.createBuffer({
-    label: "features.centres", size: Math.max(4, centreTotal * 4),
-    usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
-  });
-  const extras = device.createBuffer({
-    label: "features.extras", size: Math.max(4, extraTotal * 4),
-    usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
-  });
-  const output = device.createBuffer({
-    label: "features.assignments", size: Math.max(4, outputTotal * 4),
-    usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC,
-  });
-  const tieBuffer = device.createBuffer({
-    label: "features.ties", size: Math.max(4, tieTotal * 4),
-    usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC,
-  });
-  // (one readback for both answers: the assignments, then the tie masks)
-  const readback = device.createBuffer({
-    label: "features.assignments.read", size: Math.max(4, (outputTotal + tieTotal) * 4),
-    usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST,
-  });
-  // 🔴 ONE UNIFORM BUFFER, BOUND AT A DYNAMIC OFFSET PER SEARCH, so a set of
-  // recycles is still one submit. The offset has to be a multiple of the
-  // device's alignment, which is 256 on every adapter measured.
+  // 🔴 ONE UNIFORM BUFFER, BOUND AT A DYNAMIC OFFSET PER DISPATCH, so a set of
+  // recycles that fits in device limits is still one submit. The offset has to
+  // be a multiple of the device's alignment, which is 256 on every adapter measured.
   const stride = Math.max(32,
     device.limits?.minUniformBufferOffsetAlignment ?? 256);
-  const parameters = device.createBuffer({
-    label: "features.nearest-centres.parameters", size: stride * searches.length,
-    usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
-  });
+  const chunks = planChunks(searches, device.limits, stride);
+  if (chunks.length === 0) return results;
 
-  for (const [index, search] of searches.entries()) {
-    device.queue.writeBuffer(centres, centreAt[index] * 4, search.centreWords);
-    device.queue.writeBuffer(extras, extraAt[index] * 4, search.extraWords);
-    const block = new Uint32Array(8);
-    block.set([search.rows, search.centres, search.words,
-      extraAt[index], centreAt[index], outputAt[index], tieWordsOf(search), tieAt[index]]);
-    device.queue.writeBuffer(parameters, stride * index, block);
+  const { pipeline, bindLayout } = await pipelineFor(device);
+  for (const chunk of chunks) {
+    await runChunk(device, pipeline, bindLayout, stride, chunk, results);
   }
-
-  const bind = device.createBindGroup({
-    layout: bindLayout,
-    entries: [
-      { binding: 0, resource: { buffer: centres } },
-      { binding: 1, resource: { buffer: extras } },
-      { binding: 2, resource: { buffer: parameters, size: 32 } },
-      { binding: 3, resource: { buffer: output } },
-      { binding: 4, resource: { buffer: tieBuffer } },
-    ],
-  });
-
-  const encoder = device.createCommandEncoder({ label: "features.nearest-centres" });
-  const pass = encoder.beginComputePass({ label: "features.nearest-centres" });
-  pass.setPipeline(pipeline);
-  for (const [index, search] of searches.entries()) {
-    if (search.rows === 0) continue;
-    pass.setBindGroup(0, bind, [stride * index]);
-    pass.dispatchWorkgroups(search.rows);
-  }
-  pass.end();
-  encoder.copyBufferToBuffer(output, 0, readback, 0, Math.max(4, outputTotal * 4));
-  if (tieTotal > 0) encoder.copyBufferToBuffer(tieBuffer, 0, readback, outputTotal * 4, tieTotal * 4);
-  device.queue.submit([encoder.finish()]);
-
-  await readback.mapAsync(GPUMapMode.READ);
-  const all = new Uint32Array(readback.getMappedRange().slice(0));
-  readback.unmap();
-  for (const buffer of [centres, extras, output, tieBuffer, readback, parameters]) buffer.destroy();
-
-  return searches.map((search, index) => {
-    const best = new Uint16Array(search.rows);
-    for (let row = 0; row < search.rows; row += 1) best[row] = all[outputAt[index] + row];
-    const tieWords = tieWordsOf(search);
-    const ties = tieWords === 0 ? undefined
-      : all.slice(outputTotal + tieAt[index], outputTotal + tieAt[index] + search.rows * tieWords);
-    return { best, ties, tieWords };
-  });
+  return results;
 }
