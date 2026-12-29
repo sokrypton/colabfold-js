@@ -156,6 +156,7 @@ function buildGrid(CA, mask, L, K) {
     if (mask[i] === 0) continue;
     n++;
     const x = CA[i * 3], y = CA[i * 3 + 1], z = CA[i * 3 + 2];
+    if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z)) return null;
     if (x < minX) minX = x;
     if (y < minY) minY = y;
     if (z < minZ) minZ = z;
@@ -163,13 +164,17 @@ function buildGrid(CA, mask, L, K) {
     if (y > maxY) maxY = y;
     if (z > maxZ) maxZ = z;
   }
-  const volume = Math.max((maxX - minX) * (maxY - minY) * (maxZ - minZ), 1);
+  const dx = maxX - minX, dy = maxY - minY, dz = maxZ - minZ;
+  if (!Number.isFinite(dx) || !Number.isFinite(dy) || !Number.isFinite(dz)) return null;
+  const volume = Math.max(dx, 1) * Math.max(dy, 1) * Math.max(dz, 1);
   const cell = Math.max(Math.cbrt((volume * K) / (n * 4)), 2);
+  if (!Number.isFinite(cell) || cell <= 0) return null;
 
-  const nx = Math.max(1, Math.ceil((maxX - minX) / cell) + 1);
-  const ny = Math.max(1, Math.ceil((maxY - minY) / cell) + 1);
-  const nz = Math.max(1, Math.ceil((maxZ - minZ) / cell) + 1);
+  const nx = Math.max(1, Math.ceil(dx / cell) + 1);
+  const ny = Math.max(1, Math.ceil(dy / cell) + 1);
+  const nz = Math.max(1, Math.ceil(dz / cell) + 1);
   const cells = nx * ny * nz;
+  if (!Number.isSafeInteger(cells) || cells <= 0 || cells > Math.min(1_000_000, n * 32)) return null;
 
   const cellOf = new Int32Array(L).fill(-1);
   const counts = new Int32Array(cells + 1);
