@@ -12,13 +12,23 @@
  * the profile. And its `#` line is skipped by `parseA3m`, so the same file over ONE row folded a heterodimer as one
  * fused chain.
  */
-import { parseA3m, unixLineEnds } from "../../input/a3m.js";
+import { unixLineEnds } from "../../input/a3m.js";
 import { splitMerged } from "./family-msa.js";
 
 /** the first record's aligned sequence (af3_export.h a3mQuery) */
 function a3mQuery(text) {
-  const second = text.indexOf("\n>", text.indexOf("\n>") + 1);
-  return parseA3m(second < 0 ? text : text.slice(0, second)).query;
+  const first = text.indexOf("\n>");
+  const start = text.startsWith(">") ? 0 : first < 0 ? -1 : first + 1;
+  if (start < 0) return "";
+  const second = text.indexOf("\n>", start + 1);
+  const slice = second < 0 ? text.slice(start) : text.slice(start, second);
+  let query = "";
+  for (const raw of slice.split(/\r?\n/).slice(1)) {
+    const line = raw.trim();
+    if (line === "" || line.startsWith("#")) continue;
+    for (const ch of line) if ((ch >= "A" && ch <= "Z") || ch === "-") query += ch;
+  }
+  return query;
 }
 
 /** the chains such a file holds: each distinct one once, if that is its width - else all, for the query check to judge */
@@ -49,13 +59,26 @@ export function splitColabFoldA3m(original, held) {
   return { paired: [text.slice(0, at + 1)], unpaired: splitMerged(`>query\n${query}${text.slice(at)}`, lengths, ids) };
 }
 
+/** drop a merged split's leading all-gap record (another chain's query), falling back to the chain's own query */
+function dropLeadingGapRow(a3m, sequence) {
+  const nl1 = a3m.indexOf("\n");
+  if (nl1 < 0) return a3m;
+  const nl2 = a3m.indexOf("\n", nl1 + 1);
+  if (nl2 < 0) return a3m;
+  if (/[A-Z]/.test(a3m.slice(nl1 + 1, nl2))) return a3m;
+  const rest = a3m.slice(nl2 + 1);
+  return rest === "" ? `>query\n${sequence}\n` : rest;
+}
+
 /** the held chains' alignments (merged, or one each) as one for each protein chain: a copy takes its own chain's rows */
-export function spreadOverCopies(a3ms, held, proteins) {
+export function spreadOverCopies(a3ms, held, proteins, keepGapRows = false) {
   if (a3ms.length === 0 || (held.length === proteins.length && held.every((chain, i) => chain === proteins[i]))) {
     return a3ms;
   }
   const lengths = held.map((chain) => chain.length), ids = held.map((_, i) => i + 1);
-  const own = a3ms.length === held.length ? a3ms : splitMerged(a3ms[0], lengths, ids, true);
+  const own = a3ms.length === held.length ? a3ms
+    : splitMerged(a3ms[0], lengths, ids, keepGapRows)
+      .map((one, k) => (keepGapRows ? one : dropLeadingGapRow(one, held[k])));
   return proteins.map((chain) => own[held.indexOf(chain)]);
 }
 
@@ -71,9 +94,9 @@ export function colabFoldComplex(original, proteins) {
   const text = unixLineEnds(original);
   const held = colabFoldChains(text, proteins);
   const split = splitColabFoldA3m(text, held);
-  const unpaired = spreadOverCopies(split === null ? [text] : split.unpaired, held, proteins);
+  const unpaired = spreadOverCopies(split === null ? [text] : split.unpaired, held, proteins, false);
   if (split === null && unpaired.length === 1) return null;
-  return { paired: split === null ? null : spreadOverCopies(split.paired, held, proteins), unpaired };
+  return { paired: split === null ? null : spreadOverCopies(split.paired, held, proteins, true), unpaired };
 }
 
 /**
