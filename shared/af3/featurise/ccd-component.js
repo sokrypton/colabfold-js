@@ -91,45 +91,75 @@ function cifFields(line) {
  * ending the table. (files.rcsb.org ends ATP's atom loop with the line "# #": a comment.)
  */
 export function loopOf(text, prefix) {
+  // (line for line colabfold-cpp's ccd.h loopOf, which reads a `;` text field: the featurisers stay byte-identical)
   const lines = text.split(/\r?\n/);
   const columns = [];
   const rows = [];
-  // The unlooped form: item -> its value, gathered from the same lines that name the columns.
-  const single = new Map();
+  // The unlooped form: [item, value] pairs, gathered from the same lines that name the columns.
+  const single = [];
   let fields = [];   // (the row so far: it may run over several lines)
-  let inHeader = false;
   let inBody = false;
-  for (const line of lines) {
-    const trimmed = line.trim();
+  let loopHeader = false;
+  const cell = (v) => {
+    inBody = true;
+    fields.push(v);
+    if (fields.length === columns.length) { rows.push(fields); fields = []; }
+  };
+  const trimWs = (v) => v.replace(/^[ \t\n\v\f\r]+|[ \t\n\v\f\r]+$/g, "");
+  for (let i = 0; i < lines.length; i += 1) {
+    const line = lines[i];
+    // 🔴 A `;` IN COLUMN ONE OPENS A TEXT FIELD THAT RUNS TO THE NEXT SUCH LINE - a value, never lines of their own
+    if (line[0] === ";") {
+      let block = line.slice(1);
+      while (++i < lines.length && (lines[i] === "" || lines[i][0] !== ";")) {
+        if (block !== "") block += "\n";
+        block += lines[i];
+      }
+      if (i === lines.length) throw new Error(`${prefix} has an unterminated mmCIF text field`);
+      if (columns.length === 0) { loopHeader = false; continue; }
+      if (loopHeader) cell(trimWs(block));
+      else single.push([columns[columns.length - 1], trimWs(block)]);
+      continue;
+    }
+    const trimmed = trimWs(line);
+    if (trimmed === "" || trimmed[0] === "#") continue;
+    const keyword = trimmed.slice(0, 5).toUpperCase();
+    const endWord = trimmed.length === 5 || (trimmed.length > 5 && /\s/.test(trimmed[5]));
+    if (keyword === "LOOP_" && endWord) {
+      if (columns.length > 0) break;
+      loopHeader = true;
+      continue;
+    }
     if (trimmed.startsWith(`${prefix}.`)) {
       if (inBody) break;              // a second loop with the same prefix
-      const [item, ...value] = trimmed.slice(prefix.length + 1).split(/\s+/);
-      columns.push(item);
-      if (value.length > 0 && value[0][0] !== "#") single.set(item, value.join(" "));
-      inHeader = true;
+      const parts = cifFields(trimmed.slice(prefix.length + 1));
+      if (parts.length === 0) continue;
+      columns.push(parts[0]);
+      if (parts.length > 1 && parts[1][0] !== "#") {
+        loopHeader = false;
+        const joined = [];
+        for (let k = 1; k < parts.length && parts[k][0] !== "#"; k += 1) joined.push(parts[k]);
+        single.push([parts[0], stripQuotes(joined.join(" "))]);
+      }
       continue;
     }
-    if (!inHeader || trimmed === "" || trimmed[0] === "#") continue;
-    const keyword = trimmed.slice(0, 5).toUpperCase();
-    if (keyword === "LOOP_") {
-      if (inBody) break;
+    if (columns.length === 0) {
+      if (trimmed[0] !== "_") loopHeader = false;
       continue;
     }
-    if (trimmed[0] === "_" || keyword === "DATA_") break;
-    if (single.size > 0) continue;
+    if (trimmed[0] === "_" || keyword === "DATA_" || (keyword === "STOP_" && endWord)) break;
     for (const field of cifFields(trimmed)) {
       if (field[0] === "#") break;
-      fields.push(stripQuotes(field));
+      if (!loopHeader) { single.push([columns[columns.length - 1], stripQuotes(field)]); break; }
+      cell(stripQuotes(field));
     }
-    inBody = true;
-    if (fields.length > columns.length) break;
-    if (fields.length === columns.length) { rows.push(fields); fields = []; }
   }
   if (fields.length > 0) {
     throw new Error(`${prefix} row ${rows.length + 1} does not have one value for each of the ${columns.length} columns`);
   }
-  if (rows.length === 0 && single.size > 0) {
-    rows.push(columns.map((item) => stripQuotes(single.get(item) ?? "")));
+  if (rows.length === 0 && single.length > 0) {
+    // (quotes in a text field are literal)
+    rows.push(columns.map((item) => single.find(([k]) => k === item)?.[1] ?? ""));
   }
   return { columns, rows };
 }
