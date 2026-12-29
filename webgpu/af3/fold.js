@@ -1291,8 +1291,8 @@ async function foldHolding(device, batch, weights, options, held) {
     steps, stopAfter: options.stopAfter, head,
     normal: normalFrom(options.seed ?? 20260831),
     onStep,
-    ...(options.schedule ?? {}),
     ...DIFFUSION_DEFAULTS,
+    ...(options.schedule ?? {}),
     ...(options.diffusion ?? {}),
   });
 
