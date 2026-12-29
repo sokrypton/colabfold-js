@@ -312,7 +312,8 @@ export function af3BatchFromA3m(sequence, alignment, options = {}) {
   });
   // a cyclic chain's period (cyclic.js; colabfold-cpp af3_export.h): absent, and the batch is the bytes it was
   if (options.polymerCyclic !== undefined) {
-    const period = cyclicPeriods(Array.from(batch.asymId, (asym) => (asym - 1 < options.polymerCyclic.length ? asym - 1 : -1)),
+    const asymId = batch.outputAsymId ?? batch.asymId;
+    const period = cyclicPeriods(Array.from(asymId, (asym) => (asym - 1 < options.polymerCyclic.length ? asym - 1 : -1)),
       batch.residueIndex, options.polymerCyclic);
     if (period !== null) batch.features.cyclicPeriod = period;
   }

@@ -4,6 +4,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { cyclicOffset, glslWithCyclic, hasCyclic, wgslWithCyclic } from "../shared/af3/featurise/cyclic.js";
+import { af3BatchFromA3m } from "../shared/af3/featurise/batch.js";
+import { ROSETTAFOLD3, featuriserDialect } from "../shared/af3/dialect.js";
 import { cyclicChainFeatures } from "../shared/input/query-only-features.js";
 import { relativePositionBins } from "../cpu/esmfold2/pair-features.js";
 import { relativeEncodingSource, tokenIdentity, identityIsCyclic } from "../webgl/af3/trunk/embedder.js";
@@ -116,4 +118,67 @@ test("a cyclic job round-trips through the archive and the worker's job", () => 
   assert.equal(JSON.parse(server)[0].dialect, "alphafoldserver");
   assert.equal(server.includes("cyclic"), false);
   assert.equal(expandEntities(linear.entities).polymerCyclic, undefined);
+});
+
+const MINI_LIGAND = {
+  code: "LIG",
+  atoms: [
+    { name: "C1", element: 6, charge: 0, x: 0, y: 0, z: 0 },
+    { name: "O1", element: 8, charge: 0, x: 1.4, y: 0, z: 0 },
+  ],
+  bonds: [{ from: 0, to: 1, order: 1 }],
+};
+
+test("RF3 cyclicPeriod indexes polymerCyclic by outputAsymId under non-alphabetical chainIds", () => {
+  const { batch } = af3BatchFromA3m("ACDEF:GHIK", null, {
+    ...featuriserDialect(ROSETTAFOLD3),
+    chainKinds: ["protein", "protein"],
+    chainIds: ["B", "A"],
+    polymerCyclic: [true, false],
+  });
+  // RF3 ranks asymId alphabetically ("A_1" -> 1, "B_1" -> 2), while outputAsymId keeps job chain order.
+  assert.deepEqual([...batch.asymId], [2, 2, 2, 2, 2, 1, 1, 1, 1]);
+  assert.deepEqual([...batch.outputAsymId], [1, 1, 1, 1, 1, 2, 2, 2, 2]);
+  assert.deepEqual([...batch.features.cyclicPeriod], [5, 5, 5, 5, 5, 0, 0, 0, 0]);
+});
+
+test("RF3 cyclicPeriod keeps full residue period (5, not 4 or token count) on covalently bonded cyclic protein + ligand", () => {
+  const { batch } = af3BatchFromA3m("ACDEC", null, {
+    ...featuriserDialect(ROSETTAFOLD3),
+    chainKinds: ["protein"],
+    chainIds: ["A", "B"],
+    ligands: [MINI_LIGAND],
+    bonds: [{ from: { asym: 0, residue: 5, atom: "SG" }, to: { asym: 1, residue: 1, atom: "C1" }, order: 1 }],
+    polymerCyclic: [true],
+  });
+  // Residue 5 (CYS) is atomized into multiple tokens and moved to the ligand's model asymId,
+  // while outputAsymId keeps all protein tokens on chain 1 and ligand tokens on chain 2.
+  const proteinTokens = [];
+  const ligandTokens = [];
+  for (let t = 0; t < batch.outputAsymId.length; t += 1) {
+    if (batch.outputAsymId[t] === 1) proteinTokens.push(t);
+    else ligandTokens.push(t);
+  }
+  assert.ok(proteinTokens.length > 5, "residue 5 should be atomized into multiple tokens");
+  assert.equal(ligandTokens.length, 2);
+  // Atomized residue 5 moved into the ligand's model asymId
+  assert.equal(batch.asymId[proteinTokens[4]], batch.asymId[ligandTokens[0]]);
+  // Period is the 5 distinct residues of chain 1 (not 4, not proteinTokens.length), and 0 on ligand tokens
+  for (const t of proteinTokens) assert.equal(batch.features.cyclicPeriod[t], 5);
+  for (const t of ligandTokens) assert.equal(batch.features.cyclicPeriod[t], 0);
+});
+
+test("RF3 cyclicPeriod ignores merged covalently bonded ligands ranked ahead of a cyclic protein", () => {
+  const { batch } = af3BatchFromA3m("ACDEF", null, {
+    ...featuriserDialect(ROSETTAFOLD3),
+    chainKinds: ["protein"],
+    chainIds: ["C", "B", "A"],
+    ligands: [MINI_LIGAND, MINI_LIGAND],
+    bonds: [{ from: { asym: 1, residue: 1, atom: "C1" }, to: { asym: 2, residue: 1, atom: "C1" }, order: 1 }],
+    polymerCyclic: [true],
+  });
+  // Merged ligand unit "A_1,B_1" ranks ahead of "C_1", so ligands hold asymId 1 and protein holds asymId 2.
+  assert.deepEqual([...batch.asymId], [2, 2, 2, 2, 2, 1, 1, 1, 1]);
+  assert.deepEqual([...batch.outputAsymId], [1, 1, 1, 1, 1, 2, 2, 3, 3]);
+  assert.deepEqual([...batch.features.cyclicPeriod], [5, 5, 5, 5, 5, 0, 0, 0, 0]);
 });

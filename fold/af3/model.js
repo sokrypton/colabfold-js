@@ -948,15 +948,16 @@ export async function foldAf3(options) {
  * @returns {{binder: number[], pocket: number[], weight: number, cutoff?: number}}
  */
 export function steerTokens(batch, steer) {
+  const asymId = batch.outputAsymId ?? batch.asymId;
   const binder = [];
   const pocket = [];
-  for (let token = 0; token < batch.asymId.length; token += 1) {
-    const asym = batch.asymId[token] - 1;
+  for (let token = 0; token < asymId.length; token += 1) {
+    const asym = asymId[token] - 1;
     if (asym === steer.binder) binder.push(token);
     if (steer.contacts.some((c) => c.asym === asym && c.residue === batch.residueIndex[token])) pocket.push(token);
   }
   for (const c of steer.contacts) {
-    const found = pocket.some((token) => batch.asymId[token] - 1 === c.asym && batch.residueIndex[token] === c.residue);
+    const found = pocket.some((token) => asymId[token] - 1 === c.asym && batch.residueIndex[token] === c.residue);
     if (!found) throw new Error(`steering names chain ${c.asym} residue ${c.residue}, which is no token of the input`);
   }
   if (binder.length === 0) throw new Error(`steering names chain ${steer.binder} as the binder, which has no tokens`);
