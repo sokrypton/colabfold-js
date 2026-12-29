@@ -102,7 +102,7 @@ export function chaiFasta(text) {
   return out;
 }
 
-const allGap = (s) => ![...s].some((ch) => ch !== "-");
+const allGap = (s) => ![...s].some((ch) => ch !== "-" && ch !== ".");
 
 /** chain `chain`'s (1-based) own header out of a merged one (chai_msa.h chaiChainHeader): `chain_1+2|desc`, ColabFold's
  * tab-joined paired header (DUMMY for a chain with no hit, its hits sharing one database), `1:desc 2:desc`, or itself */
@@ -158,11 +158,13 @@ export function chaiServerTable(paired, unpaired) {
   const rows = [], keys = [], pairedSeqs = new Set();
   chaiFasta(paired).forEach((record, i) => {
     if (allGap(record[1])) return;
-    rows.push(record); keys.push(String(i)); pairedSeqs.add(record[1]);
+    const seq = record[1].replace(/\./g, "");
+    rows.push([record[0], seq]); keys.push(String(i)); pairedSeqs.add(seq);
   });
   chaiFasta(unpaired).forEach((record, i) => {
-    if (i === 0 || allGap(record[1]) || pairedSeqs.has(record[1])) return;
-    rows.push(record); keys.push("");
+    const seq = record[1].replace(/\./g, "");
+    if (i === 0 || allGap(seq) || pairedSeqs.has(seq)) return;
+    rows.push([record[0], seq]); keys.push("");
   });
   return rows.map(([header, seq], i) => ({
     seq, source: i === 0 ? "query" : header.startsWith("UniRef") ? "uniref90" : "bfd_uniclust", key: keys[i],

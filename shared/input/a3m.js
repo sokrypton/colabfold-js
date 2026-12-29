@@ -29,6 +29,7 @@ const RESOLVED = (() => {
 
 const LOWER_A = "a".charCodeAt(0);
 const LOWER_Z = "z".charCodeAt(0);
+const DOT = ".".charCodeAt(0);
 
 /**
  * A string from a code buffer, in chunks.
@@ -100,6 +101,7 @@ export function parseA3m(text, { anyLetter = false } = {}) {
     let alignedLength = 0;
     let insertionCount = 0;
     let resolved = false;
+    let hasDot = false;
     const deletions = [];
     for (let at = 0; at < raw.length; at += 1) {
       let code = raw.charCodeAt(at);
@@ -107,6 +109,7 @@ export function parseA3m(text, { anyLetter = false } = {}) {
         insertionCount += 1;
         continue;
       }
+      if (code === DOT) { hasDot = true; continue; }   // Stockholm/Infernal insertion-column gap marker (colabfold-cpp msa.h)
       if (!anyLetter && code < 128 && RESOLVED[code] !== 0) {
         code = RESOLVED[code];
         resolved = true;
@@ -120,7 +123,11 @@ export function parseA3m(text, { anyLetter = false } = {}) {
       deletions.push(insertionCount);
       insertionCount = 0;
     }
-    if (resolved) rawSequences[row] = raw.replace(/[BZUJO]/g, (letter) => AMBIGUOUS[letter]);
+    if (resolved || hasDot) {
+      let normalized = hasDot ? raw.replace(/\./g, "") : raw;
+      if (resolved) normalized = normalized.replace(/[BZUJO]/g, (letter) => AMBIGUOUS[letter]);
+      rawSequences[row] = normalized;
+    }
     sequences.push(stringOfCodes(codes, alignedLength));
     deletionMatrix.push(deletions);
   }
@@ -249,8 +256,8 @@ export function blankChainColumns(a3mText, chains, off) {
     let out = "";
     for (const character of line) {
       if (/\s/.test(character)) { out += character; continue; }
-      if (character >= "a" && character <= "z") {
-        // an insertion: it belongs to the column it sits before
+      if ((character >= "a" && character <= "z") || character === ".") {
+        // an insertion or Stockholm insertion-column gap: it belongs to the column it sits before
         if (!blanked(column)) out += character;
         continue;
       }

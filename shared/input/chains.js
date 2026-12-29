@@ -59,7 +59,7 @@ export function residueIndexWithChainBreaks(totalLength, chainLengths) {
  * @returns {string}
  */
 function joinChainParts(parts) {
-  return parts.map((part, k) => (k + 1 < parts.length ? part.replace(/[a-z]+$/, "") : part)).join("");
+  return parts.map((part, k) => (k + 1 < parts.length ? part.replace(/[a-z.]+$/, "") : part)).join("");
 }
 
 /**
@@ -98,7 +98,7 @@ export function mergeUnpairedChainA3ms(a3mTexts) {
     // (one chain's own query row IS the joined one, so it is not written twice)
     for (let row = alignments.length > 1 ? 0 : 1; row < alignment.rawSequences.length; row += 1) {
       lines.push(`>chain_${chain + 1}|${alignment.descriptions[row]}`);
-      const raw = right > 0 ? alignment.rawSequences[row].replace(/[a-z]+$/, "") : alignment.rawSequences[row];
+      const raw = right > 0 ? alignment.rawSequences[row].replace(/[a-z.]+$/, "") : alignment.rawSequences[row];
       lines.push(`${"-".repeat(left)}${raw}${"-".repeat(right)}`);
     }
   }

@@ -120,7 +120,7 @@ export function perChainTexts(alignment, sequences, kinds, coversNucleic, prepen
 export function boltzChainMsa(paired, unpaired, maxSeqs = 8192) {
   const P = fastaRecords(paired).slice(0, 8192), U = fastaRecords(unpaired);
   const csv = [];
-  P.forEach((record, i) => { if (/[^-]/.test(record.row)) csv.push({ key: i, row: record.row }); });
+  P.forEach((record, i) => { if (/[^-.]/.test(record.row)) csv.push({ key: i, row: record.row }); });
   const havePaired = csv.length;
   let un = U.map((record) => record.row);
   if (un.length > 16384 - havePaired) un = un.slice(0, 16384 - havePaired);
@@ -131,7 +131,7 @@ export function boltzChainMsa(paired, unpaired, maxSeqs = 8192) {
   for (const { key, row } of csv) {
     const line = row.replace(/^[ \t\r]+|[ \t\r]+$/g, "");
     if (line === "") continue;
-    const flat = line.replace(/-/g, "").toUpperCase();
+    const flat = line.replace(/[-.]/g, "").toUpperCase();
     if (visited.has(flat)) continue;
     visited.add(flat);
     const { tokens, deletions } = chaiTokenise(line);
@@ -494,10 +494,10 @@ function pxParse(text) {
   }
   return { seqs, descs };
 }
-/** RawMsa._deduplicate_sequences: a sequence repeating an earlier one, lower-case letters aside, goes */
+/** RawMsa._deduplicate_sequences: a sequence repeating an earlier one, lower-case letters and Stockholm '.' aside, goes */
 function pxDedup(m) {
   const seqs = [], descs = [], seen = new Set();
-  m.seqs.forEach((s, i) => { const key = s.replace(/[a-z]/g, ""); if (!seen.has(key)) { seen.add(key); seqs.push(s); descs.push(m.descs[i]); } });
+  m.seqs.forEach((s, i) => { const key = s.replace(/[a-z.]/g, ""); if (!seen.has(key)) { seen.add(key); seqs.push(s); descs.push(m.descs[i]); } });
   return { seqs, descs };
 }
 /**
@@ -525,6 +525,7 @@ function pxFeaturize(m, kind) {
   m.seqs.forEach((s, r) => {
     let col = 0, ins = 0;
     for (const c of s) {
+      if (c === ".") continue;
       const v = pxCode(c, kind);
       if (v < 0) { ins += 1; continue; }
       if (col < cols) { msa[r * cols + col] = v; del[r * cols + col] = ins; }
