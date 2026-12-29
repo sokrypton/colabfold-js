@@ -665,15 +665,22 @@ export function featuriseProtein(sequence, options = {}) {
         for (const atom of source.atoms) {
           if (atom.name === link) drops = atom.leaving === true || (!flagged && options.protenixConformers !== true);
         }
-        const gone = new Set();   // (...and the group at a declared bond, as for a ligand)
-        for (const bond of options.bonds ?? []) {
-          for (const end of [bond.from, bond.to]) {
-            if (options.declaredBondLeavingAtoms === true && end.asym === chainIndex && end.residue === at + 1) {
-              for (const k of leavingGroups(source, 0, source.atoms.length, end.atom, 1)) gone.add(k);
+        if (drops) {
+          const gone = new Set();   // (...and the groups at declared bonds, as for a ligand)
+          if (options.declaredBondLeavingAtoms === true) {
+            const bondCount = new Map();
+            for (const bond of options.bonds ?? []) {
+              for (const end of [bond.from, bond.to]) {
+                if (end.atom !== undefined && end.atom !== null && end.atom !== ""
+                    && end.asym === chainIndex && end.residue === at + 1) {
+                  bondCount.set(end.atom, (bondCount.get(end.atom) ?? 0) + 1);
+                }
+              }
+            }
+            for (const [atom, count] of bondCount) {
+              for (const k of leavingGroups(source, 0, source.atoms.length, atom, count)) gone.add(k);
             }
           }
-        }
-        if (drops) {
           source = { ...source, atoms: source.atoms.map((atom, k) => ({ ...atom, leaving: atom.name === link || gone.has(k) })) };
         }
       }
@@ -1621,8 +1628,54 @@ export function featuriseProtein(sequence, options = {}) {
   // ONE self-bond whose type is its LAST bond between atoms it keeps - z_init's bond terms read it at (t, t)
   const selfBonds = modifiedSpans.filter((span) => span.oneToken === true && span.bonds.length > 0)
     .map((span) => ({ token: span.from, order: span.bonds[span.bonds.length - 1].order ?? 1 }));
+  // ("both": OpenBind-0's - of3's filter_fully_atomized_bonds keeps a link only between two atomised residues)
+  // ("protein", ESMFold2's, is resolved with the declared bonds above)
+  const backboneLinks = [];
+  if (options.atomizedBackboneBonds === true || options.atomizedBackboneBonds === "both") {
+    const both = options.atomizedBackboneBonds === "both";
+    const spanOf = (residue) => modifiedSpans.find((other) => other.residue === residue);
+    const adjacentInModel = (prev, next) => {
+      if (prev < 0 || next < 0 || prev >= residueCount || next >= residueCount) return false;
+      if (chainOfResidue[prev] !== chainOfResidue[next]) return false;
+      const numbers = options.modelResidueNumbers?.[identity.asymId[prev] + 1];
+      if (numbers !== undefined && numbers[withinChain[next]] !== numbers[withinChain[prev]] + 1) return false;
+      return true;
+    };
+    for (const span of modifiedSpans) {
+      // The span's own N and C, by name - the atom ORDER is the component's
+      // and is not something to count on.
+      const slotOf = (name) => span.atoms.findIndex((atom) => atom.name === name);
+      // (a nucleotide's backbone link is the phosphodiester: its P from the previous residue, its
+      // O3' to the next - the reference bonds a modified base back into its chain the same way)
+      const nucleic = residues[span.residue].kind !== "protein";
+      const nitrogen = slotOf(nucleic ? "P" : "N");
+      const carbon = slotOf(nucleic ? "O3'" : "C");
+      const addLink = (a, b) => {
+        if (a < 0 || b < 0 || a >= tokens || b >= tokens) return;
+        backboneLinks.push([a, b]);
+      };
+      // The neighbouring residue's token is the one adjacent to the span - while that neighbour is
+      // one token. 🔴 AN ATOMISED NEIGHBOUR IS MANY: the token before this span is then the previous
+      // residue's LAST ATOM (a 5' 6OG's OP3), and the link from it was a bond the reference does not
+      // have. Its own forward link is the bond (O3' to this residue's P), so the backward one is
+      // skipped, and a forward link into an atomised residue lands on its own P (or N). AF3's
+      // kitchen-sink DNA, 6OG at 1 and 6MA at 2, against rf3's batch: 67-70 both ways, not 69-70.
+      if (!both && nitrogen >= 0 && adjacentInModel(span.residue - 1, span.residue) && spanOf(span.residue - 1) === undefined) {
+        addLink(span.from - 1, span.from + (span.oneToken === true ? 0 : nitrogen));
+      }
+      // (a one-token modified residue's atoms are one token: its N and C are that token, not an offset past it -
+      // colabfold-cpp af4b0f6)
+      if (carbon >= 0 && adjacentInModel(span.residue, span.residue + 1) && (!both || spanOf(span.residue + 1) !== undefined)) {
+        const next = spanOf(span.residue + 1);
+        let into = next === undefined ? 0
+          : next.atoms.findIndex((atom) => atom.name === (nucleic ? "P" : "N"));
+        if (next !== undefined && next.oneToken === true && into >= 0) into = 0;
+        if (into >= 0) addLink(span.from + (span.oneToken === true ? 0 : carbon), span.from + span.count + into);
+      }
+    }
+  }
   if (bondedGroups.some((group) => group.bonds.length > 0)
-      || declaredBonds.length > 0 || selfBonds.length > 0) {
+      || declaredBonds.length > 0 || selfBonds.length > 0 || backboneLinks.length > 0) {
     bondMatrix = new Float32Array(tokens * tokens);
     bondOrderMatrix = new Float32Array(tokens * tokens);
     for (const { base, bonds } of bondedGroups) {
@@ -1649,53 +1702,16 @@ export function featuriseProtein(sequence, options = {}) {
         bondOrderMatrix[bond.to * tokens + bond.from] = bond.order;
       }
     }
-    // ("both": OpenBind-0's - of3's filter_fully_atomized_bonds keeps a link only between two atomised residues)
-    // ("protein", ESMFold2's, is resolved with the declared bonds above)
-    if (options.atomizedBackboneBonds === true || options.atomizedBackboneBonds === "both") {
-      const both = options.atomizedBackboneBonds === "both";
-      for (const span of modifiedSpans) {
-        // The span's own N and C, by name - the atom ORDER is the component's
-        // and is not something to count on.
-        const slotOf = (name) => span.atoms.findIndex((atom) => atom.name === name);
-        // (a nucleotide's backbone link is the phosphodiester: its P from the previous residue, its
-        // O3' to the next - the reference bonds a modified base back into its chain the same way)
-        const nucleic = residues[span.residue].kind !== "protein";
-        const nitrogen = slotOf(nucleic ? "P" : "N");
-        const carbon = slotOf(nucleic ? "O3'" : "C");
-        const sameChain = (residue) => residue >= 0 && residue < residueCount
-          && chainOfResidue[residue] === chainOfResidue[span.residue];
-        // 🔴 BOTH DIRECTIONS, unlike the internal bonds, which the reference
-        // lists one way round. Its own gather carries 1-2 AND 2-1, 6-12 AND
-        // 12-6, where the nine internal SEP bonds appear once each.
-        const link = (a, b) => {
-          if (a < 0 || b < 0 || a >= tokens || b >= tokens) return;
-          bondMatrix[a * tokens + b] = 1;
-          bondMatrix[b * tokens + a] = 1;
-          // A peptide bond is a single bond. rf3 has no bond-order embedding,
-          // so this changes nothing for it and is right rather than blank.
-          bondOrderMatrix[a * tokens + b] = 1;
-          bondOrderMatrix[b * tokens + a] = 1;
-        };
-        // The neighbouring residue's token is the one adjacent to the span - while that neighbour is
-        // one token. 🔴 AN ATOMISED NEIGHBOUR IS MANY: the token before this span is then the previous
-        // residue's LAST ATOM (a 5' 6OG's OP3), and the link from it was a bond the reference does not
-        // have. Its own forward link is the bond (O3' to this residue's P), so the backward one is
-        // skipped, and a forward link into an atomised residue lands on its own P (or N). AF3's
-        // kitchen-sink DNA, 6OG at 1 and 6MA at 2, against rf3's batch: 67-70 both ways, not 69-70.
-        const spanOf = (residue) => modifiedSpans.find((other) => other.residue === residue);
-        if (!both && nitrogen >= 0 && sameChain(span.residue - 1) && spanOf(span.residue - 1) === undefined) {
-          link(span.from - 1, span.from + (span.oneToken === true ? 0 : nitrogen));
-        }
-        // (a one-token modified residue's atoms are one token: its N and C are that token, not an offset past it -
-        // colabfold-cpp af4b0f6)
-        if (carbon >= 0 && sameChain(span.residue + 1) && (!both || spanOf(span.residue + 1) !== undefined)) {
-          const next = spanOf(span.residue + 1);
-          let into = next === undefined ? 0
-            : next.atoms.findIndex((atom) => atom.name === (nucleic ? "P" : "N"));
-          if (next !== undefined && next.oneToken === true && into >= 0) into = 0;
-          if (into >= 0) link(span.from + (span.oneToken === true ? 0 : carbon), span.from + span.count + into);
-        }
-      }
+    // 🔴 BOTH DIRECTIONS, unlike the internal bonds, which the reference
+    // lists one way round. Its own gather carries 1-2 AND 2-1, 6-12 AND
+    // 12-6, where the nine internal SEP bonds appear once each.
+    for (const [a, b] of backboneLinks) {
+      bondMatrix[a * tokens + b] = 1;
+      bondMatrix[b * tokens + a] = 1;
+      // A peptide bond is a single bond. rf3 has no bond-order embedding,
+      // so this changes nothing for it and is right rather than blank.
+      bondOrderMatrix[a * tokens + b] = 1;
+      bondOrderMatrix[b * tokens + a] = 1;
     }
     bondMatrix[0] = 0;
     bondOrderMatrix[0] = 0;
