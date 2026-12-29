@@ -857,7 +857,7 @@ vec4 compute(int r) {
   ${ln ? 'return vec4(k0 + m1, 1.0 / sqrt(max(m2 - m1 * m1, 0.0) + uEps), 0.0, 0.0);' : 'return vec4(0.0, 1.0 / sqrt(m2 + uEps), 0.0, 0.0);'}
 }`, c.tensor(rows * 4), { inputs: xin, ints: { uDim: dim, ...xints }, floats: { uEps: eps }, work: dim / 4 });
     if (half === 'stats') return stats;
-    const packed = half === 'packed';
+    const packed = half === 'packed' && dim % 8 === 0;
     const outHalf = packed ? 'packed' : half && this.halfPair;
     const inputs = { ...xin, S: stats, Wn: w ?? stats, Bn: b ?? stats };
     const ints = { uDim: dim, uW: w ? 1 : 0, uB: b ? 1 : 0, ...xints };
@@ -1114,7 +1114,7 @@ void compute4(int t, out vec4 r0, out vec4 r1, out vec4 r2, out vec4 r3) {
     qkv.free();
     // Fused, with weight-only RMS q/k norms and n a multiple of 4: the norms folded into the scores,
     // rstd_q rstd_k sum_d q k (w_q w_k), four keys a fragment; the output written as packed halves.
-    const foldQk = fused && useQkln && type !== 'layer_norm' && !W('q_layer_norm.bias', true) && !W('k_layer_norm.bias', true) && n % 4 === 0 && dh % 8 === 0 && !this.noFoldQk;
+    const foldQk = fused && useQkln && type !== 'layer_norm' && !W('q_layer_norm.bias', true) && !W('k_layer_norm.bias', true) && (!usePairBias || Boolean(biasPre?.t?.pbPlanes)) && n % 4 === 0 && dh % 8 === 0 && !this.noFoldQk;
     if (foldQk) return this._attnFolded(q, k, v, g, normed, mask, n, D, H, dh, W, eps, biasPre, prefix);
     if (useQkln) {
       const qn = this.norm(q, n, D, type, W('q_layer_norm.weight'), W('q_layer_norm.bias', true), eps);
@@ -1395,6 +1395,27 @@ uvec4 compute(int t) {
     // outgoing, n * c4 incoming): its texture coordinate is stepped rather than divided out on every read.
     if (a.half === 'packed') { const t = this._unpack(a); a.free(); a = t; }
     if (b.half === 'packed') { const t = this._unpack(b); b.free(); b = t; }
+    if (cH % 4 !== 0) {
+      const x = c.elementwise(`tri-s-${out ? 'out' : 'in'}`, 'triEl(e)', rows * cH, {
+        inputs: { A: a, B: b },
+        ints: { uN: n, uC: cH },
+        pre: `float triEl(int e) {
+  int r = e / uC;
+  int ch = e - r * uC;
+  int i = r / uN;
+  int j = r - i * uN;
+  float s = 0.0;
+  for (int k = 0; k < uN; k++) {
+    s += ${out ? 'el(A, (i * uN + k) * uC + ch) * el(B, (j * uN + k) * uC + ch)' : 'el(A, (k * uN + i) * uC + ch) * el(B, (k * uN + j) * uC + ch)'};
+  }
+  return s;
+}`,
+        work: n * 2,
+      });
+      a.free();
+      b.free();
+      return this._triTail(x, zn, rows, cZ, cH, W, eps, z, pairMask);
+    }
     const n2 = Math.ceil(n / 2);
     const planes = [0, 1, 2, 3].map(() => c.tensor(n2 * n2 * cH));
     c.kernel(`tri2-${out ? 'out' : 'in'}`, `
@@ -1553,7 +1574,7 @@ void compute4(int t, out vec4 r0, out vec4 r1, out vec4 r2, out vec4 r3) {
     // Back to pairs: element (i, j, ch) is row ch * Ip + i (plane i & 3, as Ip is a multiple of 4), column j of the
     // batched result. A fragment reads 4 channels' texels (4 j each) and writes the 4 j as 4 targets: planes by j & 3,
     // row i * Jq + (j >> 2), which the LayerNorm after it reads (`jplanes`).
-    if (TW % (cH / 4) === 0 && !this.noJPlanes) {
+    if (cH % 4 === 0 && TW % (cH / 4) === 0 && !this.noJPlanes) {
       const Jq = Ip / 4;
       const jplanes = [0, 1, 2, 3].map(() => c.tensor(n * Jq * cH, Boolean(this.xHalf)));
       c.kernel('tri-gather4', `
@@ -1608,8 +1629,9 @@ void compute4(int t, out vec4 r0, out vec4 r1, out vec4 r2, out vec4 r3) {
     // z + pairMask * (p_j (x) p_i), never written: the first triangle update's norm and residual read z and pij and add
     // it as they read (a pass of its own was 5.7 ms at n = 208).
     const view = { n, P, z, pij, pm: pairMask };
-    if (z.zplanes && this.noPwView) throw new Error('pairUpdate: z as planes needs the pair-write view');
-    let zz = this.noPwView ? this._pairWrite(view) : { pw: view, free() {} };
+    const useView = !this.noPwView && P % 4 === 0;
+    if (z.zplanes && !useView) throw new Error('pairUpdate: z as planes needs the pair-write view');
+    let zz = useView ? { pw: view, free() {} } : this._pairWrite(view);
     for (const dir of ['outgoing', 'incoming']) {
       const z2 = this.triMul(zz, pairMask, n, P, TRI, dir, `${prefix}.tri_mult_${dir === 'outgoing' ? 'out' : 'in'}`, eps);
       zz.free();
@@ -1700,7 +1722,7 @@ vec4 compute(int t) { return vec4(rs(4 * t), rs(4 * t + 1), rs(4 * t + 2), rs(4 
   _toZPlanes(t, rows, P) {
     const rq = Math.ceil(rows / 4);
     const planes = [0, 1, 2, 3].map(() => this.ctx.tensor(rq * P, 'packed'));
-    this.ctx.kernel('to-zplanes', `
+    this.ctx.kernel(`to-zplanes-${P}`, `
 uniform sampler2D X; uniform int uRows;
 uvec4 pk8(int r, int c8) {
   if (r >= uRows) return uvec4(0u);
@@ -1715,9 +1737,10 @@ void compute4(int t, out uvec4 r0, out uvec4 r1, out uvec4 r2, out uvec4 r3) {
     return { zplanes: planes, rows, P, free() { planes.forEach((x) => x.free()); } };
   }
 
-  /** `z + pm * (p_j (x) p_i)` written out (PairReprUpdate's hadamard pair write), a texel at a time. */
+  /** `z + pm * (p_j (x) p_i)` written out (PairReprUpdate's hadamard pair write), handling both `P % 4 === 0` and general `P`. */
   _pairWrite({ n, P, z, pij, pm }) {
-    return this.ctx.kernel('pairwrite4', `
+    if (P % 4 === 0) {
+      return this.ctx.kernel('pairwrite4', `
 uniform sampler2D Z; uniform sampler2D PIJ; uniform sampler2D PM; uniform int uN; uniform int uP;
 vec4 compute(int t) {
   int e0 = t * 4;
@@ -1728,6 +1751,20 @@ vec4 compute(int t) {
   int j = r - i * uN;
   return tx(Z, t) + tx(PIJ, (j * 2 * uP + d) / 4) * tx(PIJ, (i * 2 * uP + uP + d) / 4);
 }`, this.ctx.tensor(n * n * P, this.zh), { inputs: { Z: z, PIJ: pij, PM: pm }, ints: { uN: n, uP: P } });
+    }
+    return this.ctx.elementwise('pairwrite1', 'pw(e)', n * n * P, {
+      inputs: { Z: z, PIJ: pij, PM: pm },
+      ints: { uN: n, uP: P },
+      half: this.zh,
+      pre: `float pw(int e) {
+  int r = e / uP;
+  if (el(PM, r) == 0.0) return 0.0;
+  int d = e - r * uP;
+  int i = r / uN;
+  int j = r - i * uN;
+  return el(Z, e) + el(PIJ, j * 2 * uP + d) * el(PIJ, i * 2 * uP + uP + d);
+}`,
+    });
   }
 
   /**
@@ -1840,6 +1877,12 @@ void compute4(int t, out vec4 r0, out vec4 r1, out vec4 r2, out vec4 r3) {
    * of the other features plus the bin's weight column.
    */
   _pairDists(zs, n, P, pd, m, name) {
+    if (!Number.isInteger(pd?.offset) || pd.offset < 0) {
+      throw new RangeError(`_pairDists: invalid offset ${pd?.offset}`);
+    }
+    if (!Number.isInteger(pd?.dim) || pd.dim < 1) {
+      throw new RangeError(`_pairDists: invalid dim ${pd?.dim}`);
+    }
     const c = this.ctx;
     const key = `${name}#dists:${pd.offset}:${pd.dim}`;
     let wd = this.cache.get(key);
@@ -1847,16 +1890,23 @@ void compute4(int t, out vec4 r0, out vec4 r1, out vec4 r2, out vec4 r3) {
       const e = this.weights.tensors ? this.weights.tensors[name] : this.weights[name];
       const w = e.data ?? e;
       const pf = w.length / P;
+      if (pd.offset + pd.dim > pf) {
+        throw new RangeError(`_pairDists: offset ${pd.offset} + dim ${pd.dim} exceeds pair feature width ${pf}`);
+      }
       const data = new Float32Array(pd.dim * P);
       for (let b = 0; b < pd.dim; b += 1) for (let d = 0; d < P; d += 1) data[b * P + d] = w[d * pf + pd.offset + b];
       wd = c.upload(data, { weight: true });
       this.cache.set(key, wd);
     }
-    const limits = new Float32Array(pd.dim - 1);
-    for (let k = 0; k < pd.dim - 1; k += 1) limits[k] = pd.min + ((pd.max - pd.min) * k) / (pd.dim - 2);
+    const nLimits = Math.max(0, pd.dim - 1);
+    const limits = new Float32Array(Math.max(1, nLimits));
+    for (let k = 0; k < nLimits; k += 1) {
+      limits[k] = pd.dim > 2 ? pd.min + ((pd.max - pd.min) * k) / (pd.dim - 2) : pd.min;
+    }
     const lim = c.upload(limits);
     const ca = c.upload(Float32Array.from(pd.caNm));
-    const out = c.kernel('pairdist', `
+    const out = P % 4 === 0
+      ? c.kernel('pairdist', `
 uniform sampler2D ZS; uniform sampler2D WD; uniform sampler2D CA; uniform sampler2D LIM; uniform sampler2D M;
 uniform int uN; uniform int uP; uniform int uNL;
 vec4 compute(int t) {
@@ -1872,7 +1922,24 @@ vec4 compute(int t) {
   int bin = 0;
   for (int k = 0; k < uNL; k++) if (el(LIM, k) < rr) bin++;
   return z + tx(WD, (bin * uP + d0) / 4);
-}`, c.tensor(n * n * P), { inputs: { ZS: zs, WD: wd, CA: ca, LIM: lim, M: m }, ints: { uN: n, uP: P, uNL: pd.dim - 1 } });
+}`, c.tensor(n * n * P), { inputs: { ZS: zs, WD: wd, CA: ca, LIM: lim, M: m }, ints: { uN: n, uP: P, uNL: nLimits } })
+      : c.elementwise('pairdist-s', 'pairdistEl(e)', n * n * P, {
+          inputs: { ZS: zs, WD: wd, CA: ca, LIM: lim, M: m },
+          ints: { uN: n, uP: P, uNL: nLimits },
+          pre: `float pairdistEl(int e) {
+  int r = e / uP;
+  int d = e - r * uP;
+  int i = r / uN;
+  int j = r - i * uN;
+  float z = el(ZS, e);
+  if (el(M, i) == 0.0 || el(M, j) == 0.0) return z;
+  vec3 dv = vec3(el(CA, i * 3), el(CA, i * 3 + 1), el(CA, i * 3 + 2)) - vec3(el(CA, j * 3), el(CA, j * 3 + 1), el(CA, j * 3 + 2));
+  float rr = sqrt(dot(dv, dv));
+  int bin = 0;
+  for (int k = 0; k < uNL; k++) if (el(LIM, k) < rr) bin++;
+  return z + el(WD, bin * uP + d);
+}`,
+        });
     lim.free();
     ca.free();
     return out;
@@ -2035,7 +2102,24 @@ vec4 compute(int t) {
     let z = null;
     // z as packed planes (`_toZPlanes`) when the pair rows take the 4 x 8 path: residual updates then write it in their
     // epilogue, with no repack, and its readers fetch half the texels.
-    const zp = this.zh && this.zPlanes && n * n >= 4096 && P % 8 === 0 && TW % (P / 8) === 0;
+    let activePairUpdatesOk = true;
+    if (cfg.update_pair_repr) {
+      const every = cfg.update_pair_repr_every_n ?? 2;
+      for (let l = 0; l < cfg.nlayers - 1; l += 1) {
+        if (l % every !== 0) continue;
+        const l1B = this.W(`nn.pair_update_layers.${l}.transition_out.linear_1.bias`, true);
+        if (!l1B) continue;
+        const hidden = l1B.size;
+        if (hidden % 8 !== 0 || TW % (hidden / 8) !== 0) {
+          activePairUpdatesOk = false;
+          break;
+        }
+      }
+    }
+    const zp =
+      this.zh && this.zPlanes && !this.noPacked && !this.no48 && !this.noKeepPlanes && !this.noPwView && !this.residFp32 &&
+      n * n >= 4096 && P % 8 === 0 && TW % (P / 8) === 0 &&
+      TRI > 0 && TRI % 8 === 0 && TW % (TRI / 8) === 0 && activePairUpdatesOk;
     if (zp) {
       const t = zInit;
       zInit = this._toZPlanes(t, n * n, P);

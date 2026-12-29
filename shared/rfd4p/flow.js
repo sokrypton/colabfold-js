@@ -91,6 +91,10 @@ function baseScheduleTsrSafe(mode, nsteps, p, eps = 1e-3) {
 
 /** `get_schedule_tsr_safe` with `_schedule_with_tail_multiplier`. */
 export function scheduleTsrSafe({ mode, p, tail_steps = 0, tail_step_multiplier = 1 }, nsteps) {
+  if (!Number.isInteger(nsteps) || nsteps < 0) {
+    throw new RangeError(`scheduleTsrSafe: invalid nsteps ${nsteps}`);
+  }
+  if (nsteps === 0) return new Float64Array(0);
   const m = tail_step_multiplier;
   const tsSteps = nsteps >= tail_steps * m ? tail_steps : Math.floor(nsteps / (2 * Math.max(1, m)));
   if (!tsSteps) return baseScheduleTsrSafe(mode, nsteps, p);
@@ -106,14 +110,20 @@ export function scheduleTsrSafe({ mode, p, tail_steps = 0, tail_step_multiplier 
 
 /** `compute_tsr_ratio`. */
 export function tsrRatio(t, k, sigma) {
-  const snr = (t * t) / ((1 - t) * (1 - t));
-  return (snr * sigma * sigma + 1) / ((snr * sigma * sigma) / k + 1);
+  if (Number.isNaN(t) || Number.isNaN(k) || Number.isNaN(sigma)) return Number.NaN;
+  if (sigma === 0) return 1;
+  if (t >= 1) return k;
+  const r0 = t / (1 - t);
+  const s2 = (r0 * r0) * (sigma * sigma);
+  if (Number.isNaN(s2)) return Number.NaN;
+  if (s2 === Infinity) return k;
+  return (s2 + 1) / (s2 / k + 1);
 }
 
 /** `get_gt` (f_pow 1, eps 1e-2), divided by tsr_ratio^2 for `vf_tsr`. */
 export function noiseSchedule(ts, { mode, p, clamp_val }, step) {
   if (p !== 1) throw new Error('gt transform p != 1 not implemented');
-  const g = new Float64Array(ts.length - 1);
+  const g = new Float64Array(Math.max(0, ts.length - 1));
   for (let i = 0; i < g.length; i += 1) {
     const t = Math.min(Math.max(ts[i], 0), 1 - 1e-5);
     let v;
@@ -123,7 +133,7 @@ export function noiseSchedule(ts, { mode, p, clamp_val }, step) {
     else if (mode === 'ode') v = 0;
     else throw new Error(`gt mode ${mode} not implemented`);
     if (clamp_val != null) v = Math.min(v, clamp_val);
-    if (step.sampling_mode === 'vf_tsr') v /= tsrRatio(ts[i], step.tsr_k ?? 1, step.tsr_sigma ?? 1) ** 2;
+    if (step?.sampling_mode === 'vf_tsr') v /= tsrRatio(ts[i], step.tsr_k ?? 1, step.tsr_sigma ?? 1) ** 2;
     g[i] = v;
   }
   return g;
@@ -213,15 +223,25 @@ export function simulationStep({ x, v, t, dt, gt, emit, dim, step, rng }) {
   for (let i = 0; i < x.length; i += 1) x1[i] = emit[(i / dim) | 0] ? f32(x[i] + f32((1 - t) * v[i])) : 0;
   if (t === 0) return x1; // v_scaled = 0
   const r = tsrRatio(t, k, sigma);
-  const stochastic = !(t > hi || t < lo);
+  const stochastic = Number.isFinite(t) && t < 1 && !(t > hi || t < lo);
   const eps = stochastic ? rng.randn(x.length) : null;
   const std = stochastic ? Math.sqrt(2 * gt * scn * dt) : 0;
   for (let i = 0; i < x.length; i += 1) {
-    const score = (t * v[i] - x[i]) / (1 - t);
-    const ss = score * r;
-    const vs = (x[i] + (1 - t) * ss) / t;
-    const delta = stochastic ? (vs + gt * ss) * dt + std * eps[i] : vs * dt;
-    x[i] = emit[(i / dim) | 0] ? f32(x[i] + delta) : 0;
+    if (!emit[(i / dim) | 0]) {
+      x[i] = 0;
+      continue;
+    }
+    let delta;
+    if (stochastic) {
+      const score = (t * v[i] - x[i]) / (1 - t);
+      const ss = score * r;
+      const vs = (x[i] + (1 - t) * ss) / t;
+      delta = (vs + gt * ss) * dt + std * eps[i];
+    } else {
+      const vs = (x[i] + (t * v[i] - x[i]) * r) / t;
+      delta = vs * dt;
+    }
+    x[i] = f32(x[i] + delta);
   }
   void n;
   return x1;
