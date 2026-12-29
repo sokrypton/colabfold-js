@@ -221,6 +221,23 @@ function nearestCentres(centerCodes, encoded, extras, centreCount, length, split
  * the whole reason webgpu/input/nearest-centres.js can batch.
  */
 function planA3mFeatures(a3mText, tables, options) {
+  const recycles = options.recycles ?? 3;
+  if (!Number.isInteger(recycles) || recycles < 0) {
+    throw new RangeError(`recycles must be a non-negative integer, got ${recycles}`);
+  }
+  const requestedMsa = options.maxMsaSequences ?? MAX_MSA_CLUSTERS;
+  if (!Number.isInteger(requestedMsa) || requestedMsa < 1) {
+    throw new RangeError(`maxMsaSequences must be a positive integer, got ${requestedMsa}`);
+  }
+  const maxExtra = options.maxExtraSequences ?? MAX_EXTRA_SEQUENCES;
+  if (!Number.isInteger(maxExtra) || maxExtra < 0) {
+    throw new RangeError(`maxExtraSequences must be a non-negative integer, got ${maxExtra}`);
+  }
+  // AF2's masked_msa replace fraction (`--msa-mask`; RFD4-Proteina's oracle folds at 0, `pct_seq_mask`)
+  const maskFraction = options.maskFraction ?? 0.15;
+  if (typeof maskFraction !== "number" || !Number.isFinite(maskFraction) || maskFraction < 0 || maskFraction > 1) {
+    throw new RangeError(`maskFraction must be in [0, 1], got ${maskFraction}`);
+  }
   featureStats.calls += 1;
   let mark = performance.now();
   const parsed = parseA3m(a3mText);
@@ -306,11 +323,7 @@ function planA3mFeatures(a3mText, tables, options) {
     return 20;
   };
 
-  const recycles = options.recycles ?? 3;
-  const maxMsa = Math.min(options.maxMsaSequences ?? MAX_MSA_CLUSTERS, depth);
-  const maxExtra = options.maxExtraSequences ?? MAX_EXTRA_SEQUENCES;
-  // AF2's masked_msa replace fraction (`--msa-mask`; RFD4-Proteina's oracle folds at 0, `pct_seq_mask`)
-  const maskFraction = options.maskFraction ?? 0.15;
+  const maxMsa = Math.min(requestedMsa, depth);
   const plans = [];
   for (let recycle = 0; recycle <= recycles; recycle += 1) {
     mark = performance.now();
