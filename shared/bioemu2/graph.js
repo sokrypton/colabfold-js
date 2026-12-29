@@ -99,15 +99,26 @@ export class BioEmu2Graph {
     this.residue = new Array(n);
     this.mol = Array.from(mol);
     this.ordinaryX = new Set();
+    this.chainResSpan = new Map();
     for (const [lo, hi] of residues) {
       const token = mol[lo] === PROTEIN ? rtype[lo] : null;
       const tokens = new Set();
       for (let i = lo; i < hi; i += 1) tokens.add(tok[i]);
       const isX = token === UNK_PROT && tokens.size === 1;
       const name = NUCLEIC_TO_CCD[rtype[lo]] ?? D_AMINO_ACID_TO_L[labels[lo]] ?? labels[lo];
+      const asym = chain[lo];
+      const resIdx = res[lo];
+      if (asym >= 0) {
+        const span = this.chainResSpan.get(asym);
+        if (span === undefined) this.chainResSpan.set(asym, [resIdx, resIdx]);
+        else {
+          if (resIdx < span[0]) span[0] = resIdx;
+          if (resIdx > span[1]) span[1] = resIdx;
+        }
+      }
       for (let i = lo; i < hi; i += 1) {
         this.labels[i] = [isX ? TOKEN_NAMES[token] : name, names[i]];
-        this.residue[i] = [chain[lo], res[lo]];
+        this.residue[i] = [asym, resIdx];
         if (isX) this.ordinaryX.add(i);
       }
     }
@@ -126,11 +137,25 @@ export class BioEmu2Graph {
         for (let y = x + 1; y < bonded.length; y += 1) this.angles.push([bonded[x], bonded[y], c]);
       }
     }
-    this.peptideEdges = new Set(this.bonds.filter(([i, j]) => !this.sameResidue(i, j)
-      && this.residue[i][0] === this.residue[j][0] && this.mol[i] === PROTEIN && this.mol[j] === PROTEIN
-      && new Set([this.labels[i][1], this.labels[j][1]]).size === 2
-      && [this.labels[i][1], this.labels[j][1]].includes("C") && [this.labels[i][1], this.labels[j][1]].includes("N")
-      && Math.abs(this.residue[i][1] - this.residue[j][1]) === 1).map(([i, j]) => `${i},${j}`));
+    this.peptideEdges = new Set(this.bonds.filter(([i, j]) => {
+      if (this.sameResidue(i, j) || this.residue[i][0] !== this.residue[j][0]
+        || this.mol[i] !== PROTEIN || this.mol[j] !== PROTEIN) return false;
+      const ni = this.labels[i][1];
+      const nj = this.labels[j][1];
+      if (!((ni === "C" && nj === "N") || (ni === "N" && nj === "C"))) return false;
+      const prevRes = ni === "C" ? this.residue[i][1] : this.residue[j][1];
+      const nextRes = ni === "N" ? this.residue[i][1] : this.residue[j][1];
+      return this.isBackboneLinkPair(this.residue[i][0], prevRes, nextRes);
+    }).map(([i, j]) => `${i},${j}`));
+  }
+
+  isCyclicRingPair(chainId, prevRes, nextRes) {
+    const span = this.chainResSpan.get(chainId);
+    return span !== undefined && span[0] < span[1] && prevRes === span[1] && nextRes === span[0];
+  }
+
+  isBackboneLinkPair(chainId, prevRes, nextRes) {
+    return nextRes - prevRes === 1 || this.isCyclicRingPair(chainId, prevRes, nextRes);
   }
 
   sameResidue(i, j) {
@@ -138,7 +163,7 @@ export class BioEmu2Graph {
   }
 
   peptideFollowingResidue(i, j) {
-    if (!this.peptideEdges.has(`${Math.min(i, j)},${Math.max(i, j)}`)) return null;
+    if (!this.peptideEdges.has(key2(i, j))) return null;
     const [resI, nameI] = this.labels[i];
     return nameI === "N" ? resI : this.labels[j][0];
   }
@@ -151,10 +176,16 @@ export class BioEmu2Graph {
   }
 
   isNaLinkBond(i, j) {
-    const names = [this.labels[i][1], this.labels[j][1]];
-    return !this.sameResidue(i, j) && this.mol[i] === this.mol[j] && (this.mol[i] === DNA || this.mol[i] === RNA)
-      && names.includes("O3'") && names.includes("P") && names[0] !== names[1]
-      && this.residue[i][0] === this.residue[j][0] && Math.abs(this.residue[i][1] - this.residue[j][1]) === 1;
+    if (this.sameResidue(i, j) || this.mol[i] !== this.mol[j] || (this.mol[i] !== DNA && this.mol[i] !== RNA)
+      || this.residue[i][0] !== this.residue[j][0] || !this.bondSet.has(key2(i, j))) {
+      return false;
+    }
+    const ni = this.labels[i][1];
+    const nj = this.labels[j][1];
+    if (!((ni === "O3'" && nj === "P") || (ni === "P" && nj === "O3'"))) return false;
+    const prevRes = ni === "O3'" ? this.residue[i][1] : this.residue[j][1];
+    const nextRes = ni === "P" ? this.residue[i][1] : this.residue[j][1];
+    return this.isBackboneLinkPair(this.residue[i][0], prevRes, nextRes);
   }
 
   isDisulfide(i, j) {
