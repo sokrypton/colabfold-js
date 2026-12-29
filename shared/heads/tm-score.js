@@ -48,6 +48,7 @@ export function reduceTmScore(term, tokens, selects) {
     if (count === 0) continue;
     anyAnchor = true;
     const alignment = total / count;
+    if (Number.isNaN(alignment)) return Number.NaN;
     if (alignment > best) best = alignment;
   }
   return anyAnchor ? best : Number.NaN;
@@ -403,10 +404,15 @@ export function interfaceTmTerm(logits, tokens, info) {
 export function tokenFrameMask({ tokens, dense, isLigand, asymId, residueIndex, refPos, refMask }) {
   const ok = new Uint8Array(tokens).fill(1);
   if (isLigand === undefined || refPos === undefined) return ok;
-  const at = (t) => {     // a ligand token's one atom: its first live slot
+  const at = (t) => {     // a ligand token's one atom: its first live slot with finite coordinates
     for (let s = 0; s < dense; s += 1) {
       const k = t * dense + s;
-      if (refMask[k] > 0) return [refPos[k * 3], refPos[k * 3 + 1], refPos[k * 3 + 2]];
+      if (refMask[k] > 0) {
+        const x = refPos[k * 3];
+        const y = refPos[k * 3 + 1];
+        const z = refPos[k * 3 + 2];
+        return Number.isFinite(x) && Number.isFinite(y) && Number.isFinite(z) ? [x, y, z] : null;
+      }
     }
     return null;
   };
@@ -418,24 +424,26 @@ export function tokenFrameMask({ tokens, dense, isLigand, asymId, residueIndex, 
     }
     if (local.length < 3) { ok[t] = 0; continue; }
     const xt = at(t);
+    if (xt === null) { ok[t] = 0; continue; }
     const cost = local.map((u) => {
       const xu = at(u);
-      let d = xu !== null && xt !== null ? Math.hypot(xu[0] - xt[0], xu[1] - xt[1], xu[2] - xt[2]) : 0;
+      let d = xu !== null ? Math.hypot(xu[0] - xt[0], xu[1] - xt[1], xu[2] - xt[2]) : 0;
       if (xu === null) d += 1e8;
       if (u === t) d += 1e8;
       return [d, u];
     });
     cost.sort((x, y) => x[0] - y[0]);      // (ties in token order; AF3's argsort leaves them to its sort - real distances do not tie)
-    const xa = at(cost[0][1]) ?? [0, 0, 0];
-    const xc = at(cost[1][1]) ?? [0, 0, 0];
-    const base = xt ?? [0, 0, 0];
+    const xa = at(cost[0][1]);
+    const xc = at(cost[1][1]);
+    if (xa === null || xc === null) { ok[t] = 0; continue; }
+    const base = xt;
     const v1 = [0, 1, 2].map((d) => xa[d] - base[d]);
     const v2 = [0, 1, 2].map((d) => xc[d] - base[d]);
     const n1 = Math.hypot(...v1);
     const n2 = Math.hypot(...v2);
     if (n1 < 1e-8 || n2 < 1e-8) { ok[t] = 0; continue; }
     const cos = (v1[0] * v2[0] + v1[1] * v2[1] + v1[2] * v2[2]) / (n1 * n2);
-    ok[t] = 1 - Math.abs(cos) < 0.0937 ? 0 : 1;
+    ok[t] = !Number.isFinite(cos) || 1 - Math.abs(cos) < 0.0937 ? 0 : 1;
   }
   return ok;
 }
