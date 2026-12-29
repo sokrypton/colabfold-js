@@ -29,18 +29,30 @@ const ceilDivide = (value, divisor) => Math.ceil(value / divisor);
 
 /**
  * The per-residue identity the relative encoding reads: [4, length] holding the
- * residue index, then the asymmetric-unit, entity and symmetry ids.
+ * residue index, then the asymmetric-unit, entity and symmetry ids — plus, when
+ * a chain is head-to-tail cyclic, two trailing lanes for each residue's cyclic
+ * period and cyclic chain id (separate from asymId so monomer-weights
+ * multi-chain folds keep asym_same true and never read zeroed row 65).
  *
  * All three default to zero, which is what a monomer is: one chain, one entity,
  * one copy. Callers folding a complex supply them.
  */
 export function residueIdentity(input) {
   const length = input.length;
-  // ...and a fifth lane, each residue's cyclic chain period, only where a chain is head-to-tail cyclic
   const cyclic = hasCyclic(input.cyclicPeriod);
-  const identity = new Float32Array(length * (cyclic ? 5 : 4));
+  const identity = new Float32Array(length * (cyclic ? 6 : 4));
   identity.set(input.residueIndex.subarray(0, length), 0);
-  if (cyclic) identity.set(input.cyclicPeriod.subarray(0, length), 4 * length);
+  if (cyclic) {
+    if (input.cyclicPeriod.length !== length) {
+      throw new RangeError("cyclicPeriod must have one value per residue");
+    }
+    identity.set(input.cyclicPeriod, 4 * length);
+    const cyclicChain = input.cyclicChain ?? input.asymId;
+    if (cyclicChain !== undefined) {
+      if (cyclicChain.length !== length) throw new RangeError("chain identity must have one value per residue");
+      identity.set(cyclicChain, 5 * length);
+    }
+  }
   const lanes = [input.asymId, input.entityId, input.symId];
   lanes.forEach((lane, index) => {
     if (lane === undefined) return;
@@ -241,12 +253,14 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
 
 /**
  * The pair kernel for a fold with a head-to-tail cyclic chain: the same-chain residue offset wrapped at the period in
- * the identity's fifth lane (the offset is read only where the chains match). Every other fold compiles PAIR_SHADER.
+ * the identity's fifth lane only when both asym_same and the sixth lane's cyclic chain id match (keeping asymId zero
+ * for monomer-weights multi-chain folds so cross-chain pairs still use the +200 break instead of zeroed row 65).
+ * Every other fold compiles PAIR_SHADER.
  */
 const CYCLIC_PAIR_SHADER = wgslWithCyclic(PAIR_SHADER, {
   anchor: "@group(0) @binding(7) var<storage, read_write> output: array<f32>;",
   finds: ["i32(residue_ids[i]) - i32(residue_ids[j])"],
-  period: "i32(residue_ids[4u * p.length + j])",
+  period: "select(0, i32(residue_ids[4u * p.length + j]), asym_same && residue_ids[5u * p.length + i] == residue_ids[5u * p.length + j])",
 });
 
 /**
