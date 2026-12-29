@@ -356,16 +356,22 @@ export function confidenceJson(sequence, confidence) {
   const result = { sequence };
   if (confidence.plddt != null) {
     result.plddt = Array.from(confidence.plddt);
-    result.mean_plddt = confidence.meanPlddt;
-    result.ptm = confidence.ptm;
+    if (Number.isFinite(confidence.meanPlddt)) result.mean_plddt = confidence.meanPlddt;
+    if (Number.isFinite(confidence.ptm)) result.ptm = confidence.ptm;
   }
-  // 🔴 NaN IS "NOT APPLICABLE" HERE, NOT A MISSING FIELD. AlphaFold 3 reports a
-  // monomer's ipTM as NaN - there is no interface to score - and JSON.stringify
-  // turns that into `null`, so a bare `!== undefined` writes `"iptm": null` and
-  // a ranking_confidence of null beside it. Both are treated as absent.
-  if (confidence.iptm !== undefined && !Number.isNaN(Number(confidence.iptm))) {
+  // 🔴 NaN AND null ARE "NOT APPLICABLE" HERE, NOT 0. AlphaFold 3 reports a
+  // monomer's ipTM as NaN - there is no interface to score - and JSON
+  // round-trips turn NaN into `null`. `Number(null)` is 0, so a coercive
+  // `!Number.isNaN(Number(...))` guard writes `"iptm": null` and deflates
+  // ranking_confidence to `0.2 * ptm`. `Number.isFinite` accepts only real
+  // finite numbers (including 0) and rejects null, undefined, NaN, "" and Inf.
+  if (Number.isFinite(confidence.iptm)) {
     result.iptm = confidence.iptm;
-    result.ranking_confidence = confidence.multimerScore ?? (0.8 * confidence.iptm + 0.2 * confidence.ptm);
+    if (Number.isFinite(confidence.multimerScore)) {
+      result.ranking_confidence = confidence.multimerScore;
+    } else if (Number.isFinite(confidence.ptm)) {
+      result.ranking_confidence = 0.8 * confidence.iptm + 0.2 * confidence.ptm;
+    }
   }
   // 🔴 A NESTED L x L MATRIX, NOT A FLAT ARRAY. This is what AlphaFold and
   // ColabFold write, and what every consumer expects - py2Dmol's PAE panel

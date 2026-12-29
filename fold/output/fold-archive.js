@@ -158,21 +158,21 @@ export function fullDataJson({ confidence, alignedError, pdb, tokenChainIds, tok
   // this page is headless now, and the branch is kept as the rule.
   // Same rule as `has_clash`: a field we do not compute is omitted, not
   // guessed. The presence of a pLDDT vector is what says which this is.
-  const scored = confidence.plddt !== undefined;
+  const scored = confidence.plddt != null;
   const data = {
     atom_chain_ids: atoms.chains,
     [scored ? "atom_plddts" : "atom_certainty"]: Array.from(atoms.bFactors, round2),
   };
   // ...before the PAE, where the server puts it, and only when the fold
   // actually produced one.
-  if (confidence.contactProbs !== undefined) {
+  if (confidence.contactProbs != null) {
     data.contact_probs = matrix2(paeMatrix(confidence.contactProbs, tokens));
   }
   // ...and the PAE only where there is one, for the same reason as above. It
   // was written unconditionally while `contact_probs` beside it was guarded.
-  if (confidence.predictedAlignedError !== undefined) {
+  if (confidence.predictedAlignedError != null) {
     data.pae = matrix2(paeMatrix(confidence.predictedAlignedError, tokens));
-  } else if (alignedError !== undefined) {
+  } else if (alignedError != null) {
     // 🔴 A DIFFERENT KEY, BECAUSE IT IS A DIFFERENT PROVENANCE. This is
     // estimated from the distogram rather than predicted by a confidence head
     // (shared/esmfold2/aligned-error.js), and `pae` is the key a reader parses
@@ -296,7 +296,7 @@ export function summaryConfidencesJson({ confidence, chainLengths, tokenChainIds
   // null rather than as zero, which would read as an interface the model was
   // sure about and sure was bad.
   const pairs = confidence.chainPairIptm;
-  if (pairs !== undefined && Object.keys(pairs).length > 0) {
+  if (pairs != null && Object.keys(pairs).length > 0) {
     summary.chain_pair_iptm = chains.map((_, a) => chains.map((__, b) => {
       // 🔴 THE DIAGONAL IS THE CHAIN AGAINST ITSELF, WHICH IS ITS OWN pTM, AND
       // THE SERVER WRITES IT. tools/fixtures/fold_2026_09_01_10_17.zip carries
@@ -311,20 +311,20 @@ export function summaryConfidencesJson({ confidence, chainLengths, tokenChainIds
       // which is what this file does everywhere else.
       if (a === b) {
         const own = confidence.chainPtm?.[asym[a]];
-        return own === undefined ? null : round2(own);
+        return Number.isFinite(own) ? round2(own) : null;
       }
       const [first, second] = asym[a] < asym[b] ? [asym[a], asym[b]] : [asym[b], asym[a]];
       const value = pairs[`${first}|${second}`];
-      return value === undefined ? null : round2(value);
+      return Number.isFinite(value) ? round2(value) : null;
     }));
   }
   // Per chain, in chain order, as the server writes them.
-  const perChain = (values) => (values === undefined ? undefined
-    : chains.map((_, index) => (values[asym[index]] === undefined
-      ? null : round2(values[asym[index]]))));
+  const perChain = (values) => (values == null ? undefined
+    : chains.map((_, index) => (Number.isFinite(values[asym[index]])
+      ? round2(values[asym[index]]) : null)));
   // ...before the ipTM scores, because it is the one that exists without a
   // confidence head and a reader of an EF2-fast archive will find nothing else.
-  if (confidence.contactProbs !== undefined && tokenResIds !== undefined) {
+  if (confidence.contactProbs != null && tokenResIds != null) {
     summary.chain_pair_max_contact = chainPairMaxContact(
       confidence.contactProbs, tokenChainIds, tokenResIds, chains);
   }
@@ -333,7 +333,7 @@ export function summaryConfidencesJson({ confidence, chainLengths, tokenChainIds
   // the whole-structure mean says neither. This replaced `chain_certainty` and
   // `chain_interface_certainty`, which existed only for a model with no
   // confidence head to report a pTM - there is no longer one on this page.
-  if (confidence.chainPlddt !== undefined) {
+  if (confidence.chainPlddt != null) {
     summary.chain_plddt = confidence.chainPlddt;
   }
   const chainPtm = perChain(confidence.chainPtm);
@@ -346,7 +346,7 @@ export function summaryConfidencesJson({ confidence, chainLengths, tokenChainIds
   // model did not already produce. Not symmetric, and its diagonal is real: the
   // server's own file has [[0.76, 0.83], [0.82, 0.76]], which is the minimum
   // over ORDERED pairs - row i in one chain, column j in the other.
-  if (confidence.predictedAlignedError !== undefined && chains.length > 0) {
+  if (confidence.predictedAlignedError != null && chains.length > 0) {
     const pae = confidence.predictedAlignedError;
     const tokens = tokenChainIds.length;
     const indexOf = new Map(chains.map((letter, index) => [letter, index]));
@@ -356,7 +356,7 @@ export function summaryConfidencesJson({ confidence, chainLengths, tokenChainIds
     const frame = confidence.tokenFrame;
     for (let i = 0; i < tokens; i += 1) {
       const a = indexOf.get(tokenChainIds[i]);
-      if (a === undefined || (frame !== undefined && !frame[i])) continue;
+      if (a === undefined || (frame != null && !frame[i])) continue;
       for (let j = 0; j < tokens; j += 1) {
         const b = indexOf.get(tokenChainIds[j]);
         if (b === undefined) continue;
@@ -368,11 +368,11 @@ export function summaryConfidencesJson({ confidence, chainLengths, tokenChainIds
       row.map((value) => (Number.isFinite(value) ? round2(value) : null)));
   }
 
-  if (confidence.iptm !== undefined && !Number.isNaN(Number(confidence.iptm))) {
+  if (Number.isFinite(confidence.iptm)) {
     summary.iptm = round2(confidence.iptm);
   }
-  if (confidence.ptm !== undefined) summary.ptm = round2(confidence.ptm);
-  if (confidence.multimerScore !== undefined) {
+  if (Number.isFinite(confidence.ptm)) summary.ptm = round2(confidence.ptm);
+  if (Number.isFinite(confidence.multimerScore)) {
     summary.ranking_score = round2(confidence.multimerScore);
   } else if (summary.iptm !== undefined && summary.ptm !== undefined) {
     summary.ranking_score = round2(0.8 * confidence.iptm + 0.2 * confidence.ptm);
@@ -381,12 +381,12 @@ export function summaryConfidencesJson({ confidence, chainLengths, tokenChainIds
   }
   // AF3's own definition: the fraction of residues the model is not confident
   // are ordered at all.
-  if (confidence.plddt !== undefined && confidence.plddt.length > 0) {
+  if (confidence.plddt != null && confidence.plddt.length > 0) {
     let disordered = 0;
     for (const value of confidence.plddt) if (value < 50) disordered += 1;
     summary.fraction_disordered = round2(disordered / confidence.plddt.length);
   }
-  if (confidence.meanPlddt !== undefined) {
+  if (Number.isFinite(confidence.meanPlddt)) {
     summary.mean_plddt = round2(confidence.meanPlddt);
   }
   return `${JSON.stringify(summary, null, 2)}\n`;
@@ -575,7 +575,7 @@ export function buildFoldArchive({
   // length threw "Cannot read properties of undefined (reading 'length')" on
   // the download button, which names neither the model nor the field.
   const tokens = prediction.tokens?.chainIds?.length
-    ?? (confidence.predictedAlignedError !== undefined
+    ?? (confidence.predictedAlignedError != null
       ? Math.round(Math.sqrt(confidence.predictedAlignedError.length))
       : chainLengths.reduce((total, length) => total + length, 0));
   const { chainIds, resIds } = tokenIdentifiers(chainLengths, tokens, prediction.tokens);
@@ -637,7 +637,7 @@ export function buildFoldArchive({
   // moment `chain_pair_max_contact` gave a head-less model something to say.
   const hasScores = Object.keys(JSON.parse(summary)).some((key) => key !== "chain_ids");
   if (hasScores) files.set(`${name}_summary_confidences_0.json`, summary);
-  const scored = confidence.plddt !== undefined;
+  const scored = confidence.plddt != null;
   files.set(`${name}_full_data_0.json`, fullDataJson({
     confidence, alignedError, pdb, tokenChainIds: chainIds, tokenResIds: resIds,
   }));
