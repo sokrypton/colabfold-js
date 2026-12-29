@@ -2227,6 +2227,238 @@ fn main(
 }`;
 }
 
+function distBinLimitsWgsl(dist = { min: 0.1, max: 3.0, dim: 30 }) {
+  const nLimits = Math.max(0, dist.dim - 1);
+  const pairDistFn = `fn _add64(a: vec2<u32>, b: vec2<u32>) -> vec2<u32> {
+  let lo = a.y + b.y;
+  let c = select(0u, 1u, lo < a.y);
+  return vec2<u32>(a.x + b.x + c, lo);
+}
+fn _sub64(a: vec2<u32>, b: vec2<u32>) -> vec2<u32> {
+  let lo = a.y - b.y;
+  let bw = select(0u, 1u, a.y < b.y);
+  return vec2<u32>(a.x - b.x - bw, lo);
+}
+fn _mul32to64(a: u32, b: u32) -> vec2<u32> {
+  let a0 = a & 0xffffu; let a1 = a >> 16u;
+  let b0 = b & 0xffffu; let b1 = b >> 16u;
+  let p00 = a0 * b0; let p01 = a0 * b1; let p10 = a1 * b0; let p11 = a1 * b1;
+  let mid = p01 + p10;
+  let mc = select(0u, 0x10000u, mid < p01);
+  let lo = p00 + (mid << 16u);
+  let lc = select(0u, 1u, lo < p00);
+  return vec2<u32>(p11 + (mid >> 16u) + mc + lc, lo);
+}
+fn _shl64(v: vec2<u32>, s: u32) -> vec2<u32> {
+  if (s == 0u) { return v; }
+  if (s < 32u) { return vec2<u32>((v.x << s) | (v.y >> (32u - s)), v.y << s); }
+  if (s < 64u) { return vec2<u32>(v.y << (s - 32u), 0u); }
+  return vec2<u32>(0u);
+}
+fn _shr64Sticky(v: vec2<u32>, s: u32) -> vec3<u32> {
+  if (s == 0u) { return vec3<u32>(v.x, v.y, 0u); }
+  if (s < 32u) {
+    let st = select(0u, 1u, (v.y & ((1u << s) - 1u)) != 0u);
+    return vec3<u32>(v.x >> s, (v.x << (32u - s)) | (v.y >> s), st);
+  }
+  if (s < 64u) {
+    let s2 = s - 32u;
+    let st = select(0u, 1u, v.y != 0u || (s2 > 0u && (v.x & ((1u << s2) - 1u)) != 0u));
+    return vec3<u32>(0u, v.x >> s2, st);
+  }
+  return vec3<u32>(0u, 0u, select(0u, 1u, v.x != 0u || v.y != 0u));
+}
+fn _f32ToF64(u: u32) -> vec2<u32> {
+  let sign = u & 0x80000000u;
+  let e = (u >> 23u) & 0xffu;
+  let m = u & 0x7fffffu;
+  if (e == 0u) {
+    if (m == 0u) { return vec2<u32>(sign, 0u); }
+    let sh = countLeadingZeros(m) - 8u;
+    let mn = (m << sh) & 0x7fffffu;
+    let e64 = 897u - sh;
+    return vec2<u32>(sign | (e64 << 20u) | (mn >> 3u), mn << 29u);
+  }
+  if (e == 255u) { return vec2<u32>(sign | 0x7ff00000u | (m >> 3u), m << 29u); }
+  let e64 = e + 896u;
+  return vec2<u32>(sign | (e64 << 20u) | (m >> 3u), m << 29u);
+}
+fn _f64Pack(sign: u32, expIn: i32, mIn: vec2<u32>, rbit: u32, sticky: u32) -> vec2<u32> {
+  var m = mIn;
+  var exp = expIn;
+  if (rbit != 0u && (sticky != 0u || (m.y & 1u) != 0u)) {
+    m = _add64(m, vec2<u32>(0u, 1u));
+    if (m.x == 0x00200000u) { m = vec2<u32>(0x00100000u, 0u); exp += 1; }
+  }
+  if (exp >= 2047) { return vec2<u32>(sign | 0x7ff00000u, 0u); }
+  if (exp <= 0) { return vec2<u32>(sign, 0u); }
+  return vec2<u32>(sign | (u32(exp) << 20u) | (m.x & 0xfffffu), m.y);
+}
+fn _f64Add(a: vec2<u32>, b: vec2<u32>) -> vec2<u32> {
+  let sa = a.x & 0x80000000u; let sb = b.x & 0x80000000u;
+  let ea = (a.x >> 20u) & 0x7ffu; let eb = (b.x >> 20u) & 0x7ffu;
+  let maHi = a.x & 0xfffffu; let maLo = a.y;
+  let mbHi = b.x & 0xfffffu; let mbLo = b.y;
+  if (ea == 2047u || eb == 2047u) {
+    if (ea == 2047u && (maHi != 0u || maLo != 0u)) { return vec2<u32>(0x7ff80000u, 0u); }
+    if (eb == 2047u && (mbHi != 0u || mbLo != 0u)) { return vec2<u32>(0x7ff80000u, 0u); }
+    if (ea == 2047u && eb == 2047u && sa != sb) { return vec2<u32>(0x7ff80000u, 0u); }
+    if (ea == 2047u) { return a; }
+    return b;
+  }
+  if (ea == 0u && maHi == 0u && maLo == 0u) {
+    if (eb == 0u && mbHi == 0u && mbLo == 0u) { return vec2<u32>(sa & sb, 0u); }
+    return b;
+  }
+  if (eb == 0u && mbHi == 0u && mbLo == 0u) { return a; }
+  let aGt = ea > eb || (ea == eb && (maHi > mbHi || (maHi == mbHi && maLo >= mbLo)));
+  let sA = select(sb, sa, aGt); let sB = select(sa, sb, aGt);
+  let eA = select(eb, ea, aGt); let eB = select(ea, eb, aGt);
+  let mA = vec2<u32>(select(mbHi, maHi, aGt) | 0x00100000u, select(mbLo, maLo, aGt));
+  let mB = vec2<u32>(select(maHi, mbHi, aGt) | 0x00100000u, select(maLo, mbLo, aGt));
+  let diff = eA - eB;
+  if (sA == sB) {
+    let aS = _shl64(mA, 2u);
+    let bS = _shr64Sticky(_shl64(mB, 2u), diff);
+    var r = _add64(aS, bS.xy);
+    var st = bS.z;
+    var exp = i32(eA);
+    if ((r.x & 0x00800000u) != 0u) {
+      st |= r.y & 1u;
+      r = _shr64Sticky(r, 1u).xy;
+      exp += 1;
+    }
+    let rbit = (r.y >> 1u) & 1u;
+    let sticky = (r.y & 1u) | st;
+    return _f64Pack(sA, exp, _shr64Sticky(r, 2u).xy, rbit, sticky);
+  }
+  if (diff == 0u && mA.x == mB.x && mA.y == mB.y) { return vec2<u32>(0u); }
+  let aS = _shl64(mA, 3u);
+  let bS = _shr64Sticky(_shl64(mB, 3u), diff);
+  let bAdj = vec2<u32>(bS.x, bS.y | bS.z);
+  var r = _sub64(aS, bAdj);
+  let lz = select(32u + countLeadingZeros(r.y), countLeadingZeros(r.x), r.x != 0u);
+  var exp = i32(eA);
+  if (lz > 8u) {
+    let sh = lz - 8u;
+    r = _shl64(r, sh);
+    exp -= i32(sh);
+  }
+  let rbit = (r.y >> 2u) & 1u;
+  let sticky = select(0u, 1u, (r.y & 3u) != 0u);
+  return _f64Pack(sA, exp, _shr64Sticky(r, 3u).xy, rbit, sticky);
+}
+fn _f64Sub(a: vec2<u32>, b: vec2<u32>) -> vec2<u32> {
+  return _f64Add(a, vec2<u32>(b.x ^ 0x80000000u, b.y));
+}
+fn _f64Sq(a: vec2<u32>) -> vec2<u32> {
+  let e = (a.x >> 20u) & 0x7ffu;
+  let mHi = a.x & 0xfffffu; let mLo = a.y;
+  if (e == 2047u) {
+    if (mHi != 0u || mLo != 0u) { return vec2<u32>(0x7ff80000u, 0u); }
+    return vec2<u32>(0x7ff00000u, 0u);
+  }
+  if (e == 0u && mHi == 0u && mLo == 0u) { return vec2<u32>(0u); }
+  let ah = mHi | 0x00100000u; let al = mLo;
+  let ll = _mul32to64(al, al);
+  let hl = _mul32to64(ah, al);
+  let hh = _mul32to64(ah, ah);
+  let dhl = vec2<u32>((hl.x << 1u) | (hl.y >> 31u), hl.y << 1u);
+  let t1 = _add64(vec2<u32>(0u, ll.x), dhl);
+  let top = _add64(hh, vec2<u32>(0u, t1.x));
+  let w3 = top.x; let w2 = top.y; let w1 = t1.y;
+  var exp = 2 * i32(e) - 1023;
+  var m: vec2<u32>;
+  var rbit: u32;
+  var sticky: u32;
+  if ((w3 & 0x200u) != 0u) {
+    exp += 1;
+    m = vec2<u32>((w3 << 11u) | (w2 >> 21u), (w2 << 11u) | (w1 >> 21u));
+    rbit = (w1 >> 20u) & 1u;
+    sticky = select(0u, 1u, (w1 & 0xfffffu) != 0u || ll.y != 0u);
+  } else {
+    m = vec2<u32>((w3 << 12u) | (w2 >> 20u), (w2 << 12u) | (w1 >> 20u));
+    rbit = (w1 >> 19u) & 1u;
+    sticky = select(0u, 1u, (w1 & 0x7ffffu) != 0u || ll.y != 0u);
+  }
+  return _f64Pack(0u, exp, m, rbit, sticky);
+}
+fn _f64ToF32Bits(a: vec2<u32>) -> u32 {
+  let sign = a.x & 0x80000000u;
+  let e = (a.x >> 20u) & 0x7ffu;
+  let mHi = a.x & 0xfffffu; let mLo = a.y;
+  if (e == 2047u) {
+    if (mHi != 0u || mLo != 0u) { return 0x7fc00000u; }
+    return sign | 0x7f800000u;
+  }
+  if (e == 0u && mHi == 0u && mLo == 0u) { return sign; }
+  let exp32 = i32(e) - 896;
+  if (exp32 >= 255) { return sign | 0x7f800000u; }
+  let m = vec2<u32>(mHi | 0x00100000u, mLo);
+  if (exp32 > 0) {
+    var mant = (m.x << 3u) | (m.y >> 29u);
+    let rbit = (m.y >> 28u) & 1u;
+    let sticky = select(0u, 1u, (m.y & 0x0fffffffu) != 0u);
+    var outExp = exp32;
+    if (rbit != 0u && (sticky != 0u || (mant & 1u) != 0u)) {
+      mant += 1u;
+      if (mant == 0x1000000u) { mant = 0x800000u; outExp += 1; }
+    }
+    if (outExp >= 255) { return sign | 0x7f800000u; }
+    return sign | (u32(outExp) << 23u) | (mant & 0x7fffffu);
+  }
+  let sh = u32(30 - exp32);
+  if (sh > 53u) { return sign; }
+  let shifted = _shr64Sticky(m, sh - 1u);
+  var mant = shifted.y >> 1u;
+  let rbit = shifted.y & 1u;
+  if (rbit != 0u && (shifted.z != 0u || (mant & 1u) != 0u)) { mant += 1u; }
+  if (mant == 0x800000u) { return sign | 0x00800000u; }
+  return sign | mant;
+}
+fn _f32SqrtExact(u: u32) -> f32 {
+  if (u == 0u || (u & 0x7f800000u) == 0x7f800000u) { return bitcast<f32>(u); }
+  let e = (u >> 23u) & 0xffu;
+  var m: u32;
+  var E: i32;
+  if (e == 0u) {
+    let lz = countLeadingZeros(u);
+    m = u << (lz - 8u);
+    E = -118 - i32(lz);
+  } else {
+    m = (u & 0x7fffffu) | 0x800000u;
+    E = i32(e) - 127;
+  }
+  if ((E & 1) != 0) { m = m << 1u; E -= 1; }
+  let ah = m >> 7u;
+  let al = m << 25u;
+  var q = 0x1000000u;
+  for (var bit = 0x800000u; bit != 0u; bit >>= 1u) {
+    let cand = q | bit;
+    let cc = _mul32to64(cand, cand);
+    if (cc.x < ah || (cc.x == ah && cc.y <= al)) { q = cand; }
+  }
+  var mant = (q >> 1u) + (q & 1u);
+  var outExp = (E >> 1) + 127;
+  if (mant == 0x1000000u) { mant = 0x800000u; outExp += 1; }
+  return bitcast<f32>((u32(outExp) << 23u) | (mant & 0x7fffffu));
+}
+fn pairDist3(ix: f32, iy: f32, iz: f32, jx: f32, jy: f32, jz: f32) -> f32 {
+  let dx = _f64Sub(_f32ToF64(bitcast<u32>(ix)), _f32ToF64(bitcast<u32>(jx)));
+  let dy = _f64Sub(_f32ToF64(bitcast<u32>(iy)), _f32ToF64(bitcast<u32>(jy)));
+  let dz = _f64Sub(_f32ToF64(bitcast<u32>(iz)), _f32ToF64(bitcast<u32>(jz)));
+  let sq = _f64Add(_f64Add(_f64Sq(dx), _f64Sq(dy)), _f64Sq(dz));
+  return _f32SqrtExact(_f64ToF32Bits(sq));
+}`;
+  if (nLimits === 0) return pairDistFn;
+  const limits = new Float32Array(nLimits);
+  for (let k = 0; k < nLimits; k += 1) {
+    limits[k] = nLimits > 1 ? dist.min + ((dist.max - dist.min) * k) / (nLimits - 1) : dist.min;
+  }
+  return `${pairDistFn}
+var<private> _distLim: array<f32, ${nLimits}> = array<f32, ${nLimits}>(${Array.from(limits, (v) => `f32(${v})`).join(', ')});`;
+}
+
 /**
  * Fused pair RMSNorm(384) + linear projection to 12 attention bias heads (`bias: [12, nn]`),
  * optionally computing the next layer's 12 attention bias heads (`bias2: [12, nn]`) from the same `z` read (`dual = true`),
@@ -2249,6 +2481,7 @@ ${zInitAda ? `@group(0) @binding(4) var<storage, read> wLnBins: array<vec4<f32>>
 @group(0) @binding(5) var<storage, read> gb: array<vec4<f32>>;
 @group(0) @binding(6) var<storage, read> zStatic: array<${zt}>;
 @group(0) @binding(7) var<storage, read> seqF: array<f32>;
+${distBinLimitsWgsl()}
 fn sigm4(v: vec4<f32>) -> vec4<f32> { return vec4<f32>(1.0) / (vec4<f32>(1.0) + exp(-v)); }` : ''}
 ${outZc ? `@group(0) @binding(4) var<storage, read> wZc: array<vec4<f32>>;
 @group(0) @binding(5) var<storage, read_write> zc: array<${zcF16 ? 'vec2<u32>' : 'vec4<f32>'}>;` : ''}
@@ -2268,16 +2501,12 @@ fn main(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_index) 
   let lane = li % 32u;
   let rBase = flat * 32u + sg * 4u;
   let live = rBase < p.rows;
-  ${zInitAda ? `let lim = 0.1 + (2.9 * f32(lane)) / 28.0;
-  ${[0, 1, 2, 3].map((k) => `let row_${k} = min(rBase + ${k}u, p.rows - 1u);
+  ${zInitAda ? `${[0, 1, 2, 3].map((k) => `let row_${k} = min(rBase + ${k}u, p.rows - 1u);
   let rIdx_${k} = p.r0 + row_${k};
   let ri_${k} = (rIdx_${k} / p.n) * p.seqStride;
   let rj_${k} = (rIdx_${k} % p.n) * p.seqStride;
-  let dx_${k} = seqF[ri_${k}] - seqF[rj_${k}];
-  let dy_${k} = seqF[ri_${k} + 1u] - seqF[rj_${k} + 1u];
-  let dz_${k} = seqF[ri_${k} + 2u] - seqF[rj_${k} + 2u];
-  let dist_${k} = sqrt(dx_${k} * dx_${k} + dy_${k} * dy_${k} + dz_${k} * dz_${k});
-  let bin_${k} = r32MaxU(select(0u, lane + 1u, lane < 29u && lim < dist_${k}));
+  let dist_${k} = pairDist3(seqF[ri_${k}], seqF[ri_${k} + 1u], seqF[ri_${k} + 2u], seqF[rj_${k}], seqF[rj_${k} + 1u], seqF[rj_${k} + 2u]);
+  let bin_${k} = r32MaxU(select(0u, lane + 1u, lane < 29u && _distLim[min(lane, 28u)] < dist_${k}));
   let binOff_${k} = (1u + bin_${k}) * 96u + lane;
   let zb_${k} = rIdx_${k} * 96u + lane;
   var z0_${k} = ${zF16 ? `unpack4(zStatic[zb_${k}])` : `zStatic[zb_${k}]`} + wLnBins[binOff_${k}];
