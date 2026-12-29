@@ -23,11 +23,39 @@ const DIST_BASE = [1, 2, 3, 4, 5, 7, 9, 13, 17, 25, 33, 49, 65, 97, 129, 193, 25
 const DIST_EXTRA = [0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 12, 13, 13];
 const CODE_ORDER = [16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15];
 
+let crcTable;
+/** Standard reversed CRC-32 (0xEDB88320), built lazily on first use. */
+export function crc32(bytes) {
+  if (crcTable === undefined) {
+    crcTable = new Uint32Array(256);
+    for (let index = 0; index < 256; index += 1) {
+      let value = index;
+      for (let bit = 0; bit < 8; bit += 1) {
+        value = value & 1 ? (value >>> 1) ^ 0xEDB88320 : value >>> 1;
+      }
+      crcTable[index] = value;
+    }
+  }
+  let crc = 0xFFFFFFFF;
+  for (let index = 0; index < bytes.length; index += 1) {
+    crc = (crc >>> 8) ^ crcTable[(crc ^ bytes[index]) & 0xFF];
+  }
+  return (crc ^ 0xFFFFFFFF) >>> 0;
+}
+
 /** A canonical Huffman code from its code lengths: counts per length and symbols in code order. */
 function huffman(lengths) {
   const counts = new Uint16Array(16);
-  for (const l of lengths) counts[l] += 1;
+  for (const l of lengths) {
+    if (!Number.isInteger(l) || l < 0 || l >= 16) throw new Error('deflate: bad Huffman code');
+    counts[l] += 1;
+  }
   counts[0] = 0;
+  let left = 1;
+  for (let l = 1; l < 16; l += 1) {
+    left = (left << 1) - counts[l];
+    if (left < 0) throw new Error('deflate: oversubscribed Huffman code');
+  }
   const offsets = new Uint16Array(16);
   for (let l = 1; l < 16; l += 1) offsets[l] = offsets[l - 1] + counts[l - 1];
   const symbols = new Uint16Array(lengths.length);
@@ -75,14 +103,17 @@ class Output {
 }
 
 /** One raw DEFLATE stream from `bits`, appended to `out`. */
-function inflateInto(bits, out) {
+function inflateInto(bits, out, outStart = 0) {
   for (;;) {
     const last = bits.read(1);
     const type = bits.read(2);
     if (type === 0) {
       bits.align();
       const { bytes } = bits;
+      if (bits.pos + 4 > bytes.length) throw new Error('deflate: truncated stored block');
       const len = bytes[bits.pos] | (bytes[bits.pos + 1] << 8);
+      const nlen = bytes[bits.pos + 2] | (bytes[bits.pos + 3] << 8);
+      if ((len ^ nlen) !== 0xffff) throw new Error('deflate: bad stored block length');
       bits.pos += 4;
       if (bits.pos + len > bytes.length) throw new Error('deflate: truncated stored block');
       for (let i = 0; i < len; i += 1) out.push(bytes[bits.pos + i]);
@@ -94,16 +125,25 @@ function inflateInto(bits, out) {
         const hlit = bits.read(5) + 257;
         const hdist = bits.read(5) + 1;
         const hclen = bits.read(4) + 4;
+        if (hlit > 286 || hdist > 30) throw new Error('deflate: invalid Huffman table size');
         const codeLengths = new Array(19).fill(0);
         for (let i = 0; i < hclen; i += 1) codeLengths[CODE_ORDER[i]] = bits.read(3);
         const code = huffman(codeLengths);
         const lengths = [];
-        while (lengths.length < hlit + hdist) {
+        const total = hlit + hdist;
+        while (lengths.length < total) {
           const s = bits.symbol(code);
           if (s < 16) lengths.push(s);
-          else if (s === 16) { const prev = lengths.at(-1); for (let r = bits.read(2) + 3; r > 0; r -= 1) lengths.push(prev); }
-          else if (s === 17) { for (let r = bits.read(3) + 3; r > 0; r -= 1) lengths.push(0); }
-          else { for (let r = bits.read(7) + 11; r > 0; r -= 1) lengths.push(0); }
+          else if (s === 16) {
+            if (lengths.length === 0) throw new Error('deflate: repeat with no previous length');
+            const prev = lengths.at(-1);
+            for (let r = bits.read(2) + 3; r > 0; r -= 1) lengths.push(prev);
+          } else if (s === 17) {
+            for (let r = bits.read(3) + 3; r > 0; r -= 1) lengths.push(0);
+          } else {
+            for (let r = bits.read(7) + 11; r > 0; r -= 1) lengths.push(0);
+          }
+          if (lengths.length > total) throw new Error('deflate: code lengths overflow');
         }
         lit = huffman(lengths.slice(0, hlit));
         dist = huffman(lengths.slice(hlit));
@@ -113,10 +153,12 @@ function inflateInto(bits, out) {
         if (s < 256) { out.push(s); continue; }
         if (s === 256) break;
         const li = s - 257;
+        if (li >= LENGTH_BASE.length) throw new Error('deflate: invalid length symbol');
         const len = LENGTH_BASE[li] + bits.read(LENGTH_EXTRA[li]);
         const di = bits.symbol(dist);
+        if (di >= DIST_BASE.length) throw new Error('deflate: invalid distance symbol');
         const d = DIST_BASE[di] + bits.read(DIST_EXTRA[di]);
-        if (d > out.n) throw new Error('deflate: distance past the start');
+        if (d > out.n - outStart) throw new Error('deflate: distance past the start');
         for (let i = 0; i < len; i += 1) out.push(out.buf[out.n - d]);
       }
     } else {
@@ -132,21 +174,45 @@ export function isGzipBytes(bytes) {
 
 /** A gzip file's contents, every member concatenated. */
 export function gunzip(bytes) {
+  if (!isGzipBytes(bytes)) throw new Error('gzip: invalid header');
   const out = new Output();
   let pos = 0;
   while (pos < bytes.length && bytes[pos] === 0x1f && bytes[pos + 1] === 0x8b) {
+    if (pos + 10 > bytes.length) throw new Error('gzip: truncated header');
     if (bytes[pos + 2] !== 8) throw new Error('gzip: not DEFLATE');
     const flags = bytes[pos + 3];
     pos += 10;
-    if (flags & 4) pos += 2 + (bytes[pos] | (bytes[pos + 1] << 8));
-    if (flags & 8) { while (bytes[pos] !== 0) pos += 1; pos += 1; }
-    if (flags & 16) { while (bytes[pos] !== 0) pos += 1; pos += 1; }
-    if (flags & 2) pos += 2;
+    if (flags & 4) {
+      if (pos + 2 > bytes.length) throw new Error('gzip: truncated extra field');
+      pos += 2 + (bytes[pos] | (bytes[pos + 1] << 8));
+      if (pos > bytes.length) throw new Error('gzip: truncated extra field');
+    }
+    if (flags & 8) {
+      while (pos < bytes.length && bytes[pos] !== 0) pos += 1;
+      if (pos >= bytes.length) throw new Error('gzip: unterminated filename');
+      pos += 1;
+    }
+    if (flags & 16) {
+      while (pos < bytes.length && bytes[pos] !== 0) pos += 1;
+      if (pos >= bytes.length) throw new Error('gzip: unterminated comment');
+      pos += 1;
+    }
+    if (flags & 2) {
+      pos += 2;
+      if (pos > bytes.length) throw new Error('gzip: truncated header CRC');
+    }
+    const memberStart = out.n;
     const bits = new Bits(bytes, pos);
-    inflateInto(bits, out);
+    inflateInto(bits, out, memberStart);
     bits.align();
+    if (bits.pos + 8 > bytes.length) throw new Error('gzip: truncated trailer');
+    const trailer = new DataView(bytes.buffer, bytes.byteOffset + bits.pos, 8);
+    const member = out.buf.subarray(memberStart, out.n);
+    if (crc32(member) !== trailer.getUint32(0, true)) throw new Error('gzip: CRC32 mismatch');
+    if ((member.length >>> 0) !== trailer.getUint32(4, true)) throw new Error('gzip: size mismatch');
     pos = bits.pos + 8;   // CRC32 and size
   }
+  if (pos < bytes.length) throw new Error('gzip: trailing bytes after stream');
   return out.buf.subarray(0, out.n);
 }
 
@@ -156,6 +222,7 @@ export function gunzip(bytes) {
  * `DecompressionStream("deflate-raw")`'s answer, for a browser without it.
  */
 export function inflateRaw(bytes) {
+  if (!(bytes instanceof Uint8Array)) throw new Error('deflate: expected Uint8Array');
   const out = new Output();
   inflateInto(new Bits(bytes, 0), out);
   return out.buf.subarray(0, out.n);

@@ -20,36 +20,11 @@
  * every unzip refuses with a message about a corrupt header.
  */
 
-import { inflateRaw } from "../../shared/input/inflate.js";
+import { crc32, inflateRaw } from "../../shared/input/inflate.js";
 
 const SIGNATURE = { local: 0x04034b50, central: 0x02014b50, end: 0x06054b50 };
 const STORED = 0;
 const DEFLATED = 8;
-
-/**
- * 🔴 BUILT ONCE, ON FIRST USE, NOT AT MODULE LOAD. This module is imported by
- * the page whether or not anything is ever downloaded, and 256 iterations of
- * shifting is not free on a phone at start-up. It is also not worth a comment
- * anywhere else: the polynomial is the standard reversed CRC-32, 0xEDB88320.
- */
-let table;
-function crc32(bytes) {
-  if (table === undefined) {
-    table = new Uint32Array(256);
-    for (let index = 0; index < 256; index += 1) {
-      let value = index;
-      for (let bit = 0; bit < 8; bit += 1) {
-        value = value & 1 ? (value >>> 1) ^ 0xEDB88320 : value >>> 1;
-      }
-      table[index] = value;
-    }
-  }
-  let crc = 0xFFFFFFFF;
-  for (let index = 0; index < bytes.length; index += 1) {
-    crc = (crc >>> 8) ^ table[(crc ^ bytes[index]) & 0xFF];
-  }
-  return (crc ^ 0xFFFFFFFF) >>> 0;
-}
 
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
@@ -194,29 +169,64 @@ export function looksLikeZip(bytes) {
  * @returns {Promise<Map<string, string>>}
  */
 export async function readZip(bytes) {
+  if (!(bytes instanceof Uint8Array)) throw new Error("that file is not a zip archive");
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   // ...scanned backwards, because the record ends with a comment of any length.
   let end = -1;
-  for (let at = bytes.length - 22; at >= 0; at -= 1) {
-    if (view.getUint32(at, true) === SIGNATURE.end) { end = at; break; }
+  let fallback = -1;
+  const minEnd = Math.max(0, bytes.length - 22 - 0xffff);
+  for (let at = bytes.length - 22; at >= minEnd; at -= 1) {
+    if (view.getUint32(at, true) !== SIGNATURE.end) continue;
+    if (at + 22 + view.getUint16(at + 20, true) !== bytes.length) continue;
+    const entryCount = view.getUint16(at + 10, true);
+    const cdSize = view.getUint32(at + 12, true);
+    const cdOffset = view.getUint32(at + 16, true);
+    const cdEnd = cdOffset + cdSize;
+    if (cdEnd > at) continue;
+    if (entryCount > 0) {
+      if (cdSize < 46 || view.getUint32(cdOffset, true) !== SIGNATURE.central) continue;
+    } else if (cdSize !== 0) {
+      continue;
+    }
+    if (cdEnd < at) {
+      if (cdEnd + 4 > at) continue;
+      const gapSig = view.getUint32(cdEnd, true);
+      if (gapSig !== 0x06064b50 && gapSig !== 0x07064b50 && gapSig !== 0x05054b50) continue;
+    }
+    if (cdEnd === at) {
+      end = at;
+      break;
+    }
+    if (fallback < 0) fallback = at;
   }
+  if (end < 0) end = fallback;
   if (end < 0) throw new Error("that file is not a zip archive");
 
   const count = view.getUint16(end + 10, true);
+  const centralSize = view.getUint32(end + 12, true);
   let at = view.getUint32(end + 16, true);
+  const centralEnd = at + centralSize;
+  if (centralEnd > end) throw new Error("this archive's directory is damaged");
   const files = new Map();
   for (let index = 0; index < count; index += 1) {
-    if (view.getUint32(at, true) !== SIGNATURE.central) {
+    if (at + 46 > centralEnd || view.getUint32(at, true) !== SIGNATURE.central) {
       throw new Error("this archive's directory is damaged");
     }
     const method = view.getUint16(at + 10, true);
+    const expectedCrc = view.getUint32(at + 16, true);
     const compressedSize = view.getUint32(at + 20, true);
+    const uncompressedSize = view.getUint32(at + 24, true);
     const nameLength = view.getUint16(at + 28, true);
     const extraLength = view.getUint16(at + 30, true);
     const commentLength = view.getUint16(at + 32, true);
     const localAt = view.getUint32(at + 42, true);
+    const nextAt = at + 46 + nameLength + extraLength + commentLength;
+    if (nextAt > centralEnd) throw new Error("this archive's directory is damaged");
     const name = decoder.decode(bytes.subarray(at + 46, at + 46 + nameLength));
 
+    if (localAt + 30 > bytes.length || view.getUint32(localAt, true) !== SIGNATURE.local) {
+      throw new Error(`${name} has a damaged local header`);
+    }
     // 🔴 THE LOCAL HEADER'S OWN LENGTHS, NOT THE DIRECTORY'S. The two name and
     // extra fields are allowed to differ - writers routinely put an extended
     // timestamp in one and not the other - so computing the data's offset from
@@ -225,12 +235,19 @@ export async function readZip(bytes) {
     const localNameLength = view.getUint16(localAt + 26, true);
     const localExtraLength = view.getUint16(localAt + 28, true);
     const dataAt = localAt + 30 + localNameLength + localExtraLength;
+    if (dataAt + compressedSize > bytes.length) {
+      throw new Error(`${name} is truncated`);
+    }
     const raw = bytes.subarray(dataAt, dataAt + compressedSize);
     if (method !== STORED && method !== DEFLATED) {
       throw new Error(`${name} uses compression this cannot read`);
     }
-    files.set(name, decoder.decode(method === DEFLATED ? await inflate(raw) : raw));
-    at += 46 + nameLength + extraLength + commentLength;
+    const body = method === DEFLATED ? await inflate(raw) : raw;
+    if (body.length !== uncompressedSize || crc32(body) !== expectedCrc) {
+      throw new Error(`${name} failed its checksum`);
+    }
+    files.set(name, decoder.decode(body));
+    at = nextAt;
   }
   return files;
 }

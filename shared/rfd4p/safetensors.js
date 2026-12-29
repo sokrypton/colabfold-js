@@ -6,6 +6,7 @@ import { halfToFloat } from '../weights/float16.js';
  */
 
 const CTORS = { F32: Float32Array, F64: Float64Array, I32: Int32Array, I16: Int16Array, I8: Int8Array, U8: Uint8Array, BOOL: Uint8Array };
+const DTYPE_BYTES = { I64: 8, F16: 2, BF16: 2, F32: 4, F64: 8, I32: 4, I16: 2, I8: 1, U8: 1, BOOL: 1 };
 
 
 const bf16Scratch = new ArrayBuffer(4);
@@ -17,16 +18,51 @@ const bf16F32 = new Float32Array(bf16Scratch);
  * @returns {{ tensors: Record<string, {shape: number[], dtype: string, data: ArrayLike<number>}>, metadata: object }}
  */
 export function parseSafetensors(buffer) {
+  if (!(buffer instanceof ArrayBuffer) || buffer.byteLength < 8) {
+    throw new Error('safetensors: buffer is shorter than 8-byte header length');
+  }
   const dv = new DataView(buffer);
-  const headerLen = Number(dv.getBigUint64(0, true));
-  const header = JSON.parse(new TextDecoder().decode(new Uint8Array(buffer, 8, headerLen)));
+  const rawHeaderLen = dv.getBigUint64(0, true);
+  if (rawHeaderLen > BigInt(buffer.byteLength - 8)) {
+    throw new Error(`safetensors: header length ${rawHeaderLen} exceeds buffer size ${buffer.byteLength - 8}`);
+  }
+  const headerLen = Number(rawHeaderLen);
+  let header;
+  try {
+    header = JSON.parse(new TextDecoder().decode(new Uint8Array(buffer, 8, headerLen)));
+  } catch (err) {
+    throw new Error(`safetensors: invalid JSON header: ${err.message}`);
+  }
+  if (!header || typeof header !== 'object' || Array.isArray(header)) {
+    throw new Error('safetensors: header must be a JSON object');
+  }
   const base = 8 + headerLen;
-  const tensors = {};
+  const tensors = Object.create(null);
   for (const [name, info] of Object.entries(header)) {
     if (name === '__metadata__') continue;
+    if (!info || typeof info !== 'object') {
+      throw new Error(`${name}: invalid safetensors tensor entry`);
+    }
+    if (!Array.isArray(info.shape) || !info.shape.every((d) => Number.isSafeInteger(d) && d >= 0)) {
+      throw new Error(`${name}: invalid safetensors shape`);
+    }
+    if (!Object.hasOwn(DTYPE_BYTES, info.dtype)) {
+      throw new Error(`${name}: unsupported safetensors dtype ${info.dtype}`);
+    }
+    const elemBytes = DTYPE_BYTES[info.dtype];
+    if (!Array.isArray(info.data_offsets) || info.data_offsets.length !== 2) {
+      throw new Error(`${name}: invalid safetensors data_offsets`);
+    }
     const [s, e] = info.data_offsets;
+    if (!Number.isSafeInteger(s) || !Number.isSafeInteger(e) || s < 0 || e < s || base + e > buffer.byteLength) {
+      throw new Error(`${name}: safetensors data_offsets [${s}, ${e}] out of bounds`);
+    }
     const at = base + s;
     const bytes = e - s;
+    const expectedBytes = info.shape.reduce((p, d) => p * d, 1) * elemBytes;
+    if (bytes !== expectedBytes) {
+      throw new Error(`${name}: safetensors byte length ${bytes} does not match shape [${info.shape}] (${info.dtype})`);
+    }
     let data;
     if (info.dtype === 'I64') {
       const src = new DataView(buffer, at, bytes);
@@ -51,7 +87,6 @@ export function parseSafetensors(buffer) {
       }
     } else {
       const Ctor = CTORS[info.dtype];
-      if (!Ctor) throw new Error(`${name}: unsupported safetensors dtype ${info.dtype}`);
       data = at % Ctor.BYTES_PER_ELEMENT === 0
         ? new Ctor(buffer, at, bytes / Ctor.BYTES_PER_ELEMENT)
         : new Ctor(buffer.slice(at, at + bytes));
