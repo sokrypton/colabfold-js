@@ -20,18 +20,102 @@
  * touches a GPU or a DOM, and `test/design-align.test.js` holds it.
  */
 import { superimposeCoords3D } from "../../shared/rfd4p/output.js";
-import { alphaCarbons, coordinateAtoms, rewriteCoordinates } from "../../shared/heads/superpose-pdb.js";
+import { coordinateAtoms, rewriteCoordinates } from "../../shared/heads/superpose-pdb.js";
 
 /**
- * Alpha carbons of polymer residues only.
+ * Polymer backbone anchors (`CA` for protein, `C4'` for nucleic acids), excluding HETATM records.
  *
- * 🔴 A LIGAND CAN HAVE AN ATOM CALLED CA. SAM's methionine half does, so a
- * small-molecule binder's "other chains" offered one alpha carbon - the
- * ligand's - and the refold was left unfitted, drawn in the fold's own frame
- * beside a design it matched to 0.5 A. HETATM records never hold a fit.
+ * 🔴 A LIGAND CAN HAVE AN ATOM CALLED CA (or C4' on a ribose cofactor like ATP/SAM). SAM's
+ * methionine half does, so a small-molecule binder's "other chains" offered one alpha carbon -
+ * the ligand's - and the refold was left unfitted, drawn in the fold's own frame beside a design
+ * it matched to 0.5 A. HETATM records never hold a fit.
  */
-function polymerAlphaCarbons(atoms, wanted) {
-  return alphaCarbons(atoms, wanted).filter((index) => !atoms.hetero[index]);
+function polymerAnchors(atoms, wanted) {
+  const indices = [];
+  for (let index = 0; index < atoms.names.length; index += 1) {
+    if (atoms.hetero[index]) continue;
+    const name = atoms.names[index];
+    if ((name === "CA" || name === "C4'") && wanted(atoms.chains[index])) indices.push(index);
+  }
+  return indices;
+}
+
+function normalizeDesigned(designed) {
+  if (designed == null) return [];
+  return Array.isArray(designed) ? designed : [designed];
+}
+
+function sameAnchors(moving, movingIndices, fixed, fixedIndices) {
+  if (movingIndices.length !== fixedIndices.length) return false;
+  // Matches chain and anchor atom kind (CA vs C4') in order; residue numbers are
+  // intentionally not required to match because refoldOverlay aligns 1-based
+  // refolds onto crystal-numbered designs.
+  for (let index = 0; index < movingIndices.length; index += 1) {
+    const m = movingIndices[index];
+    const f = fixedIndices[index];
+    if (moving.chains[m] !== fixed.chains[f] || moving.names[m] !== fixed.names[f]) return false;
+  }
+  return true;
+}
+
+/**
+ * Choose which polymer backbone anchors (`CA` / `C4'`) to fit `moving` onto `fixed` with.
+ *
+ * When `designed` is given and neither side has >= 3 non-designed polymer anchors — and the
+ * non-designed target anchors still match between cycles (including empty on both sides for
+ * monomers / ligand-only targets) — fall back to the designed chain(s) alone so viewer
+ * alignment and `designedDrift` use the same set. Any mismatched or shrunk target stays in
+ * target mode so both functions reject the broken frame rather than silently re-fitting.
+ */
+function selectFit(moving, fixed, designed) {
+  const held = normalizeDesigned(designed);
+  const onto = (chain) => !held.includes(chain);
+  const movingTarget = polymerAnchors(moving, onto);
+  const fixedTarget = polymerAnchors(fixed, onto);
+
+  // 🔴 A MONOMER DESIGN HAS NOTHING ELSE TO HOLD, so it is fitted on itself.
+  // That still removes the tumbling, which is the point; what it cannot do is
+  // show the chain moving relative to something, because there is nothing.
+  // 🔴 FEWER THAN THREE IS NOTHING TOO, not only zero: a fit on one or two atoms
+  // is no fit, and the frame was then left as the fold made it.
+  if (held.length > 0 && movingTarget.length < 3 && fixedTarget.length < 3
+      && sameAnchors(moving, movingTarget, fixed, fixedTarget)) {
+    const onDesigned = (chain) => held.includes(chain);
+    return {
+      mode: "designed",
+      movingIndices: polymerAnchors(moving, onDesigned),
+      fixedIndices: polymerAnchors(fixed, onDesigned),
+    };
+  }
+  return { mode: "target", movingIndices: movingTarget, fixedIndices: fixedTarget };
+}
+
+function fitTransform(moving, fixed, movingIndices, fixedIndices) {
+  const count = movingIndices.length;
+  const movingCa = new Float32Array(count * 3);
+  const fixedCa = new Float32Array(count * 3);
+  for (let index = 0; index < count; index += 1) {
+    const from = moving.points[movingIndices[index]];
+    const to = fixed.points[fixedIndices[index]];
+    movingCa[index * 3] = from[0];
+    movingCa[index * 3 + 1] = from[1];
+    movingCa[index * 3 + 2] = from[2];
+    fixedCa[index * 3] = to[0];
+    fixedCa[index * 3 + 1] = to[1];
+    fixedCa[index * 3 + 2] = to[2];
+  }
+  return superimposeCoords3D(fixedCa, movingCa);
+}
+
+function applyTransform(point, { rotation, fixedCenter, mobileCenter }) {
+  const x = point[0] - mobileCenter[0];
+  const y = point[1] - mobileCenter[1];
+  const z = point[2] - mobileCenter[2];
+  return [
+    rotation[0] * x + rotation[1] * y + rotation[2] * z + fixedCenter[0],
+    rotation[3] * x + rotation[4] * y + rotation[5] * z + fixedCenter[1],
+    rotation[6] * x + rotation[7] * y + rotation[8] * z + fixedCenter[2],
+  ];
 }
 
 /**
@@ -46,57 +130,19 @@ function polymerAlphaCarbons(atoms, wanted) {
 export function alignToReference(pdb, reference, designed) {
   const moving = coordinateAtoms(pdb);
   const fixed = coordinateAtoms(reference);
-
-  // The chains both structures have, minus the one being designed.
-  const held = Array.isArray(designed) ? designed : [designed];
-  const onto = (chain) => !held.includes(chain);
-  let movingIndices = polymerAlphaCarbons(moving, onto);
-  let fixedIndices = polymerAlphaCarbons(fixed, onto);
-
-  // 🔴 A MONOMER DESIGN HAS NOTHING ELSE TO HOLD, so it is fitted on itself.
-  // That still removes the tumbling, which is the point; what it cannot do is
-  // show the chain moving relative to something, because there is nothing.
-  // 🔴 FEWER THAN THREE IS NOTHING TOO, not only zero: a fit on one or two atoms
-  // is no fit, and the frame was then left as the fold made it.
-  if (Math.min(movingIndices.length, fixedIndices.length) < 3) {
-    movingIndices = polymerAlphaCarbons(moving, () => true);
-    fixedIndices = polymerAlphaCarbons(fixed, () => true);
-  }
+  const { movingIndices, fixedIndices } = selectFit(moving, fixed, designed);
 
   // 🔴 AND A FIT NEEDS THE SAME ATOMS ON BOTH SIDES. A cycle whose target lost a
   // residue would otherwise be fitted on a different set and land anywhere; the
   // frame is left where it is instead, which looks like a jump and IS one.
-  const count = Math.min(movingIndices.length, fixedIndices.length);
-  if (count < 3) return pdb;
+  if (movingIndices.length < 3 || !sameAnchors(moving, movingIndices, fixed, fixedIndices)) return pdb;
 
-  const movingCa = new Float32Array(count * 3);
-  const fixedCa = new Float32Array(count * 3);
-  for (let index = 0; index < count; index += 1) {
-    const from = moving.points[movingIndices[index]];
-    const to = fixed.points[fixedIndices[index]];
-    movingCa[index * 3] = from[0];
-    movingCa[index * 3 + 1] = from[1];
-    movingCa[index * 3 + 2] = from[2];
-    fixedCa[index * 3] = to[0];
-    fixedCa[index * 3 + 1] = to[1];
-    fixedCa[index * 3 + 2] = to[2];
-  }
-
-  const { rotation, fixedCenter, mobileCenter } = superimposeCoords3D(fixedCa, movingCa);
+  const transform = fitTransform(moving, fixed, movingIndices, fixedIndices);
 
   // 🔴 EVERY ATOM MOVES, NOT ONLY THE ONES FITTED ON. The transform is found
   // from the target's alpha carbons and applied to the whole file - the binder
   // included, which is the half nobody fitted and the half worth watching.
-  const moved = moving.points.map((point) => {
-    const x = point[0] - mobileCenter[0];
-    const y = point[1] - mobileCenter[1];
-    const z = point[2] - mobileCenter[2];
-    return [
-      rotation[0] * x + rotation[1] * y + rotation[2] * z + fixedCenter[0],
-      rotation[3] * x + rotation[4] * y + rotation[5] * z + fixedCenter[1],
-      rotation[6] * x + rotation[7] * y + rotation[8] * z + fixedCenter[2],
-    ];
-  });
+  const moved = moving.points.map((point) => applyTransform(point, transform));
 
   return rewriteCoordinates(moving, moved);
 }
@@ -113,30 +159,44 @@ export function alignToReference(pdb, reference, designed) {
  *
  * @param {string} previous the cycle before
  * @param {string} pdb this cycle
- * @param {string} designed the designed chain
+ * @param {string|string[]} designed the designed chain(s)
  * @returns {number} angstroms
  */
 export function designedDrift(previous, pdb, designed) {
-  const placed = coordinateAtoms(alignToReference(pdb, previous, designed));
+  const moving = coordinateAtoms(pdb);
   const fixed = coordinateAtoms(previous);
-  // (the designed chain by its C-alphas, or a designed strand by its C4's)
-  const traced = (atoms) => atoms.names.flatMap((name, index) =>
-    ((name === "CA" || name === "C4'") && atoms.chains[index] === designed ? [index] : []));
-  const others = alphaCarbons(fixed, (chain) => chain !== designed).length > 0;
-  const a = traced(placed);
-  const b = traced(fixed);
+  const held = normalizeDesigned(designed);
+  if (held.length === 0) {
+    throw new Error("designedDrift requires at least one designed chain");
+  }
+  const label = held.join(",");
+  const onDesigned = (chain) => held.includes(chain);
+  const a = polymerAnchors(moving, onDesigned);
+  const b = polymerAnchors(fixed, onDesigned);
   if (a.length !== b.length || a.length === 0) {
-    throw new Error(`chain ${designed} has ${b.length} residues in the cycle before and ${a.length} in this one`);
+    throw new Error(`chain ${label} has ${b.length} residues in the cycle before and ${a.length} in this one`);
   }
-  if (!others) {
-    // ...a monomer: on itself, which alignToReference has already done
-    const moving = new Float32Array(a.flatMap((i) => placed.points[i]));
-    const still = new Float32Array(b.flatMap((i) => fixed.points[i]));
-    return superimposeCoords3D(still, moving).rmsd;
+  if (!sameAnchors(moving, a, fixed, b)) {
+    throw new Error(`designed chains ${label} do not match between cycles`);
   }
+  const { mode, movingIndices, fixedIndices } = selectFit(moving, fixed, held);
+  if (mode === "designed") {
+    if (a.length < 3) {
+      throw new Error(`chain ${label} has fewer than 3 residues to align (${a.length})`);
+    }
+    // ...a monomer (or matching <3-anchor target): on itself, as alignToReference fits it
+    return fitTransform(moving, fixed, a, b).rmsd;
+  }
+  if (movingIndices.length !== fixedIndices.length) {
+    throw new Error(`target has ${fixedIndices.length} residues in the cycle before and ${movingIndices.length} in this one`);
+  }
+  if (!sameAnchors(moving, movingIndices, fixed, fixedIndices)) {
+    throw new Error("target chains do not match between cycles");
+  }
+  const transform = fitTransform(moving, fixed, movingIndices, fixedIndices);
   let sum = 0;
   for (let k = 0; k < a.length; k += 1) {
-    const p = placed.points[a[k]];
+    const p = applyTransform(moving.points[a[k]], transform);
     const q = fixed.points[b[k]];
     sum += (p[0] - q[0]) ** 2 + (p[1] - q[1]) ** 2 + (p[2] - q[2]) ** 2;
   }
