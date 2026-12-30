@@ -123,8 +123,11 @@ export async function fetchStructure(text, options = {}) {
  * @param {string} text a PDB or mmCIF
  * @returns {{chain: string, residues: number}[]} in file order
  */
+const isMmCifText = (text) =>
+  /^\s*(data_|#|loop_|_)/im.test(text.slice(0, 4096)) && /_atom_site\./i.test(text);
+
 export function structureChains(text) {
-  const cif = /^\s*(data_|#|loop_|_)/m.test(text.slice(0, 4096)) && text.includes("_atom_site.");
+  const cif = isMmCifText(text);
   const ids = [];
   if (cif) {
     for (const atom of parseCIFAtoms(text)) {
@@ -408,7 +411,7 @@ export function buildTemplate(options) {
   // keep in step with the fetch.
   // (AlphaFold 2's layout reads an arginine as the file has it - finishResidue)
   const readPolicy = { ...(options.policy ?? {}), ...(options.layout === "atom37" ? { arginines: false } : {}) };
-  const cif = /^\s*(data_|#|loop_|_)/m.test(options.text.slice(0, 4096)) && options.text.includes("_atom_site.");
+  const cif = isMmCifText(options.text);
   const structure = cif ? residuesFromCif(options.text, options.chain, readPolicy)
     : chainResidues(options.text, options.chain, readPolicy);
   if (!cif && readPolicy.realign === "boltz_offset") structure.fullSequence = pdbSeqres(options.text, structure.chain);
@@ -525,7 +528,9 @@ export function residuesFromCif(text, chain, policy = {}) {
   }
   const atoms = parsed.filter((atom) =>
     (!atom.hetero || atom.resName === "MSE" || (keepsHetero(atom.resName) && labelled(atom)))
-    && Number.isFinite(atom.x));
+    && Number.isFinite(Math.fround(atom.x))
+    && Number.isFinite(Math.fround(atom.y))
+    && Number.isFinite(Math.fround(atom.z)));
   // (an atom at occupancy 0 is still a template atom, as AlphaFold 3 has it - its template atom mask is 1 for every atom
   // present - and occupancy only chooses between alternate locations; colabfold-cpp#3, twin of templates.h)
   const wanted = chain ?? atoms[0]?.chain;

@@ -116,13 +116,14 @@ export function chosenAltLocs(atoms, first = false) {
     if (!totals.has(key)) totals.set(key, new Map());
     const per = totals.get(key);
     const [sum, count] = per.get(altLoc) ?? [0, 0];
-    per.set(altLoc, [sum + occupancy, count + 1]);
+    per.set(altLoc, [sum + (Number.isFinite(occupancy) ? occupancy : 0), count + 1]);
   }
   const chosen = new Map();
   for (const [key, per] of totals) {
     let best = null, bestOccupancy = -Infinity;
     for (const [altLoc, [sum, count]] of [...per].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))) {
-      if (sum / count > bestOccupancy) { best = altLoc; bestOccupancy = sum / count; }
+      const mean = sum / count;
+      if (best === null || mean > bestOccupancy) { best = altLoc; bestOccupancy = mean; }
     }
     chosen.set(key, best);
   }

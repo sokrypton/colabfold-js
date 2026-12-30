@@ -55,9 +55,50 @@ function nextRawLine(text, at) {
 
 /** past a CIF 1.1 semicolon text field whose opening column-1 `;` line was just read */
 function skipTextField(text, at) {
-  while (at.pos <= text.length) {
-    if (nextRawLine(text, at)[0] === ";") break;
+  const n = text.length;
+  let closed = false;
+  while (at.pos <= n) {
+    const lineStart = at.pos;
+    const raw = nextRawLine(text, at);
+    if (raw[0] === ";") {
+      if (raw.length > 1 && !isSpace(raw.charCodeAt(1)) && raw[1] !== "#") {
+        throw new Error("invalid mmCIF text field terminator");
+      }
+      closed = true;
+      const tail = trimView(raw.slice(1));
+      if (tail !== "" && tail[0] !== "#" && (lineStart + 1 >= n || text[lineStart + 1] !== ";")) {
+        at.pos = lineStart + 1;
+      }
+      break;
+    }
   }
+  if (!closed) throw new Error("unterminated mmCIF text field");
+}
+
+/** read a CIF 1.1 semicolon text field whose opening column-1 `;` line was just read */
+function readTextField(text, rawLine, at) {
+  const stripCr = (s) => (s.length > 0 && s.charCodeAt(s.length - 1) === 13 ? s.slice(0, -1) : s);
+  let value = stripCr(rawLine.slice(1));
+  const n = text.length;
+  let closed = false;
+  let afterCloseRaw = "";
+  let afterClosePos = at.pos;
+  while (at.pos <= n) {
+    const closeStart = at.pos;
+    const next = nextRawLine(text, at);
+    if (next[0] === ";") {
+      if (next.length > 1 && !isSpace(next.charCodeAt(1)) && next[1] !== "#") {
+        throw new Error("invalid mmCIF text field terminator");
+      }
+      closed = true;
+      afterCloseRaw = next.slice(1);
+      afterClosePos = closeStart + 1;
+      break;
+    }
+    value += "\n" + stripCr(next);
+  }
+  if (!closed) throw new Error("unterminated mmCIF text field");
+  return { value: trimView(value), afterCloseRaw, afterClosePos };
 }
 
 function lowerAscii(code) {
@@ -74,61 +115,117 @@ function ciStartsWith(s, prefix) {
 
 const ciEq = (s, other) => s.length === other.length && ciStartsWith(s, other);
 
+const isKeyword = (line, kw) =>
+  ciStartsWith(line, kw) && (line.length === kw.length || isSpace(line.charCodeAt(kw.length)));
+
 function isLoopTerminator(line) {
-  return line === "" || line[0] === "#" || line[0] === "_" || ciStartsWith(line, "loop_") || ciStartsWith(line, "data_")
-    || ciStartsWith(line, "stop_") || ciStartsWith(line, "global_") || ciStartsWith(line, "save_");
+  return line !== "" && (line[0] === "_" || isKeyword(line, "loop_") || isKeyword(line, "stop_")
+    || isKeyword(line, "global_") || ciStartsWith(line, "data_") || ciStartsWith(line, "save_"));
+}
+
+function parseStrictInt(value) {
+  const s = trimView(value);
+  if (s === "") return NaN;
+  let i = s[0] === "+" || s[0] === "-" ? 1 : 0;
+  if (i === s.length) return NaN;
+  for (; i < s.length; i += 1) {
+    const c = s.charCodeAt(i);
+    if (c < 48 || c > 57) return NaN;
+  }
+  return Number(s);
 }
 
 /**
- * One mmCIF row's values: a quoted value ends at its matching quote followed by whitespace or the line's end, so a quoted
- * name with an embedded prime ('C1'') stays whole; an unquoted value keeps its primes.
+ * Walk quote-aware CIF tokens on one physical line, calling `onToken(token, startOffset, quoted)`.
+ * Stops at an unquoted `#` comment or when `onToken` returns `false`.
  */
-function splitFields(line) {
-  const out = [];
+function forEachLineToken(line, onToken) {
   const n = line.length;
   let i = 0;
   while (i < n) {
-    const c = line[i];
     if (isSpace(line.charCodeAt(i))) { i += 1; continue; }
+    const c = line[i];
+    if (c === "#") break;
     if (c === "'" || c === '"') {
       let close = line.indexOf(c, i + 1);
       while (close >= 0 && close + 1 < n && !isSpace(line.charCodeAt(close + 1))) close = line.indexOf(c, close + 1);
       if (close >= 0) {
-        out.push(line.slice(i + 1, close));
+        if (onToken(line.slice(i + 1, close), i, true) === false) break;
         i = close + 1;
         continue;
       }
     }
     let j = i;
     while (j < n && !isSpace(line.charCodeAt(j))) j += 1;
-    out.push(line.slice(i, j));
+    if (onToken(line.slice(i, j), i, false) === false) break;
     i = j;
   }
-  return out;
 }
 
-/** a loop's column names, read from `at.pos`; `at.pos` left at the first line that is not one */
-function loopColumns(text, at) {
+/**
+ * One mmCIF loop-body line's values: stops before any unquoted CIF 1.1 terminator (`_tag`, `loop_`, `stop_`,
+ * `global_`, `data_*`, `save_*`) and returns its offset within `line` so the caller can rewind `at.pos` to it.
+ */
+function scanLoopLine(line) {
+  const fields = [];
+  let terminatorAt = -1;
+  forEachLineToken(line, (tok, offset, quoted) => {
+    if (!quoted && isLoopTerminator(tok)) {
+      terminatorAt = offset;
+      return false;
+    }
+    fields.push(tok);
+    return true;
+  });
+  return { fields, terminatorAt };
+}
+
+/**
+ * STAR loop headers are whitespace-separated tokens, not one tag per line (colabfold-cpp cif_lines.h loopColumns).
+ * Returns the column names when `raw` begins a `loop_` header, leaving `at.pos` at the first value (even on the same
+ * line), or null otherwise.
+ */
+function loopColumns(text, raw, lineStart, at) {
+  const line = trimView(raw);
+  if (!isKeyword(line, "loop_")) return null;
+  const n = text.length;
+  let lead = 0;
+  while (lead < raw.length && isSpace(raw.charCodeAt(lead))) lead += 1;
+  let i = lineStart + lead + 5;
   const columns = [];
-  while (at.pos <= text.length) {
-    const saved = at.pos;
-    const raw = nextRawLine(text, at);
-    if (raw[0] === ";") { at.pos = saved; break; }
-    const h = trimView(raw);
-    if (h === "" || h[0] !== "_") { at.pos = saved; break; }
-    let sp = 0;
-    while (sp < h.length && !isSpace(h.charCodeAt(sp))) sp += 1;
-    columns.push(h.slice(0, sp));
+  while (i < n) {
+    if (isSpace(text.charCodeAt(i))) { i += 1; continue; }
+    if (text[i] === "#") {
+      const nl = text.indexOf("\n", i);
+      i = nl < 0 ? n : nl + 1;
+      continue;
+    }
+    if (text[i] !== "_") break;
+    const tag = i;
+    i += 1;
+    while (i < n && !isSpace(text.charCodeAt(i))) i += 1;
+    columns.push(text.slice(tag, i));
   }
+  // Only a column-one semicolon starts a text field. Retain its leading space otherwise.
+  at.pos = i < n && text[i] === ";" && i > 0 && text[i - 1] !== "\n" ? i - 1 : i;
   return columns;
 }
 
-/** the next `loop_` line's columns from `at.pos` (a text field skipped on the way), or null at the end */
+/** the next `loop_` header's columns from `at.pos` (text fields skipped on the way), or null at the end */
 function nextLoop(text, at) {
   while (at.pos <= text.length) {
+    const lineStart = at.pos;
     const raw = nextRawLine(text, at);
     if (raw[0] === ";") { skipTextField(text, at); continue; }
-    if (ciEq(trimView(raw), "loop_")) return loopColumns(text, at);
+    let loopAt = -1;
+    forEachLineToken(raw, (tok, offset, quoted) => {
+      if (!quoted && ciEq(tok, "loop_")) { loopAt = offset; return false; }
+      return true;
+    });
+    if (loopAt >= 0) {
+      const columns = loopColumns(text, raw.slice(loopAt), lineStart + loopAt, at);
+      if (columns !== null) return columns;
+    }
   }
   return null;
 }
@@ -144,15 +241,26 @@ export function firstAtomSiteBlock(text) {
     const lineStart = at.pos;
     const raw = nextRawLine(text, at);
     if (raw[0] === ";") { skipTextField(text, at); continue; }
-    const line = trimView(raw);
-    if (ciStartsWith(line, "data_")) {
-      if (found) return text.slice(blockStart, lineStart);
-      blockStart = lineStart;
-      continue;
+    let splitEnd = -1;
+    let loopAt = -1;
+    forEachLineToken(raw, (tok, offset, quoted) => {
+      if (quoted) return true;
+      if (ciStartsWith(tok, "data_")) {
+        if (found) { splitEnd = lineStart + offset; return false; }
+        blockStart = lineStart + offset;
+        return true;
+      }
+      if (!found && ciEq(tok, "loop_")) {
+        loopAt = offset;
+        return false;
+      }
+      return true;
+    });
+    if (splitEnd >= 0) return text.slice(blockStart, splitEnd);
+    if (!found && loopAt >= 0) {
+      const columns = loopColumns(text, raw.slice(loopAt), lineStart + loopAt, at);
+      if (columns !== null && columns.length > 0 && ciStartsWith(columns[0], "_atom_site.")) found = true;
     }
-    if (found || !ciEq(line, "loop_")) continue;
-    const columns = loopColumns(text, at);
-    if (columns.length > 0 && columns[0].startsWith("_atom_site.")) found = true;
   }
   return found ? text.slice(blockStart) : text;
 }
@@ -203,11 +311,61 @@ export function hasPolySeqTag(block) {
   while (at.pos <= block.length) {
     const raw = nextRawLine(block, at);
     if (raw[0] === ";") { skipTextField(block, at); continue; }
-    let line = trimView(raw);
-    if (ciStartsWith(line, "loop_") && line.length > 5 && isSpace(line.charCodeAt(5))) line = trimView(line.slice(5));
-    if (ciStartsWith(line, "_entity_poly_seq.") || ciStartsWith(line, "_pdbx_poly_seq_scheme.")) return true;
+    let matched = false;
+    forEachLineToken(raw, (tok, _offset, quoted) => {
+      if (!quoted && (ciStartsWith(tok, "_entity_poly_seq.") || ciStartsWith(tok, "_pdbx_poly_seq_scheme."))) {
+        matched = true;
+        return false;
+      }
+      return true;
+    });
+    if (matched) return true;
   }
   return false;
+}
+
+/**
+ * Walk complete rows of a `loop_` body from `at.pos`, handling blank lines, `#` comments, `;...;` text fields,
+ * rows wrapped across lines, and multiple rows per line. Calls `onRow(pending, head)` for each complete row and
+ * stops if `onRow` returns `false`. Rewinds `at.pos` to the terminator so callers scanning subsequent loops see it.
+ */
+function forEachLoopRow(text, at, ncols, onRow) {
+  const n = text.length;
+  const pending = [];
+  let head = 0;
+  while (at.pos <= n) {
+    const saved = at.pos;
+    const raw = nextRawLine(text, at);
+    let stopAfterFlush = false;
+    if (raw[0] === ";") {
+      const { value, afterCloseRaw, afterClosePos } = readTextField(text, raw, at);
+      pending.push(value);
+      const { fields, terminatorAt } = scanLoopLine(afterCloseRaw);
+      for (const field of fields) pending.push(field);
+      if (terminatorAt >= 0) {
+        if (afterClosePos + terminatorAt < n) at.pos = afterClosePos + terminatorAt;
+        stopAfterFlush = true;
+      }
+    } else {
+      const { fields, terminatorAt } = scanLoopLine(raw);
+      for (const field of fields) pending.push(field);
+      if (terminatorAt >= 0) {
+        if (saved + terminatorAt < n) at.pos = saved + terminatorAt;
+        stopAfterFlush = true;
+      } else if (fields.length === 0) {
+        continue;
+      }
+    }
+    let stopLoop = false;
+    while (pending.length - head >= ncols) {
+      if (onRow(pending, head) === false) { stopLoop = true; break; }
+      head += ncols;
+    }
+    if (stopLoop) break;
+    if (head === pending.length) { pending.length = 0; head = 0; }
+    else if (head >= 256) { pending.splice(0, head); head = 0; }
+    if (stopAfterFlush) break;
+  }
 }
 
 /**
@@ -218,46 +376,50 @@ export function parseCIFAtoms(text) {
   const atoms = [];
   const at = { pos: 0 };
   for (let columns = nextLoop(text, at); columns !== null; columns = nextLoop(text, at)) {
-    if (columns.length === 0 || !columns[0].startsWith("_atom_site.")) continue;
-    const col = {};
+    if (columns.length === 0 || !ciStartsWith(columns[0], "_atom_site.")) continue;
+    const col = Object.create(null);
     columns.forEach((c, k) => {
-      const where = c.indexOf("_atom_site.");
-      if (where >= 0 && col[c.slice(where + 11)] === undefined) col[c.slice(where + 11)] = k;
+      const lower = c.toLowerCase();
+      if (lower.startsWith("_atom_site.")) {
+        const key = lower.slice(11);
+        if (col[key] === undefined) col[key] = k;
+      }
     });
-    const pick = (row, key, fallback = "") => (col[key] === undefined ? fallback : row[col[key]]);
+    const pick = (row, off, key, fallback = "") => (col[key] === undefined ? fallback : row[off + col[key]]);
+    const pickPresent = (row, off, key, fallback = "") => {
+      if (col[key] === undefined) return fallback;
+      const v = trimView(row[off + col[key]]);
+      return v === "" || v === "." || v === "?" ? fallback : v;
+    };
 
     let firstModel = null;
-    while (at.pos <= text.length) {
-      const line = trimView(nextRawLine(text, at));
-      if (isLoopTerminator(line)) break;
-      const row = splitFields(line);
-      if (row.length === 0 || row.length < columns.length) continue;
-
-      const model = pick(row, "pdbx_PDB_model_num", "1");
+    forEachLoopRow(text, at, columns.length, (row, off) => {
+      const model = pick(row, off, "pdbx_pdb_model_num", "1");
       if (firstModel === null) firstModel = model;
-      if (model !== firstModel) break;
+      if (model !== firstModel) return false;
 
-      const iCode = pick(row, "pdbx_PDB_ins_code", "");
-      const altLoc = pick(row, "label_alt_id", "");
+      const iCode = trimView(pick(row, off, "pdbx_pdb_ins_code", ""));
+      const altLoc = trimView(pick(row, off, "label_alt_id", ""));
       atoms.push({
-        hetero: pick(row, "group_PDB", "ATOM") === "HETATM",
-        name: pick(row, "auth_atom_id", pick(row, "label_atom_id", "")),
+        hetero: pick(row, off, "group_pdb", "ATOM").toUpperCase() === "HETATM",
+        name: pickPresent(row, off, "auth_atom_id", pickPresent(row, off, "label_atom_id", "")),
         altLoc: altLoc === "." || altLoc === "?" ? "" : altLoc,
-        resName: pick(row, "auth_comp_id", pick(row, "label_comp_id", "")).toUpperCase(),
-        chain: pick(row, "auth_asym_id", pick(row, "label_asym_id", "A")),
-        resSeq: parseInt(pick(row, "auth_seq_id", pick(row, "label_seq_id", "0")), 10),
+        resName: pickPresent(row, off, "auth_comp_id", pickPresent(row, off, "label_comp_id", "")).toUpperCase(),
+        chain: pickPresent(row, off, "auth_asym_id", pickPresent(row, off, "label_asym_id", "A")),
+        resSeq: parseInt(pickPresent(row, off, "auth_seq_id", pickPresent(row, off, "label_seq_id", "0")), 10),
         // (the position in the entity's FULL sequence, unresolved residues counted - what an AF3 job's
         // templateIndices index; NaN where the file has none)
-        labelSeq: parseInt(pick(row, "label_seq_id", "."), 10),
+        labelSeq: parseStrictInt(pick(row, off, "label_seq_id", ".")),
         iCode: iCode === "." || iCode === "?" ? "" : iCode,
-        x: cifNumber(pick(row, "Cartn_x", "0")),
-        y: cifNumber(pick(row, "Cartn_y", "0")),
-        z: cifNumber(pick(row, "Cartn_z", "0")),
-        occupancy: cifNumber(pick(row, "occupancy", "1")) || 0,
-        element: pick(row, "type_symbol", "").toUpperCase(),
-        entity: pick(row, "label_entity_id", ""),
+        x: cifNumber(pick(row, off, "cartn_x", "?")),
+        y: cifNumber(pick(row, off, "cartn_y", "?")),
+        z: cifNumber(pick(row, off, "cartn_z", "?")),
+        occupancy: cifNumber(pick(row, off, "occupancy", "1")) || 0,
+        element: pick(row, off, "type_symbol", "").toUpperCase(),
+        entity: pickPresent(row, off, "label_entity_id", ""),
       });
-    }
+      return true;
+    });
     return atoms;
   }
   return atoms;
@@ -274,25 +436,26 @@ export function parseCIFPolySeq(text) {
   const out = new Map();
   const at = { pos: 0 };
   for (let columns = nextLoop(text, at); columns !== null; columns = nextLoop(text, at)) {
-    if (columns.length === 0 || !columns[0].startsWith("_entity_poly_seq.")) continue;
-    const ce = columns.lastIndexOf("_entity_poly_seq.entity_id"), cn = columns.lastIndexOf("_entity_poly_seq.num");
-    const cm = columns.lastIndexOf("_entity_poly_seq.mon_id");
+    if (columns.length === 0 || !ciStartsWith(columns[0], "_entity_poly_seq.")) continue;
+    let ce = -1, cn = -1, cm = -1;
+    for (let k = 0; k < columns.length; k += 1) {
+      if (ciEq(columns[k], "_entity_poly_seq.entity_id")) ce = k;
+      if (ciEq(columns[k], "_entity_poly_seq.num")) cn = k;
+      if (ciEq(columns[k], "_entity_poly_seq.mon_id")) cm = k;
+    }
     if (ce < 0 || cn < 0 || cm < 0) continue;
     const seen = new Set();
-    while (at.pos <= text.length) {
-      const saved = at.pos;
-      const line = trimView(nextRawLine(text, at));
-      // (the terminator is read again by nextLoop: a `loop_` straight after this one was skipped - af4b0f6)
-      if (isLoopTerminator(line)) { if (saved < text.length) at.pos = saved; break; }
-      const row = splitFields(line);
-      if (row.length < columns.length) continue;
-      const num = parseInt(row[cn], 10);
-      if (!Number.isFinite(num) || num < 1 || num > 2147483647) continue;
-      if (seen.has(`${row[ce]} ${num}`)) continue;
-      seen.add(`${row[ce]} ${num}`);
-      if (!out.has(row[ce])) out.set(row[ce], []);
-      out.get(row[ce]).push([num, row[cm].toUpperCase()]);
-    }
+    forEachLoopRow(text, at, columns.length, (row, off) => {
+      const num = parseStrictInt(row[off + cn]);
+      if (!Number.isInteger(num) || num < 1 || num > 2147483647) return true;
+      const ent = row[off + ce];
+      const key = `${ent}\u0000${num}`;
+      if (seen.has(key)) return true;
+      seen.add(key);
+      if (!out.has(ent)) out.set(ent, []);
+      out.get(ent).push([num, row[off + cm].toUpperCase()]);
+      return true;
+    });
   }
   return out;
 }
