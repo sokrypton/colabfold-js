@@ -285,7 +285,11 @@ export function rdkitAromatic(component) {
   for (const [x, y, order] of component.graph.bonds) {
     const hx = !index.has(x), hy = !index.has(y);                // (hydrogens)
     if (!hx && !hy) {
-      bonds.push({ from: index.get(x), to: index.get(y), order: order === "DOUB" ? 2 : order === "TRIP" ? 3 : 1,
+      // CCD AROM and QUAD share output code 4 but have distinct orders in the
+      // intermediate graph used for aromaticity perception (colabfold-cpp 9ef0d73).
+      const value = order === "AROM" ? 1.5 : order === "DOUB" ? 2
+        : order === "TRIP" ? 3 : order === "QUAD" ? 4 : 1;
+      bonds.push({ from: index.get(x), to: index.get(y), order: value,
                    direction: null, ring: false, side: [0, 0] });
     } else if (!hx || !hy) atoms[index.get(hx ? y : x)].hydrogens += 1;
   }

@@ -108,8 +108,8 @@ function rdkitMolecule(graph) {
       b: bond.ring && !bond.fromOpener ? bond.from : bond.to,
       order: bond.order,                            // the Kekule order
       type: bond.order === 1 ? SINGLE : bond.order === 2 ? DOUBLE
-        : bond.order === 3 ? TRIPLE : 0,
-      aromatic: false,
+        : bond.order === 3 ? TRIPLE : bond.order === 1.5 ? AROMATIC : 0,
+      aromatic: bond.order === 1.5,
       stereo: STEREONONE,
     };
   });
@@ -129,6 +129,9 @@ function rdkitMolecule(graph) {
     aromatic: false,
     rings: 0,
   }));
+  for (const bond of bonds) {
+    if (bond.aromatic) { atoms[bond.a].aromatic = true; atoms[bond.b].aromatic = true; }
+  }
 
   // ---- Ring information: RDKit's symmetrised SSSR.
   const rings = smallestRings(graph);
