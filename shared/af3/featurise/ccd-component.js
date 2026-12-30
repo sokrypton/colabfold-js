@@ -43,32 +43,209 @@ export function ccdUrl(code) {
   return `https://files.rcsb.org/ligands/download/${upper}.cif`;
 }
 
-// a quoted value's quotes (an unquoted C1' keeps its prime)
-function stripQuotes(value) {
-  if (value === "" || (value[0] !== "'" && value[0] !== '"')) return value;
-  let v = value.slice(1);
-  if (v !== "" && (v.endsWith("'") || v.endsWith('"'))) v = v.slice(0, -1);
-  return v;
-}
+const trimWs = (v) => v.replace(/^[ \t\n\v\f\r]+|[ \t\n\v\f\r]+$/g, "");
+const isCifMissing = (v) => v === undefined || v === "" || v === "?" || v === ".";
 
-// a line's values: a quoted one ends at the first such quote that a space follows ('C1'' is C1')
-function cifFields(line) {
-  const out = [];
+// Scan one non-semicolon mmCIF line into typed tokens, stopping at an unquoted `#` comment.
+// Quoted strings (`'...'` or `"..."` closing before whitespace or EOL) are always values, never keywords or tags.
+function scanCifLineTokens(line, out) {
   let i = 0;
   while (i < line.length) {
     const c = line[i];
+    if (/\s/.test(c)) { i += 1; continue; }
+    if (c === "#") break;
     if (c === "'" || c === '"') {
       let close = line.indexOf(c, i + 1);
-      while (close >= 0 && close < line.length - 1 && !/\s/.test(line[close + 1])) close = line.indexOf(c, close + 1);
-      if (close >= 0) { out.push(line.slice(i, close + 1)); i = close + 1; continue; }
+      while (close >= 0 && close < line.length - 1 && !/\s/.test(line[close + 1])) {
+        close = line.indexOf(c, close + 1);
+      }
+      if (close >= 0) {
+        out.push({ kind: "value", value: line.slice(i + 1, close) });
+        i = close + 1;
+        continue;
+      }
     }
-    if (/\s/.test(c)) { i += 1; continue; }
     let j = i;
     while (j < line.length && !/\s/.test(line[j])) j += 1;
-    out.push(line.slice(i, j));
+    const raw = line.slice(i, j);
+    const upper = raw.toUpperCase();
+    if (upper.startsWith("DATA_") && upper.length > 5) out.push({ kind: "data", value: raw });
+    else if (upper === "LOOP_") out.push({ kind: "loop", value: raw });
+    else if (upper === "STOP_") out.push({ kind: "stop", value: raw });
+    else if (upper === "GLOBAL_") out.push({ kind: "global", value: raw });
+    else if (upper.startsWith("SAVE_") && upper.length > 5) out.push({ kind: "save_open", value: raw });
+    else if (upper === "SAVE_") out.push({ kind: "save_close", value: raw });
+    else if (upper === "DATA_") out.push({ kind: "keyword", value: raw });
+    else if (raw[0] === "_") out.push({ kind: "tag", value: raw });
+    else out.push({ kind: "value", value: raw });
     i = j;
   }
-  return out;
+}
+
+// Tokenize mmCIF text into per-block token streams, handling column-one `;...;` text fields and `#` comments.
+function tokenizeCifBlocks(text, { firstOnly = false, requireDataHeader = false, label = "" } = {}) {
+  const lines = text.split(/\r?\n/);
+  const blocks = [];
+  let current = null;
+  let inGlobal = false;
+  for (let i = 0; i < lines.length; i += 1) {
+    const line = lines[i];
+    const lineTokens = [];
+    // 🔴 A `;` IN COLUMN ONE OPENS A TEXT FIELD THAT RUNS TO THE NEXT SUCH LINE - a value, never lines of their own
+    if (line[0] === ";") {
+      let block = line.slice(1);
+      while (++i < lines.length && (lines[i] === "" || lines[i][0] !== ";")) {
+        if (block !== "") block += "\n";
+        block += lines[i];
+      }
+      if (i === lines.length) {
+        throw new Error(label ? `${label} has an unterminated mmCIF text field` : "unterminated mmCIF text field");
+      }
+      lineTokens.push({ kind: "value", value: trimWs(block) });
+      if (lines[i].length > 1) {
+        const after = lines[i][1];
+        if (!/\s/.test(after) && after !== "#") {
+          throw new Error(label
+            ? `${label} has an invalid mmCIF text field terminator`
+            : "invalid mmCIF text field terminator");
+        }
+        scanCifLineTokens(lines[i].slice(1), lineTokens);
+      }
+    } else {
+      scanCifLineTokens(line, lineTokens);
+    }
+    for (const tok of lineTokens) {
+      if (tok.kind === "data") {
+        inGlobal = false;
+        if (current !== null) {
+          blocks.push(current);
+          if (firstOnly) return blocks;
+        }
+        current = [];
+      } else if (tok.kind === "global") {
+        if (current !== null) {
+          blocks.push(current);
+          if (firstOnly) return blocks;
+          current = null;
+        }
+        inGlobal = true;
+      } else {
+        if (inGlobal) continue;
+        if (current === null) {
+          if (requireDataHeader) continue;
+          current = [];
+        }
+        current.push(tok);
+      }
+    }
+  }
+  if (current !== null) blocks.push(current);
+  return blocks;
+}
+
+// Parse one data block's token stream into ordered scalar and `loop_` items.
+function parseCifBlock(tokens) {
+  const items = [];
+  let i = 0;
+  while (i < tokens.length) {
+    const tok = tokens[i];
+    if (tok.kind === "save_open") {
+      i += 1;
+      while (i < tokens.length && tokens[i].kind !== "save_close") i += 1;
+      if (i < tokens.length) i += 1;
+    } else if (tok.kind === "loop") {
+      i += 1;
+      const tags = [];
+      while (i < tokens.length && tokens[i].kind === "tag") {
+        tags.push(tokens[i].value);
+        i += 1;
+      }
+      const values = [];
+      while (i < tokens.length && tokens[i].kind === "value") {
+        values.push(tokens[i].value);
+        i += 1;
+      }
+      if (tags.length > 0) items.push({ kind: "loop", tags, values });
+      if (i < tokens.length && tokens[i].kind === "stop") i += 1;
+    } else if (tok.kind === "tag") {
+      const tag = tok.value;
+      i += 1;
+      if (i < tokens.length && tokens[i].kind === "value") {
+        items.push({ kind: "scalar", tag, value: tokens[i].value });
+        i += 1;
+      } else {
+        items.push({ kind: "scalar", tag, value: undefined });
+      }
+    } else {
+      i += 1;
+    }
+  }
+  return items;
+}
+
+function loopOfItems(items, prefix) {
+  const prefixLower = `${prefix.toLowerCase()}.`;
+  const scalarColumns = [];
+  const scalarValues = new Map();
+  let emptyLoopColumns = null;
+  for (const item of items) {
+    if (item.kind === "loop") {
+      if (!item.tags.every((t) => t.toLowerCase().startsWith(prefixLower))) continue;
+      if (item.values.length === 0) {
+        if (emptyLoopColumns === null) emptyLoopColumns = item.tags.map((t) => t.slice(prefixLower.length));
+        continue;
+      }
+      if (scalarValues.size > 0) break;
+      const ncols = item.tags.length;
+      if (item.values.length % ncols !== 0) {
+        const badRow = Math.floor(item.values.length / ncols) + 1;
+        throw new Error(`${prefix} row ${badRow} does not have one value for each of the ${ncols} columns`);
+      }
+      const columns = item.tags.map((t) => t.slice(prefixLower.length));
+      const rows = [];
+      for (let k = 0; k < item.values.length; k += ncols) rows.push(item.values.slice(k, k + ncols));
+      return { columns, rows };
+    }
+    if (!item.tag.toLowerCase().startsWith(prefixLower)) continue;
+    const col = item.tag.slice(prefixLower.length);
+    const colLower = col.toLowerCase();
+    if (!scalarColumns.some((c) => c.toLowerCase() === colLower)) scalarColumns.push(col);
+    if (item.value !== undefined && !scalarValues.has(colLower)) scalarValues.set(colLower, item.value);
+  }
+  if (scalarValues.size > 0) {
+    return { columns: scalarColumns, rows: [scalarColumns.map((c) => scalarValues.get(c.toLowerCase()) ?? "")] };
+  }
+  if (scalarColumns.length > 0) return { columns: scalarColumns, rows: [] };
+  if (emptyLoopColumns !== null) return { columns: emptyLoopColumns, rows: [] };
+  return { columns: [], rows: [] };
+}
+
+// Read one scalar mmCIF item outside `#` comments, `loop_` headers and `;...;` text fields, falling back
+// to the first row of a single-category `<prefix>` `loop_` table (matching colabfold-cpp ccd.h cifValue).
+function cifValueFromItems(items, key) {
+  const keyLower = key.toLowerCase();
+  for (const item of items) {
+    if (item.kind === "scalar" && item.tag.toLowerCase() === keyLower && item.value !== undefined) {
+      return item.value;
+    }
+  }
+  const dot = key.indexOf(".");
+  if (dot <= 0 || dot + 1 >= key.length) return undefined;
+  const prefix = key.slice(0, dot);
+  const prefixLower = keyLower.slice(0, dot + 1);
+  for (const item of items) {
+    if (item.kind !== "loop" || item.values.length === 0) continue;
+    if (!item.tags.every((t) => t.toLowerCase().startsWith(prefixLower))) continue;
+    const col = item.tags.findIndex((t) => t.toLowerCase() === keyLower);
+    if (col < 0) continue;
+    const ncols = item.tags.length;
+    if (item.values.length % ncols !== 0) {
+      const badRow = Math.floor(item.values.length / ncols) + 1;
+      throw new Error(`${prefix} row ${badRow} does not have one value for each of the ${ncols} columns`);
+    }
+    return item.values[col];
+  }
+  return undefined;
 }
 
 /**
@@ -91,77 +268,34 @@ function cifFields(line) {
  * ending the table. (files.rcsb.org ends ATP's atom loop with the line "# #": a comment.)
  */
 export function loopOf(text, prefix) {
-  // (line for line colabfold-cpp's ccd.h loopOf, which reads a `;` text field: the featurisers stay byte-identical)
-  const lines = text.split(/\r?\n/);
-  const columns = [];
-  const rows = [];
-  // The unlooped form: [item, value] pairs, gathered from the same lines that name the columns.
-  const single = [];
-  let fields = [];   // (the row so far: it may run over several lines)
-  let inBody = false;
-  let loopHeader = false;
-  const cell = (v) => {
-    inBody = true;
-    fields.push(v);
-    if (fields.length === columns.length) { rows.push(fields); fields = []; }
-  };
-  const trimWs = (v) => v.replace(/^[ \t\n\v\f\r]+|[ \t\n\v\f\r]+$/g, "");
-  for (let i = 0; i < lines.length; i += 1) {
-    const line = lines[i];
-    // 🔴 A `;` IN COLUMN ONE OPENS A TEXT FIELD THAT RUNS TO THE NEXT SUCH LINE - a value, never lines of their own
-    if (line[0] === ";") {
-      let block = line.slice(1);
-      while (++i < lines.length && (lines[i] === "" || lines[i][0] !== ";")) {
-        if (block !== "") block += "\n";
-        block += lines[i];
-      }
-      if (i === lines.length) throw new Error(`${prefix} has an unterminated mmCIF text field`);
-      if (columns.length === 0) { loopHeader = false; continue; }
-      if (loopHeader) cell(trimWs(block));
-      else single.push([columns[columns.length - 1], trimWs(block)]);
-      continue;
-    }
-    const trimmed = trimWs(line);
-    if (trimmed === "" || trimmed[0] === "#") continue;
-    const keyword = trimmed.slice(0, 5).toUpperCase();
-    const endWord = trimmed.length === 5 || (trimmed.length > 5 && /\s/.test(trimmed[5]));
-    if (keyword === "LOOP_" && endWord) {
-      if (columns.length > 0) break;
-      loopHeader = true;
-      continue;
-    }
-    if (trimmed.startsWith(`${prefix}.`)) {
-      if (inBody) break;              // a second loop with the same prefix
-      const parts = cifFields(trimmed.slice(prefix.length + 1));
-      if (parts.length === 0) continue;
-      columns.push(parts[0]);
-      if (parts.length > 1 && parts[1][0] !== "#") {
-        loopHeader = false;
-        const joined = [];
-        for (let k = 1; k < parts.length && parts[k][0] !== "#"; k += 1) joined.push(parts[k]);
-        single.push([parts[0], stripQuotes(joined.join(" "))]);
-      }
-      continue;
-    }
-    if (columns.length === 0) {
-      if (trimmed[0] !== "_") loopHeader = false;
-      continue;
-    }
-    if (trimmed[0] === "_" || keyword === "DATA_" || (keyword === "STOP_" && endWord)) break;
-    for (const field of cifFields(trimmed)) {
-      if (field[0] === "#") break;
-      if (!loopHeader) { single.push([columns[columns.length - 1], stripQuotes(field)]); break; }
-      cell(stripQuotes(field));
-    }
-  }
-  if (fields.length > 0) {
-    throw new Error(`${prefix} row ${rows.length + 1} does not have one value for each of the ${columns.length} columns`);
-  }
-  if (rows.length === 0 && single.length > 0) {
-    // (quotes in a text field are literal)
-    rows.push(columns.map((item) => single.find(([k]) => k === item)?.[1] ?? ""));
-  }
-  return { columns, rows };
+  const blocks = tokenizeCifBlocks(text, { firstOnly: true, label: prefix });
+  if (blocks.length === 0) return { columns: [], rows: [] };
+  return loopOfItems(parseCifBlock(blocks[0]), prefix);
+}
+
+/**
+ * The components a job's `userCCD` defines (each `data_` block one, named by its
+ * `_chem_comp.id`, as parseCcdComponent reads it), upper-cased - the codes AlphaFold 3
+ * takes from it whatever their characters.
+ *
+ * @param {string} text
+ * @returns {string[]}
+ */
+export function userCcdCodes(text) {
+  return tokenizeCifBlocks(text, { requireDataHeader: true })
+    .map((tokens) => {
+      const code = cifValueFromItems(parseCifBlock(tokens), "_chem_comp.id");
+      return code === undefined ? undefined : trimWs(code);
+    })
+    .filter((code) => !isCifMissing(code))
+    .map((code) => code.toUpperCase());
+}
+
+// Python's int(float(text)) for a CCD charge, 0 where float() refuses it (strtod's grammar: a decimal or exponent number)
+function ccdCharge(text) {
+  if (!/^[+-]?(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?$/.test(text)) return 0;
+  const value = Number(text);
+  return Number.isFinite(value) ? Math.trunc(value) : 0;
 }
 
 /**
@@ -173,37 +307,24 @@ export function loopOf(text, prefix) {
  * every downstream shape is still self-consistent.
  *
  * @returns {{code: string, atoms: {name: string, element: number, charge: number,
- *            x: number, y: number, z: number}[],
- *           bonds: {from: number, to: number, order: number}[]}}
+ *            leaving: boolean, stereo: boolean, x: number, y: number, z: number}[],
+ *           bonds: {from: number, to: number, order: number}[],
+ *           parent: string | null, glycan: boolean, oneLetter: string | null,
+ *           graph: object, type: string}}
  */
-/**
- * The components a job's `userCCD` defines (each `data_` block one, named by its
- * `_chem_comp.id`, as parseCcdComponent reads it), upper-cased - the codes AlphaFold 3
- * takes from it whatever their characters.
- *
- * @param {string} text
- * @returns {string[]}
- */
-export function userCcdCodes(text) {
-  return text.split(/^(?=data_)/m).filter((b) => b.trim().startsWith("data_"))
-    .map((block) => block.match(/_chem_comp\.id\s+(\S+)/)?.[1]?.replace(/['"]/g, ""))
-    .filter((code) => code !== undefined).map((code) => code.toUpperCase());
-}
-
-// Python's int(float(text)) for a CCD charge, 0 where float() refuses it (strtod's grammar: a decimal or exponent number)
-function ccdCharge(text) {
-  if (!/^[+-]?(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?$/.test(text)) return 0;
-  const value = Number(text);
-  return Number.isFinite(value) ? Math.trunc(value) : 0;
-}
-
 export function parseCcdComponent(text) {
-  const code = text.match(/_chem_comp\.id\s+(\S+)/)?.[1]?.replace(/['"]/g, "");
-  if (code === undefined) throw new Error("this mmCIF has no _chem_comp.id");
+  const blocks = tokenizeCifBlocks(text, { firstOnly: true });
+  const items = blocks.length > 0 ? parseCifBlock(blocks[0]) : [];
+  const rawCode = cifValueFromItems(items, "_chem_comp.id");
+  const code = rawCode === undefined ? undefined : trimWs(rawCode);
+  if (isCifMissing(code)) {
+    throw new Error("this mmCIF has no _chem_comp.id");
+  }
 
-  const atomLoop = loopOf(text, "_chem_comp_atom");
+  const atomLoop = loopOfItems(items, "_chem_comp_atom");
+  const atomColumns = atomLoop.columns.map((c) => c.toLowerCase());
   const at = (row, name) => {
-    const index = atomLoop.columns.indexOf(name);
+    const index = atomColumns.indexOf(name.toLowerCase());
     return index < 0 ? undefined : row[index];
   };
   // The ideal conformer is the one with no crystal contacts in it. A component
@@ -282,9 +403,10 @@ export function parseCcdComponent(text) {
   }
   if (atoms.length === 0) throw new Error(`${code} has no heavy atoms`);
 
-  const bondLoop = loopOf(text, "_chem_comp_bond");
+  const bondLoop = loopOfItems(items, "_chem_comp_bond");
+  const bondColumns = bondLoop.columns.map((c) => c.toLowerCase());
   const bondAt = (row, name) => {
-    const index = bondLoop.columns.indexOf(name);
+    const index = bondColumns.indexOf(name.toLowerCase());
     return index < 0 ? undefined : row[index];
   };
   const bonds = [];
@@ -296,22 +418,26 @@ export function parseCcdComponent(text) {
     // guanine's imidazole is written SING/DOUB with pdbx_aromatic_flag Y, and the reference's bond
     // order for those five bonds is AROMATIC - what boltz2's bond-type plane reads.
     const aromatic = (bondAt(row, "pdbx_aromatic_flag") ?? "N").toUpperCase() === "Y";
-    bonds.push({ from, to, order: aromatic ? 4 : (BOND_ORDERS[bondAt(row, "value_order") ?? "SING"] ?? 1) });
+    bonds.push({ from, to, order: aromatic ? 4 : (BOND_ORDERS[(bondAt(row, "value_order") ?? "SING").toUpperCase()] ?? 1) });
   }
   // 🔴 THE PARENT IS THE DICTIONARY'S, NOT THE SEQUENCE'S. AF3 replaces the residue with the
   // component and takes its restype from `mon_nstd_parent_comp_id`, so a modification on a
   // position whose letter is another residue still reads as its own parent - AlphaFold 3's own
   // modified_rna example puts 2'-O-methylguanosine on a C, and its tokens are G's.
-  const named = text.match(/_chem_comp\.mon_nstd_parent_comp_id\s+(\S+)/)?.[1]?.replace(/['"]/g, "");
-  const parent = named === undefined || named === "?" || named === "." ? null : named.split(",")[0].toUpperCase();
+  const named = cifValueFromItems(items, "_chem_comp.mon_nstd_parent_comp_id");
+  const parentToken = named === undefined ? undefined : trimWs(named.split(",")[0]);
+  const parent = isCifMissing(parentToken) ? null : parentToken.toUpperCase();
   // 🔴 A GLYCAN IS WHAT THE DICTIONARY'S TYPE SAYS IT IS: AF3's chemical_component_sets_gen.py calls a component a
   // glycan when `_chem_comp.type` has the word "saccharide" in it ("D-saccharide, beta linking"), and drops such a
   // ligand residue's O1 unless O1 is itself bonded (glycanO1Leaving). The value is usually QUOTED, with a comma in it.
-  const type = text.match(/_chem_comp\.type\s+(?:"([^"]*)"|'([^']*)'|(\S+))/);
-  const glycan = type !== null && /\bsaccharide\b/.test((type[1] ?? type[2] ?? type[3]).toLowerCase());
+  const rawTypeValue = cifValueFromItems(items, "_chem_comp.type");
+  const rawType = rawTypeValue === undefined ? undefined : trimWs(rawTypeValue);
+  const hasType = !isCifMissing(rawType);
+  const glycan = hasType && /\bsaccharide\b/.test(rawType.toLowerCase());
   // (its one-letter code, which IntelliFold reads through the PROTEIN table whatever the chain: modifiedProteinLetter)
-  const letter = text.match(/_chem_comp\.one_letter_code\s+(\S+)/)?.[1]?.replace(/['"]/g, "");
-  const oneLetter = letter === undefined || letter === "?" || letter === "." ? null : letter.toUpperCase();
+  const rawLetter = cifValueFromItems(items, "_chem_comp.one_letter_code");
+  const letter = rawLetter === undefined ? undefined : trimWs(rawLetter);
+  const oneLetter = isCifMissing(letter) ? null : letter.toUpperCase();
   // (the whole bond graph, HYDROGENS INCLUDED, for rf3's charge on an atom a declared bond forms on: atomworks counts
   // the bonds it still has, a hydrogen's among them - declaredBondCharge in featurise)
   const graph = {
@@ -329,10 +455,9 @@ export function parseCcdComponent(text) {
     // all; featurise.js componentStereoCentres)
     conformer: conformerOf(atomLoop.rows, at),
   };
-  // (its _chem_comp.type as cifValue reads it - the first word, unquoted, upper-cased - for the Protenix family's
-  // restype: ccdRestype in featurise.js)
-  const typeWord = text.match(/_chem_comp\.type\s+(\S+)/)?.[1]?.replace(/['"]/g, "").toUpperCase() ?? "";
-  const ccdType = typeWord === "?" || typeWord === "." ? "" : typeWord;
+  // (its _chem_comp.type as colabfold-cpp ccd.h reads it - full unquoted value, upper-cased - for the Protenix
+  // family's restype: ccdRestype in featurise.js)
+  const ccdType = hasType ? rawType.toUpperCase() : "";
   return { code, atoms, bonds, parent, glycan, oneLetter, graph, type: ccdType };
 }
 

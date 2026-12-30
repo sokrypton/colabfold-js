@@ -9,7 +9,7 @@
 import { strict as assert } from "node:assert";
 import { describe, it } from "node:test";
 
-import { ccdUrl, parseCcdComponent, polymerResidue } from "../shared/af3/featurise/ccd-component.js";
+import { ccdUrl, loopOf, parseCcdComponent, polymerResidue, userCcdCodes } from "../shared/af3/featurise/ccd-component.js";
 
 // GOL, as files.rcsb.org serves it. Hydrogens kept in, so the test can show
 // they are dropped; one atom name quoted, as components with primes are.
@@ -291,5 +291,414 @@ describe("CCD component", () => {
     assert.equal(ccdUrl("gol"), "https://files.rcsb.org/ligands/download/GOL.cif");
     assert.throws(() => ccdUrl("not a code"), /not a CCD code/);
     assert.throws(() => ccdUrl(""), /not a CCD code/);
+  });
+});
+
+describe("mmCIF _chem_comp metadata and userCcdCodes", () => {
+  const LOOPED = `data_MYL
+# _chem_comp.id FAKE
+loop_
+_chem_comp.id
+_chem_comp.type
+_chem_comp.mon_nstd_parent_comp_id
+_chem_comp.one_letter_code
+MYL "D-saccharide, beta linking" SER S
+#
+_chem_comp_atom.comp_id MYL # inline comment
+_chem_comp_atom.atom_id "C1'" # atom comment
+_chem_comp_atom.type_symbol C # elem comment
+_chem_comp_atom.charge 0
+_chem_comp_atom.pdbx_leaving_atom_flag N
+_chem_comp_atom.pdbx_model_Cartn_x_ideal 0.0
+_chem_comp_atom.pdbx_model_Cartn_y_ideal 0.0
+_chem_comp_atom.pdbx_model_Cartn_z_ideal 0.0
+#
+`;
+
+  const MULTILINE = `data_SYN
+_chem_comp.pdbx_synonyms
+;alpha-synonym
+data_FAKE_BLOCK
+_chem_comp.id FAKE_INSIDE_TEXT
+;
+_CHEM_COMP.ID
+SYN # id comment
+_chem_comp.type
+;D-saccharide, beta linking
+;
+_chem_comp.mon_nstd_parent_comp_id
+SER
+_chem_comp.one_letter_code S
+_chem_comp_atom.atom_id C1
+_chem_comp_atom.type_symbol C
+`;
+
+  it("reads looped _chem_comp metadata and ignores comments", () => {
+    assert.deepEqual(userCcdCodes(LOOPED), ["MYL"]);
+    const parsed = parseCcdComponent(LOOPED);
+    assert.equal(parsed.code, "MYL");
+    assert.equal(parsed.parent, "SER");
+    assert.equal(parsed.oneLetter, "S");
+    assert.equal(parsed.glycan, true);
+    assert.equal(parsed.type, "D-SACCHARIDE, BETA LINKING");
+    assert.equal(parsed.atoms.length, 1);
+    assert.equal(parsed.atoms[0].name, "C1'");
+    assert.equal(parsed.atoms[0].element, 6);
+  });
+
+  it("ignores data_ and _chem_comp.id inside semicolon text fields and reads multiline values", () => {
+    assert.deepEqual(userCcdCodes(`${MULTILINE}\nDATA_MISSING\n_chem_comp.id ?\n`), ["SYN"]);
+    const parsed = parseCcdComponent(MULTILINE);
+    assert.equal(parsed.code, "SYN");
+    assert.equal(parsed.glycan, true);
+    assert.equal(parsed.type, "D-SACCHARIDE, BETA LINKING");
+    assert.equal(parsed.parent, "SER");
+    assert.equal(parsed.oneLetter, "S");
+  });
+
+  it("refuses missing or placeholder _chem_comp.id and unterminated metadata text fields", () => {
+    assert.throws(
+      () => parseCcdComponent("data_X\n_chem_comp.id ?\n_chem_comp_atom.atom_id C1\n_chem_comp_atom.type_symbol C\n"),
+      /no _chem_comp\.id/,
+    );
+    assert.throws(
+      () => parseCcdComponent('data_X\n_chem_comp.id "   "\n_chem_comp_atom.atom_id C1\n_chem_comp_atom.type_symbol C\n'),
+      /no _chem_comp\.id/,
+    );
+    assert.deepEqual(userCcdCodes('data_X\n_chem_comp.id "   "\n'), []);
+    assert.throws(
+      () => parseCcdComponent("data_X\n_chem_comp.id\n;unterminated\n"),
+      /unterminated mmCIF text field/,
+    );
+    // Unterminated text field on an unrelated earlier tag must throw rather than silently drop later tags or blocks.
+    assert.throws(
+      () => parseCcdComponent(
+        "data_A\n_chem_comp.id A\n_chem_comp_atom.atom_id C1\n_chem_comp_atom.type_symbol C\n"
+        + "_chem_comp.pdbx_synonyms\n;unterminated\n_chem_comp.type \"D-saccharide, beta linking\"\n",
+      ),
+      /unterminated/,
+    );
+    assert.throws(
+      () => userCcdCodes("data_A\n_chem_comp.id A\n_chem_comp.pdbx_synonyms\n;unterminated\ndata_B\n_chem_comp.id B\n"),
+      /unterminated/,
+    );
+  });
+
+  it("handles multiple _chem_comp loops, inline loop_ tags, block boundaries, and quoted whitespace", () => {
+    const splitLoops = `data_MYL
+loop_
+_chem_comp.name
+"My Ligand"
+loop_ _chem_comp.id _chem_comp.mon_nstd_parent_comp_id _chem_comp.one_letter_code
+MYL "TYR , PHE" " Y "
+loop_ _chem_comp_atom.atom_id _chem_comp_atom.type_symbol
+C1 C
+`;
+    assert.deepEqual(userCcdCodes(splitLoops), ["MYL"]);
+    const parsed = parseCcdComponent(splitLoops);
+    assert.equal(parsed.code, "MYL");
+    assert.equal(parsed.parent, "TYR");
+    assert.equal(parsed.oneLetter, "Y");
+    assert.equal(parsed.atoms.length, 1);
+
+    // Leading comma or whitespace-only parent collapses to null.
+    const emptyParent = splitLoops.replace('"TYR , PHE"', '",TYR"');
+    assert.equal(parseCcdComponent(emptyParent).parent, null);
+
+    // parseCcdComponent must not leak metadata from a subsequent data_ block into the first block.
+    const multiBlock = `data_A
+_chem_comp.id A
+_chem_comp_atom.atom_id C1
+_chem_comp_atom.type_symbol C
+data_B
+_chem_comp.id B
+_chem_comp.type "D-saccharide, beta linking"
+_chem_comp.mon_nstd_parent_comp_id SER
+_chem_comp.one_letter_code S
+`;
+    const first = parseCcdComponent(multiBlock);
+    assert.equal(first.code, "A");
+    assert.equal(first.type, "");
+    assert.equal(first.glycan, false);
+    assert.equal(first.parent, null);
+    assert.equal(first.oneLetter, null);
+  });
+
+  it("isolates atoms and bonds per data_ block and rejects trailing unterminated text fields", () => {
+    const unbondedThenBonded = `data_A
+_chem_comp.id A
+loop_
+_chem_comp_atom.atom_id
+_chem_comp_atom.type_symbol
+_chem_comp_atom.pdbx_model_Cartn_x_ideal
+_chem_comp_atom.pdbx_model_Cartn_y_ideal
+_chem_comp_atom.pdbx_model_Cartn_z_ideal
+C1 C 0.0 0.0 0.0
+C2 C 1.5 0.0 0.0
+data_B
+_chem_comp.id B
+loop_
+_chem_comp_bond.atom_id_1
+_chem_comp_bond.atom_id_2
+_chem_comp_bond.value_order
+C1 C2 SING
+`;
+    const first = parseCcdComponent(unbondedThenBonded);
+    assert.equal(first.code, "A");
+    assert.deepEqual(first.bonds, []);
+    assert.deepEqual(first.graph.bonds, []);
+    assert.deepEqual(loopOf(unbondedThenBonded, "_chem_comp_bond").rows, []);
+
+    const mgThenGol = `${MG}\n${GOL}`;
+    const parsedMg = parseCcdComponent(mgThenGol);
+    assert.equal(parsedMg.code, "MG");
+    assert.deepEqual(parsedMg.bonds, []);
+    assert.deepEqual(parsedMg.graph.bonds, []);
+
+    const emptyFirstThenMg = `data_A\n_chem_comp.id A\n${MG}`;
+    assert.throws(() => parseCcdComponent(emptyFirstThenMg), /A has no heavy atoms/);
+
+    const trailingUnterminated = `data_A
+_chem_comp.id A
+_chem_comp.type NON-POLYMER
+_chem_comp.mon_nstd_parent_comp_id ?
+_chem_comp.one_letter_code ?
+_chem_comp_atom.atom_id C1
+_chem_comp_atom.type_symbol C
+_chem_comp_bond.atom_id_1 C1
+_chem_comp_bond.atom_id_2 C1
+_chem_comp.pdbx_synonyms
+;unterminated
+`;
+    assert.throws(() => parseCcdComponent(trailingUnterminated), /unterminated/);
+  });
+
+  it("handles multi-tag loop_ continuations, mixed-category loops, empty loops, and same-line scalars", () => {
+    const multiTagCont = `data_MYL
+loop_
+_chem_comp.id _chem_comp.type
+MYL "D-saccharide, beta linking"
+loop_
+_chem_comp_atom.atom_id _chem_comp_atom.type_symbol
+C1 C
+`;
+    assert.deepEqual(userCcdCodes(multiTagCont), ["MYL"]);
+    const parsed = parseCcdComponent(multiTagCont);
+    assert.equal(parsed.code, "MYL");
+    assert.equal(parsed.glycan, true);
+    assert.deepEqual(parsed.atoms.map((a) => [a.name, a.element]), [["C1", 6]]);
+
+    const wrappedHeader = `data_A
+loop_ _chem_comp.id _chem_comp.name
+_chem_comp.type _chem_comp.one_letter_code
+MYL "My Lig" "D-saccharide, beta linking" S
+_chem_comp_atom.atom_id C1 _chem_comp_atom.type_symbol C
+`;
+    assert.deepEqual(userCcdCodes(wrappedHeader), ["MYL"]);
+    const parsedWrapped = parseCcdComponent(wrappedHeader);
+    assert.equal(parsedWrapped.code, "MYL");
+    assert.equal(parsedWrapped.glycan, true);
+    assert.equal(parsedWrapped.oneLetter, "S");
+    assert.deepEqual(parsedWrapped.atoms.map((a) => [a.name, a.element]), [["C1", 6]]);
+
+    // Mixed-category inline loops must not drop columns or fabricate rows.
+    assert.deepEqual(loopOf("data_MYL\nloop_ _other.x _chem_comp.id\nWRONG MYL\n", "_chem_comp").rows, []);
+    assert.deepEqual(loopOf("data_MYL\nloop_ _chem_comp.id _other.x\nMYL EXTRA\n", "_chem_comp").rows, []);
+
+    // An empty matching loop must not shadow a later populated loop.
+    const emptyThenPopulated = `data_MYL
+loop_
+_chem_comp.id
+loop_
+_chem_comp.id
+MYL
+_chem_comp_atom.atom_id C1
+_chem_comp_atom.type_symbol C
+`;
+    assert.deepEqual(userCcdCodes(emptyThenPopulated), ["MYL"]);
+    assert.equal(parseCcdComponent(emptyThenPopulated).code, "MYL");
+
+    // Inline loop_ with value on the same line and mismatched quotes preserved verbatim.
+    assert.deepEqual(loopOf("data_MYL\nloop_ _chem_comp.id MYL\n", "_chem_comp").rows, [["MYL"]]);
+    const mismatched = "data_A\n_chem_comp.id 'A\"\n_chem_comp_atom.atom_id C1\n_chem_comp_atom.type_symbol C\n";
+    assert.equal(parseCcdComponent(mismatched).code, "'A\"");
+  });
+
+  it("handles inline loop values, same-line scalars, stop_ after empty loops, and quoted keywords", () => {
+    // First row starting on the final loop_ header continuation line.
+    const inlineRowOnHeader = `data_MYL
+loop_
+_chem_comp.id
+_chem_comp.type MYL "D-saccharide, beta linking"
+_chem_comp_atom.atom_id C1
+_chem_comp_atom.type_symbol C
+`;
+    const parsedInline = parseCcdComponent(inlineRowOnHeader);
+    assert.equal(parsedInline.code, "MYL");
+    assert.equal(parsedInline.type, "D-SACCHARIDE, BETA LINKING");
+    assert.equal(parsedInline.glycan, true);
+
+    // Mixed-category loop with inline values must not fabricate values.
+    const mixedInline = "data_MYL\nloop_\n_other.x\n_chem_comp.id 1 MYL\n";
+    assert.deepEqual(userCcdCodes(mixedInline), []);
+    assert.deepEqual(loopOf(mixedInline, "_chem_comp").rows, []);
+
+    // Single-column loop with newline after loop_ and inline first value must keep all rows.
+    assert.deepEqual(loopOf("data_MYL\nloop_\n_chem_comp_atom.atom_id C1\nC2\n", "_chem_comp_atom").rows, [["C1"], ["C2"]]);
+    assert.deepEqual(loopOf("data_MYL\nloop_\n_chem_comp_atom.atom_id C1 C2\n", "_chem_comp_atom").rows, [["C1"], ["C2"]]);
+
+    // Multiple unlooped scalars on one line, after data_, and on scalar continuation lines.
+    const sameLineScalars = `data_A _chem_comp.name "My Lig" _chem_comp.id MYL _chem_comp.type "D-saccharide, beta linking" _chem_comp.mon_nstd_parent_comp_id SER _chem_comp.one_letter_code S
+_other.x 1 _chem_comp_atom.atom_id C1 _chem_comp_atom.type_symbol C
+`;
+    assert.deepEqual(userCcdCodes(sameLineScalars), ["MYL"]);
+    const parsedSameLine = parseCcdComponent(sameLineScalars);
+    assert.equal(parsedSameLine.code, "MYL");
+    assert.equal(parsedSameLine.type, "D-SACCHARIDE, BETA LINKING");
+    assert.equal(parsedSameLine.glycan, true);
+    assert.equal(parsedSameLine.parent, "SER");
+    assert.equal(parsedSameLine.oneLetter, "S");
+    assert.deepEqual(parsedSameLine.atoms.map((a) => [a.name, a.element]), [["C1", 6]]);
+
+    const contLineScalars = `data_A
+_chem_comp.id
+MYL _chem_comp.type "D-saccharide, beta linking"
+_chem_comp_atom.atom_id
+C1 _chem_comp_atom.type_symbol C
+`;
+    const parsedCont = parseCcdComponent(contLineScalars);
+    assert.equal(parsedCont.code, "MYL");
+    assert.equal(parsedCont.glycan, true);
+    assert.deepEqual(parsedCont.atoms.map((a) => [a.name, a.element]), [["C1", 6]]);
+
+    // Empty loop terminated by stop_ must not shadow a later populated loop; bare tag before stop_ is missing.
+    assert.deepEqual(
+      loopOf("data_MYL\nloop_\n_chem_comp.id\nstop_\nloop_\n_chem_comp.id\nMYL\n", "_chem_comp").rows,
+      [["MYL"]],
+    );
+    assert.deepEqual(userCcdCodes("data_MYL\n_chem_comp.id\nstop_\n"), []);
+
+    // Inline loop_ keyword on the same line after loop values terminates the first loop cleanly.
+    const inlineTwoLoops = "data_MYL\nloop_ _chem_comp.id MYL loop_ _chem_comp_atom.atom_id _chem_comp_atom.type_symbol C1 C\n";
+    assert.deepEqual(loopOf(inlineTwoLoops, "_chem_comp").rows, [["MYL"]]);
+    assert.deepEqual(parseCcdComponent(inlineTwoLoops).atoms.map((a) => [a.name, a.element]), [["C1", 6]]);
+
+    // Quoted keywords/tags stay literal values.
+    const quotedKw = `data_A
+_chem_comp.name "loop_"
+_chem_comp.id "MYL"
+_chem_comp_atom.atom_id "data_B"
+_chem_comp_atom.type_symbol C
+`;
+    assert.deepEqual(parseCcdComponent(quotedKw).atoms.map((a) => a.name), ["data_B"]);
+  });
+
+  it("isolates save_ frames and global_ blocks, validates closing semicolons, and handles ragged/case-varied tables", () => {
+    // save_<name> ... save_ frame contents must not leak into the enclosing data_ block.
+    const withSave = `data_MYL
+save_frame1
+_chem_comp.id WRONG
+_chem_comp_atom.atom_id BAD
+_chem_comp_atom.type_symbol O
+save_
+_chem_comp.id MYL
+_chem_comp_atom.atom_id C1
+_chem_comp_atom.type_symbol C
+`;
+    assert.deepEqual(userCcdCodes(withSave), ["MYL"]);
+    const parsedSave = parseCcdComponent(withSave);
+    assert.equal(parsedSave.code, "MYL");
+    assert.deepEqual(parsedSave.atoms.map((a) => [a.name, a.element]), [["C1", 6]]);
+
+    // global_ before data_ must not hijack firstOnly; global_ after data_ must terminate the preceding data_ block.
+    const globalBefore = `global_
+_audit.version 1.0
+data_MYL
+_chem_comp.id MYL
+_chem_comp_atom.atom_id C1
+_chem_comp_atom.type_symbol C
+`;
+    assert.deepEqual(userCcdCodes(globalBefore), ["MYL"]);
+    assert.equal(parseCcdComponent(globalBefore).code, "MYL");
+
+    const globalAfter = `data_A
+_chem_comp.id A
+_chem_comp_atom.atom_id C1
+_chem_comp_atom.type_symbol C
+global_
+_chem_comp.id GHOST
+_chem_comp_bond.atom_id_1 C1
+_chem_comp_bond.atom_id_2 C1
+data_B
+_chem_comp.id B
+_chem_comp_atom.atom_id N1
+_chem_comp_atom.type_symbol N
+`;
+    assert.deepEqual(userCcdCodes(globalAfter), ["A", "B"]);
+    const parsedGlobalAfter = parseCcdComponent(globalAfter);
+    assert.equal(parsedGlobalAfter.code, "A");
+    assert.deepEqual(parsedGlobalAfter.bonds, []);
+    assert.deepEqual(loopOf(globalAfter, "_chem_comp_bond").rows, []);
+
+    // Closing semicolon followed by whitespace or comment is valid; adjacent non-whitespace is rejected.
+    const validAfterSemi = `data_A
+_chem_comp.id
+;MYL
+; _chem_comp.type "D-saccharide, beta linking"
+_chem_comp.name
+;My Lig
+;# trailing comment
+_chem_comp_atom.atom_id C1
+_chem_comp_atom.type_symbol C
+`;
+    const parsedSemi = parseCcdComponent(validAfterSemi);
+    assert.equal(parsedSemi.code, "MYL");
+    assert.equal(parsedSemi.glycan, true);
+
+    const invalidAfterSemi = `data_A
+_chem_comp.id A
+loop_
+_chem_comp_atom.atom_id
+_chem_comp_atom.type_symbol
+;C1
+;C
+`;
+    assert.throws(() => parseCcdComponent(invalidAfterSemi), /invalid mmCIF text field terminator/);
+
+    // Ragged _chem_comp loop throws instead of returning partial row data.
+    const raggedMeta = `data_A
+loop_
+_chem_comp.id
+_chem_comp.type
+MYL
+_chem_comp_atom.atom_id C1
+_chem_comp_atom.type_symbol C
+`;
+    assert.throws(() => parseCcdComponent(raggedMeta), /_chem_comp row 1 does not have one value for each of the 2 columns/);
+
+    // Case-insensitive headers, lowercase bond orders, CRLF line endings, and tab-separated rows.
+    const mixedCaseCrlf = [
+      "DATA_MYL",
+      "_CHEM_COMP.ID\tMYL",
+      "LOOP_",
+      "_CHEM_COMP_ATOM.ATOM_ID",
+      "_CHEM_COMP_ATOM.TYPE_SYMBOL",
+      "_CHEM_COMP_ATOM.PDBX_MODEL_CARTN_X_IDEAL",
+      "_CHEM_COMP_ATOM.PDBX_MODEL_CARTN_Y_IDEAL",
+      "_CHEM_COMP_ATOM.PDBX_MODEL_CARTN_Z_IDEAL",
+      "C1\tC\t0.0\t0.0\t0.0",
+      "O1\tO\t1.2\t0.0\t0.0",
+      "N1\tN\t-1.2\t0.0\t0.0",
+      "LOOP_",
+      "_CHEM_COMP_BOND.ATOM_ID_1",
+      "_CHEM_COMP_BOND.ATOM_ID_2",
+      "_CHEM_COMP_BOND.VALUE_ORDER",
+      "C1\tO1\tdoub",
+      "C1\tN1\ttrip",
+    ].join("\r\n");
+    const parsedMixed = parseCcdComponent(mixedCaseCrlf);
+    assert.equal(parsedMixed.code, "MYL");
+    assert.deepEqual(parsedMixed.atoms.map((a) => [a.name, a.element]), [["C1", 6], ["O1", 8], ["N1", 7]]);
+    assert.deepEqual(parsedMixed.bonds.map((b) => b.order), [2, 3]);
   });
 });
