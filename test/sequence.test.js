@@ -120,7 +120,10 @@ describe("mapping residues back to the box", () => {
   // lands on the wrong letter.
   const cases = ["ACDEF", "AC  DE", "AC\t\t DE", "A1234C", "AC DE\nF",
                  ">header\nACDE\nFGH", ";note\nACD\n>next\nZZZ", "", "   ",
-                 "ac-de*f"];
+                 "ac-de*f",
+                 "AC DE\r\nF\r\nGH", ">header\r\nACDE\r\nFGH\r\n",
+                 ";note\r\n>first\r\nAC\r\nDE\nFG\r\n>second\r\nZZZ",
+                 "\r\nAC\r\n\r\nDE"];
 
   it("agrees with cleanSequence on every shape of input", () => {
     for (const text of cases) {

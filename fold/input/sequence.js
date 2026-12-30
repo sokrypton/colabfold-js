@@ -52,18 +52,18 @@ export function cleanSequenceMap(text) {
   const offsets = [];
   let cleaned = "";
   let at = 0;
-  const lines = text.split(/\r?\n/);
+  const parts = text.split(/(\r?\n)/);
+  const lines = [];
+  for (let i = 0; i < parts.length; i += 2) lines.push(parts[i]);
   // Which lines survive, by the same rules and in the same order.
   const kept = lines.filter((line) => !COMMENT.test(line));
   const start = kept.findIndex((line) => RECORD.test(line));
   const body = start === -1 ? kept : kept.slice(start + 1);
   const end = body.findIndex((line) => RECORD.test(line));
-  const wanted = new Set(end === -1 ? body : body.slice(0, end));
   // ...matched by identity of position rather than of content, since two lines
   // of a sequence can read the same.
   const keepIndex = new Set();
   {
-    let seen = 0;
     const survivors = [];
     lines.forEach((line, index) => {
       if (COMMENT.test(line)) return;
@@ -72,8 +72,6 @@ export function cleanSequenceMap(text) {
     const bodyStart = start === -1 ? 0 : start + 1;
     const bodyEnd = end === -1 ? survivors.length : bodyStart + end;
     for (let i = bodyStart; i < bodyEnd; i += 1) keepIndex.add(survivors[i]);
-    seen = wanted.size;
-    void seen;
   }
   lines.forEach((line, index) => {
     if (keepIndex.has(index)) {
@@ -84,7 +82,7 @@ export function cleanSequenceMap(text) {
         offsets.push(at + i);
       }
     }
-    at += line.length + 1;                 // the newline the split removed
+    at += line.length + (parts[index * 2 + 1]?.length ?? 0);
   });
   return { cleaned, offsets };
 }
