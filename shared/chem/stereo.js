@@ -121,9 +121,10 @@ export function writtenNeighbourOrder(graph, lists, centre) {
 
   const order = entries.map((entry) => (entry === "H" ? "H" : neighbourOf(entry)));
   // The implicit hydrogen takes the place right after the preceding atom, or
-  // the very first place when the centre opens the string.
+  // the very first place when the centre opens the string or a `.`-fragment
+  // (where a ring closure to an earlier fragment still has `order[0] < centre`).
   if (atom.hydrogens > 0 && !entries.includes("H")) {
-    const hasPreceding = order.length > 0 && order[0] < centre;
+    const hasPreceding = order.length > 0 && order[0] < centre && !graph.bonds[entries[0]].ring;
     order.splice(hasPreceding ? 1 : 0, 0, "H");
   }
   return order;
