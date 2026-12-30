@@ -28,10 +28,11 @@ function scalar(text, where) {
   if (t === "false" || t === "False" || t === "FALSE") return false;
   if (/^[-+]?(\d+\.?\d*|\.\d+)([eE][-+]?\d+)?$/.test(t)) return Number(t);
   if (/^[-+]?\.(inf|Inf|INF)$/.test(t)) return t.startsWith("-") ? -Infinity : Infinity;
-  if ((t.startsWith('"') && t.endsWith('"')) || (t.startsWith("'") && t.endsWith("'"))) return t.slice(1, -1);
+  if (t.length >= 2 && ((t.startsWith('"') && t.endsWith('"')) || (t.startsWith("'") && t.endsWith("'")))) return t.slice(1, -1);
   if (t.startsWith("[")) {
     if (!t.endsWith("]")) throw new Error(`${where}: an unclosed flow list`);
     const inner = t.slice(1, -1).trim();
+    if (/[{[]/.test(inner)) throw new Error(`${where}: a nested flow collection; write it as a block`);
     return inner === "" ? [] : inner.split(",").map((v) => scalar(v, where));
   }
   if (t.startsWith("{")) {
@@ -85,12 +86,12 @@ export function parseSimpleYaml(text) {
     const colon = text.search(/:(\s|$)/);
     if (colon < 0) throw new Error(`line ${line.number}: expected "key: value", got "${text}"`);
     let key = text.slice(0, colon).trim();
-    if ((key.startsWith('"') && key.endsWith('"')) || (key.startsWith("'") && key.endsWith("'"))) key = key.slice(1, -1);
+    if (key.length >= 2 && ((key.startsWith('"') && key.endsWith('"')) || (key.startsWith("'") && key.endsWith("'")))) key = key.slice(1, -1);
     return [key, text.slice(colon + 1).trim()];
   };
   function mapping(indent) {
     const out = {};
-    while (at < lines.length && lines[at].indent === indent && !lines[at].text.startsWith("- ")) {
+    while (at < lines.length && lines[at].indent === indent && !lines[at].text.startsWith("- ") && lines[at].text !== "-") {
       const line = lines[at];
       const [key, rest] = keyValue(line, line.text);
       at += 1;
@@ -113,13 +114,14 @@ export function parseSimpleYaml(text) {
     const out = [];
     while (at < lines.length && lines[at].indent === indent && (lines[at].text.startsWith("- ") || lines[at].text === "-")) {
       const line = lines[at];
-      const rest = line.text === "-" ? "" : line.text.slice(2).trim();
+      const afterDash = line.text === "-" ? "" : line.text.slice(2);
+      const rest = afterDash.trim();
       if (rest === "") {
         at += 1;
         out.push(at < lines.length && lines[at].indent > indent ? block(lines[at].indent) : null);
-      } else if (/:(\s|$)/.test(rest) && !rest.startsWith("[") && !/^['"]/.test(rest)) {
-        // `- key: value` opens a mapping whose further keys sit two columns in
-        const childIndent = indent + 2 + (rest.length - rest.trimStart().length);
+      } else if (/:(\s|$)/.test(rest) && !rest.startsWith("[") && !rest.startsWith("{") && !/^['"]/.test(rest)) {
+        // `- key: value` opens a mapping whose further keys sit after `- ` and any extra spaces
+        const childIndent = indent + 2 + (afterDash.length - afterDash.trimStart().length);
         lines[at] = { ...line, indent: childIndent, text: rest };
         out.push(mapping(childIndent));
       } else {
