@@ -29,18 +29,22 @@ export function bioemu2Pdb(atomKeys, topology, coords, { bFactors, links } = {})
     const record = STANDARD.has(resName) && topology.molType[a] !== 3 ? "ATOM  " : "HETATM";
     const element = (ELEMENT_SYMBOLS[topology.element[a] - 1] ?? "X");
     const symbol = element.length === 1 ? element : element[0] + element[1].toLowerCase();
-    const atomName = name.length < 4 && symbol.length === 1 ? ` ${name}` : name;
+    const atomName = (name.length < 4 && symbol.length === 1 ? ` ${name}` : name).padEnd(4).slice(0, 4);
     const x = coords[a * 3].toFixed(3).padStart(8);
     const y = coords[a * 3 + 1].toFixed(3).padStart(8);
     const z = coords[a * 3 + 2].toFixed(3).padStart(8);
     const b = (bFactors?.[a] ?? 0).toFixed(2).padStart(6);
-    lines.push(`${record}${String(serial).padStart(5)} ${atomName.padEnd(4)} ${resName.padStart(3)} ${chain.slice(0, 1)}`
-      + `${String(residue).padStart(4)}    ${x}${y}${z}  1.00${b}          ${symbol.padStart(2)}`);
+    lines.push(`${record}${String(serial % 100000).padStart(5)} ${atomName} ${resName.padStart(3)} ${String(chain).slice(0, 1).padEnd(1)}`
+      + `${String(residue).padStart(4).padEnd(8)}${x}${y}${z}  1.00${b}          ${symbol.padStart(2)}`);
     serial += 1;
   }
   lines.push("TER", "END");
   // (the record's chain column is the id's first character, so an end is named the same way)
-  const bonds = (links ?? []).map((pair) => pair.map(([chain, residue, atom]) => [String(chain).slice(0, 1), residue, atom]));
+  const bonds = (links ?? []).map((pair) => pair.map(([chain, residue, atom]) => [
+    String(chain).slice(0, 1).padEnd(1),
+    residue,
+    String(atom).slice(0, 4).trim(),
+  ]));
   return `${[...pdbLinkRecords(lines, bonds), ...lines].join("\n")}\n`;
 }
 
