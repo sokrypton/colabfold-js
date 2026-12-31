@@ -84,7 +84,7 @@ export function toPdb(batch, positions, plddt, options = {}) {
   // ...first, before any coordinate record: a reader that stops at the first
   // ATOM never sees anything written after one, and most readers do.
   for (const text of options.remark ?? []) lines.push(`REMARK   1 ${text}`);
-  for (const line of linkRecords(batch, records, options.links)) lines.push(line);
+  for (const line of linkRecords(records, options.links)) lines.push(line);
   for (const record of records) {
     if (record === "TER") { lines.push("TER"); continue; }
     const { slot, head, tail } = record;
@@ -111,22 +111,35 @@ const outputChains = (batch) => batch.outputAsymId ?? batch.asymId;
  * 0-based over polymers then ligands, which is the batch's own `asymId - 1`. An end with no atom (a token-level
  * `A12 - B1`) has nothing to draw a stick between, and is left out.
  */
-function linkRecords(batch, records, links) {
-  if (links === undefined || links.length === 0) return [];
+function linkRecords(records, links) {
+  if (!Array.isArray(links)) return [];
+  const linkCount = links.length;
+  if (linkCount === 0) return [];
   // the record head's own columns: atom name 13-16, residue name 18-20, chain 22, residue number 23-26
   const byAtom = new Map();
   for (const record of records) {
     if (record === "TER") continue;
-    const token = Math.floor(record.slot / batch.dense);
-    const key = `${outputChains(batch) === undefined ? 0 : outputChains(batch)[token] - 1}:`
-      + `${batch.features.residueIndex[token]}:${record.head.slice(12, 16).trim()}`;
+    const atom = record.head.slice(12, 16).trim();
+    if (atom.length === 0) continue;
+    const key = `${record.asym}:${record.resSeq}:${atom}`;
     if (!byAtom.has(key)) byAtom.set(key, record.head);
   }
   const lines = [];
-  for (const { from, to } of links) {
-    if (!from?.atom || !to?.atom) continue;
-    const a = byAtom.get(`${from.asym}:${from.residue}:${from.atom}`);
-    const b = byAtom.get(`${to.asym}:${to.residue}:${to.atom}`);
+  for (let i = 0; i < linkCount; i += 1) {
+    const link = links[i];
+    if (link == null || typeof link !== "object") continue;
+    const { from, to } = link;
+    if (!from || typeof from !== "object" || !to || typeof to !== "object") continue;
+    const { asym: fromAsym, residue: fromResidue, atom: fromAtom } = from;
+    const { asym: toAsym, residue: toResidue, atom: toAtom } = to;
+    if (
+      !Number.isSafeInteger(fromAsym) || !Number.isSafeInteger(fromResidue)
+      || typeof fromAtom !== "string" || fromAtom.length === 0
+      || !Number.isSafeInteger(toAsym) || !Number.isSafeInteger(toResidue)
+      || typeof toAtom !== "string" || toAtom.length === 0
+    ) continue;
+    const a = byAtom.get(`${fromAsym}:${fromResidue}:${fromAtom}`);
+    const b = byAtom.get(`${toAsym}:${toResidue}:${toAtom}`);
     if (a === undefined || b === undefined) continue;
     lines.push(linkLine(a, b));
   }
@@ -171,12 +184,57 @@ export function pdbLinkRecords(records, bonds) {
 // they name the chains only when every one is a single letter; otherwise, and with none, the positional letters
 // (colabfold-cpp pdb.h pdbText, rule for rule). The cache is per batch AND per id list.
 function pdbTemplate(batch, chainIds) {
-  const own = Array.isArray(chainIds) && chainIds.length > 0 && chainIds.every((id) => id.length === 1);
-  const key = own ? chainIds.join("") : "";
+  const describe = (v) => (v == null || typeof v === "number" || typeof v === "boolean" || typeof v === "string"
+    ? String(v) : typeof v);
+  const { tokens, dense, sequence } = batch;
+  if (!Number.isSafeInteger(tokens) || tokens < 0) {
+    throw new RangeError(`toPdb: batch.tokens must be a non-negative safe integer, got ${describe(tokens)}`);
+  }
+  if (!Number.isSafeInteger(dense) || dense < 0) {
+    throw new RangeError(`toPdb: batch.dense must be a non-negative safe integer, got ${describe(dense)}`);
+  }
+  if (!Number.isSafeInteger(tokens * dense)) {
+    throw new RangeError(`toPdb: batch.tokens * batch.dense must be a safe integer, got ${tokens} * ${dense}`);
+  }
+  const residueIndex = batch.features?.residueIndex;
+  if (residueIndex == null) {
+    throw new TypeError("toPdb: batch.features.residueIndex is required");
+  }
+  let key = "";
+  if (Array.isArray(chainIds)) {
+    const chainIdCount = chainIds.length;
+    if (chainIdCount > 0) {
+      let valid = true;
+      for (let i = 0; i < chainIdCount; i += 1) {
+        const id = chainIds[i];
+        if (typeof id !== "string" || !/^[\x21-\x7e]$/.test(id)) { valid = false; break; }
+        key += id;
+      }
+      if (!valid) key = "";
+    }
+  }
   const byIds = PDB_TEMPLATES.get(batch);
   const cached = byIds?.get(key);
-  if (cached !== undefined) return cached;
-  const { tokens, dense, sequence } = batch;
+  let cacheHit = cached !== undefined && cached.tokens === tokens && cached.dense === dense;
+  let resSeqs = cacheHit ? null : new Int32Array(tokens);
+  for (let token = 0; token < tokens; token += 1) {
+    const resIdx = residueIndex[token];
+    if (!Number.isSafeInteger(resIdx) || resIdx < -9999 || resIdx > 99999) {
+      throw new RangeError(
+        `toPdb: batch.features.residueIndex[${token}] must be an integer in [-9999, 99999], got ${describe(resIdx)}`);
+    }
+    if (cacheHit) {
+      if (cached.resSeqs[token] !== resIdx) {
+        cacheHit = false;
+        resSeqs = new Int32Array(tokens);
+        resSeqs.set(cached.resSeqs.subarray(0, token));
+        resSeqs[token] = resIdx;
+      }
+    } else {
+      resSeqs[token] = resIdx;
+    }
+  }
+  if (cacheHit) return cached;
   const records = [];
   const conect = [];
   let serial = 1;
@@ -189,9 +247,19 @@ function pdbTemplate(batch, chainIds) {
   // then digits - the convention viewers accept - before the format runs out (an mmCIF names them
   // all; cuda/af3 writes one with --out=*.cif).
   const CHAIN_CHARACTERS = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
+  const chains = outputChains(batch);
+  const hasChains = chains != null;
+  const chainValid = hasChains ? new Uint8Array(tokens) : null;
+  const tokenAsyms = new Array(tokens);
+  for (let token = 0; token < tokens; token += 1) {
+    const raw = hasChains ? chains[token] : 1;
+    const valid = Number.isSafeInteger(raw) && raw >= 1;
+    if (chainValid !== null) chainValid[token] = valid ? 1 : 0;
+    tokenAsyms[token] = valid ? raw : 1;
+  }
   const chainLetter = (token) => {
-    const asym = outputChains(batch) === undefined ? 1 : outputChains(batch)[token];
-    if (own && asym >= 1 && asym <= chainIds.length) return chainIds[asym - 1];
+    const asym = tokenAsyms[token];
+    if (asym <= key.length) return key[asym - 1];
     return CHAIN_CHARACTERS[(asym - 1) % CHAIN_CHARACTERS.length];
   };
   // 🔴 A LIGAND IS HETATM, AND IT HAS A NAME. `sequence` covers the polymers,
@@ -211,13 +279,84 @@ function pdbTemplate(batch, chainIds) {
   // a PDB calls one.
   // (rf3's atomised STANDARD residue - one bonded to a ligand - is still an ATOM record of its own residue
   // name: colabfold-cpp 90cdf95)
+  const claimed = new Set();
+  const { modifiedSpans, ligandSpans } = batch;
+  const rawHetSpans = [];
+  for (const list of [modifiedSpans, ligandSpans]) {
+    if (!Array.isArray(list)) continue;
+    const count = list.length;
+    for (let i = 0; i < count; i += 1) rawHetSpans.push(list[i]);
+  }
+  const residueOfToken = batch.residueOfToken;
+  const hasResOfToken = residueOfToken != null;
+  const resOfTokenValid = hasResOfToken ? new Uint8Array(tokens) : null;
+  const tokenResidues = new Array(tokens);
+  for (let token = 0; token < tokens; token += 1) {
+    if (hasResOfToken) {
+      const raw = residueOfToken[token];
+      const valid = Number.isSafeInteger(raw);
+      resOfTokenValid[token] = valid ? 1 : 0;
+      tokenResidues[token] = valid ? raw : (raw == null ? token : -1);
+    } else {
+      tokenResidues[token] = token;
+    }
+  }
+  const normalizeSpan = (span) => {
+    if (!span || typeof span !== "object") return null;
+    const { code, oneToken, standard, from, count, bonds } = span;
+    if (
+      typeof code !== "string"
+      || code.slice(0, 3).trim().length === 0
+      || !/^[\x20-\x7e]+$/.test(code)
+      || (oneToken !== undefined && typeof oneToken !== "boolean")
+      || (standard !== undefined && typeof standard !== "boolean")
+      || !Number.isSafeInteger(from) || from < 0
+      || !Number.isSafeInteger(count) || count <= 0
+      || from + count > tokens
+      || (oneToken === true && count !== 1)
+    ) return null;
+    if (chainValid !== null && !chainValid[from]) return null;
+    if (resOfTokenValid !== null && !resOfTokenValid[from]) return null;
+    for (let offset = 1; offset < count; offset += 1) {
+      const token = from + offset;
+      if (chainValid !== null && (!chainValid[token] || tokenAsyms[token] !== tokenAsyms[from])) return null;
+      if (resSeqs[token] !== resSeqs[from]) return null;
+      if (resOfTokenValid !== null && (!resOfTokenValid[token] || tokenResidues[token] !== tokenResidues[from])) return null;
+    }
+    return {
+      code,
+      oneToken: oneToken === true,
+      standard: standard === true,
+      from,
+      count,
+      bonds: Array.isArray(bonds) ? bonds : null,
+    };
+  };
+  const validSpans = [];
+  for (const span of rawHetSpans) {
+    const norm = normalizeSpan(span);
+    if (norm !== null) validSpans.push(norm);
+  }
+  for (const span of validSpans) {
+    if (!span.standard) continue;
+    for (let offset = 0; offset < span.count; offset += 1) claimed.add(span.from + offset);
+  }
+  const hetSpans = [];
   const componentOf = new Map();
-  for (const span of [...(batch.ligandSpans ?? []), ...(batch.modifiedSpans ?? []).filter((s) => s.standard !== true)]) {
+  for (const span of validSpans) {
+    if (span.standard) continue;
+    let overlaps = false;
     for (let offset = 0; offset < span.count; offset += 1) {
+      if (claimed.has(span.from + offset)) { overlaps = true; break; }
+    }
+    if (overlaps) continue;
+    hetSpans.push(span);
+    for (let offset = 0; offset < span.count; offset += 1) {
+      claimed.add(span.from + offset);
       componentOf.set(span.from + offset, span.code);
     }
   }
-  const residueOf = (token) => batch.residueOfToken?.[token] ?? token;
+  const residueOf = (token) => tokenResidues[token];
   // 🔴 A NUCLEOTIDE'S RESIDUE NAME IS NOT ITS AMINO ACID'S. THREE_LETTER maps
   // the one-letter code through the amino-acid table, where `A` is ALA and `G`
   // is GLY - so a DNA chain came out of here as a poly-alanine peptide that
@@ -225,45 +364,57 @@ function pdbTemplate(batch, chainIds) {
   // A PDB names DNA " DA" and RNA "  A", right-justified in the field, which is
   // what distinguishes the two: the D is the only thing in the format that
   // says which.
+  const chainKinds = batch.chainKinds;
+  const chainOfResidue = batch.chainOfResidue;
+  const predMask = batch.predDenseAtomMask;
+  const nameChars = batch.displayAtomNameChars ?? batch.refAtomNameChars;
+  const refElement = batch.refElement;
   const nucleicName = (residue) => {
-    const kind = batch.chainKinds?.[batch.chainOfResidue?.[residue]];
+    const kind = chainKinds?.[chainOfResidue?.[residue]];
     if (kind !== "dna" && kind !== "rna") return undefined;
-    const code = sequence[residue];
+    const code = sequence?.[residue];
     if (code === undefined) return undefined;
     return kind === "dna" ? `D${code}` : code;
   };
-  // ...and which serial each ligand token was written as, so CONECT can name
-  // them. A ligand token is one heavy atom and it sits in slot zero, so the
-  // token is the atom; a polymer token is many atoms and has no entry here.
-  const serialOfToken = new Map();
+  // ...and which serial each ligand or modified-residue atom slot was written
+  // as, so CONECT can name them. A multi-token ligand atom sits in slot zero
+  // (`token * dense`), while a one-token modified residue packs its heavy atoms
+  // into slots `token * dense + 0 .. dense - 1`; standard polymer residues have
+  // no entry here.
+  const serialOfSlot = new Map();
   for (let token = 0; token < tokens; token += 1) {
     const ligandCode = componentOf.get(token);
+    const res = residueOf(token);
+    const resName = (ligandCode
+      ?? (res >= 0 ? (nucleicName(res)?.padStart(3) ?? THREE_LETTER[sequence?.[res]]) : undefined)
+      ?? "UNK").padEnd(3).slice(0, 3);
+    const chain = chainLetter(token);
+    const resSeq = resSeqs[token];
+    const asym = tokenAsyms[token] - 1;
+    const resField = String(resSeq).padStart(4).padEnd(8);
     for (let atom = 0; atom < dense; atom += 1) {
       const slot = token * dense + atom;
-      if (!batch.predDenseAtomMask[slot]) continue;
-      if (ligandCode !== undefined && atom === 0) serialOfToken.set(token, serial);
-      const name = atomName(batch.displayAtomNameChars ?? batch.refAtomNameChars, slot);
-      records.push({ slot, head:
+      if (!predMask[slot]) continue;
+      if (ligandCode !== undefined) serialOfSlot.set(slot, serial);
+      const name = atomName(nameChars, slot);
+      records.push({ slot, asym, resSeq, head:
         (ligandCode === undefined ? "ATOM  " : "HETATM")
         + String(serial % 100000).padStart(5) + " "
         + (name.length < 4 ? ` ${name}`.padEnd(4) : name.slice(0, 4)) + " "
         // (a residue name is three columns: a longer code - a crosslinker's XL-DSSO, a userCCD's own - is cut to
         // them, or every column after it shifts and the record names the wrong chain)
-        + (ligandCode
-          ?? nucleicName(residueOf(token))?.padStart(3)
-          ?? THREE_LETTER[sequence[residueOf(token)]] ?? "UNK").padEnd(3).slice(0, 3)
-        + " " + chainLetter(token)
+        + resName
+        + " " + chain
         // 🔴 residue_index IS ALREADY 1-BASED. Adding one here shifted the whole
         // chain by a residue, which against a helical protein reads as a 3.7 A
         // RMSD and a TM-score of 0.37 - a plausible "wrong fold" rather than an
         // obvious bug. The real number was 0.69 A.
         // (a fifth digit takes the insertion code's column, so the coordinates stay in theirs - colabfold-cpp 5237f1c)
-        + String(batch.features.residueIndex[token]).padStart(4).padEnd(8),
-      tail: "          " + elementSymbol(batch.refElement[slot]).padStart(2) });
+        + resField,
+      tail: "          " + elementSymbol(refElement[slot]).padStart(2) });
       serial += 1;
     }
-    if (outputChains(batch) !== undefined && token + 1 < tokens
-        && outputChains(batch)[token + 1] !== outputChains(batch)[token]) {
+    if (token + 1 < tokens && tokenAsyms[token + 1] !== tokenAsyms[token]) {
       records.push("TER");
     }
   }
@@ -285,33 +436,37 @@ function pdbTemplate(batch, chainIds) {
   // the next field.
   const partners = new Map();
   const partner = (a, b) => {
-    if (!partners.has(a)) partners.set(a, []);
-    if (!partners.has(b)) partners.set(b, []);
-    partners.get(a).push(b);
-    partners.get(b).push(a);
+    if (!partners.has(a)) partners.set(a, new Set());
+    if (!partners.has(b)) partners.set(b, new Set());
+    partners.get(a).add(b);
+    partners.get(b).add(a);
   };
-  for (const span of [...(batch.ligandSpans ?? []), ...(batch.modifiedSpans ?? [])]) {
+  const addSpanBonds = (bonds, limit, baseSlot, stride) => {
+    const bondCount = bonds.length;
+    for (let i = 0; i < bondCount; i += 1) {
+      const bond = bonds[i];
+      if (!bond || typeof bond !== "object") continue;
+      const { from, to } = bond;
+      if (!Number.isSafeInteger(from) || !Number.isSafeInteger(to)
+          || from < 0 || to < 0 || from >= limit || to >= limit) continue;
+      const a = serialOfSlot.get(baseSlot + from * stride);
+      const b = serialOfSlot.get(baseSlot + to * stride);
+      if (a === undefined || b === undefined || a === b) continue;   // a masked atom or self-bond
+      partner(a, b);
+    }
+  };
+  for (const span of hetSpans) {
+    if (span.bonds === null) continue;
     // 🔴 A ONE-TOKEN MODIFIED RESIDUE (boltz2's) has its bonds' ends in its own SLOTS, not in the tokens after it:
     // read as tokens, it lost its own bonds and could bond a ligand after it (colabfold-cpp c258bfb)
-    if (span.oneToken === true) {
-      const first = serialOfToken.get(span.from) ?? 0;
-      for (const bond of span.bonds ?? []) {
-        if (bond.from >= dense || bond.to >= dense) continue;
-        partner(first + bond.from, first + bond.to);
-      }
-      continue;
-    }
-    for (const bond of span.bonds ?? []) {
-      const a = serialOfToken.get(span.from + bond.from);
-      const b = serialOfToken.get(span.from + bond.to);
-      if (a === undefined || b === undefined) continue;   // a masked atom
-      if (!partners.has(a)) partners.set(a, []);
-      if (!partners.has(b)) partners.set(b, []);
-      partners.get(a).push(b);
-      partners.get(b).push(a);
+    if (span.oneToken) {
+      addSpanBonds(span.bonds, dense, span.from * dense, 1);
+    } else {
+      addSpanBonds(span.bonds, span.count, span.from * dense, dense);
     }
   }
-  for (const [atom, bonded] of [...partners].sort((x, y) => x[0] - y[0])) {
+  for (const [atom, bondedSet] of [...partners].sort((x, y) => x[0] - y[0])) {
+    const bonded = [...bondedSet].sort((a, b) => a - b);
     for (let start = 0; start < bonded.length; start += 4) {
       // (a serial is five digits: past 99,999 atoms it wraps - as every serial field here - so the
       // columns stay where readers look; mmCIF holds such a fold whole)
@@ -320,7 +475,7 @@ function pdbTemplate(batch, chainIds) {
       conect.push(line);
     }
   }
-  const template = { records, conect };
+  const template = { records, conect, tokens, dense, resSeqs };
   if (byIds === undefined) PDB_TEMPLATES.set(batch, new Map([[key, template]]));
   else byIds.set(key, template);
   return template;
