@@ -98,3 +98,65 @@ describe("a centre at 180 degrees", () => {
     assert.ok(largest < 10, `largest gradient ${largest}`);
   });
 });
+
+describe("chiralCentres fallback filtering", () => {
+  it("skips GLY, UNK, GAP, RNA, DNA, out-of-range, and non-integer aatypes while keeping chiral protein residues", () => {
+    const dense = 24;
+    // Check every standard aatype 0..30 (standard amino acids 0..19, UNK=20, GAP=21, RNA=22..25, DNA=26..29, UNK_NUC=30).
+    const aatype = Int32Array.from({ length: 31 }, (_, i) => i);
+    const tokens = aatype.length;
+    const mask = new Float32Array(tokens * dense);
+    for (let t = 0; t < tokens; t += 1) {
+      // Populate dense slots 0..6 (including slot 4 where C-terminal GLY/UNK put OXT and RNA/DNA put backbone atoms).
+      for (let s = 0; s < 7; s += 1) mask[t * dense + s] = 1;
+    }
+    const { centers, angles, count } = chiralCentres(aatype, mask, tokens, dense);
+    // 19 chiral protein aatypes (0..19 \ {7}) -> 19 * 3 CA centres, plus ILE(9) and THR(16) -> 2 * 3 CB centres = 63.
+    assert.equal(count, 63);
+    assert.equal(angles.length, 63);
+    assert.equal(centers.length, 63 * 4);
+    const touchedTokens = new Set();
+    for (let i = 0; i < centers.length; i += 1) touchedTokens.add(Math.floor(centers[i] / dense));
+    const expectedTokens = Array.from({ length: 20 }, (_, i) => i).filter((aa) => aa !== 7);
+    assert.deepEqual([...touchedTokens].sort((a, b) => a - b), expectedTokens);
+
+    // Non-integer, out-of-range, and JS-coerced non-number values must emit zero centres.
+    const bad = [-1, 31, 1.5, 7.5, Number.NaN, null, false, true, ""];
+    const badMask = new Float32Array(bad.length * dense).fill(1);
+    const badRes = chiralCentres(bad, badMask, bad.length, dense);
+    assert.equal(badRes.count, 0);
+    assert.equal(badRes.centers.length, 0);
+    assert.equal(badRes.angles.length, 0);
+  });
+
+  it("emits no spurious centre on featurised C-terminal GLY/UNK or 5'-terminal RNA/DNA with terminal atoms present", () => {
+    // C-terminal GLY places OXT in dense slot 4 when terminalAtoms is true.
+    const glyBatch = featuriseProtein("AAG", { terminalAtoms: true });
+    assert.equal(glyBatch.predDenseAtomMask[2 * 24 + 4], 1);
+    const glyRes = chiralCentres(glyBatch.aatype, glyBatch.predDenseAtomMask, glyBatch.tokens);
+    // Two ALA residues -> 2 * 3 = 6 centres; C-terminal GLY -> 0.
+    assert.equal(glyRes.count, 6);
+    const glyBase = 2 * 24;
+    for (let i = 0; i < glyRes.centers.length; i += 1) {
+      assert.ok(glyRes.centers[i] < glyBase, `unexpected chiral centre atom ${glyRes.centers[i]} in C-terminal GLY`);
+    }
+
+    // C-terminal UNK ("X", aatype=20) also places OXT in dense slot 4.
+    const unkBatch = featuriseProtein("AAX", { terminalAtoms: true });
+    assert.equal(unkBatch.aatype[2], 20);
+    assert.equal(unkBatch.predDenseAtomMask[2 * 24 + 4], 1);
+    const unkRes = chiralCentres(unkBatch.aatype, unkBatch.predDenseAtomMask, unkBatch.tokens);
+    assert.equal(unkRes.count, 6);
+    for (let i = 0; i < unkRes.centers.length; i += 1) {
+      assert.ok(unkRes.centers[i] < 2 * 24, `unexpected chiral centre atom ${unkRes.centers[i]} in C-terminal UNK`);
+    }
+
+    // 5'-terminal RNA and DNA populate dense slots 0..4 (OP3..O5') and must emit zero fallback protein centres.
+    for (const [seq, kind] of [["ACGU", "rna"], ["ACGT", "dna"]]) {
+      const nucBatch = featuriseProtein(seq, { chainKinds: [kind], terminalAtoms: true });
+      assert.equal(nucBatch.predDenseAtomMask[4], 1);
+      const nucRes = chiralCentres(nucBatch.aatype, nucBatch.predDenseAtomMask, nucBatch.tokens);
+      assert.equal(nucRes.count, 0, `expected 0 fallback centres for ${kind}, got ${nucRes.count}`);
+    }
+  });
+});

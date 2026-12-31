@@ -790,9 +790,13 @@ export function chiralCentres(aatype, atomMask, tokens, dense = NUM_DENSE, keys 
     }
   };
   for (let token = 0; token < tokens; token += 1) {
+    const aa = aatype[token];
+    // Only standard chiral amino acids (0..19 excluding GLY=7) carry (N, CA, C, CB) in slots (0, 1, 2, 4).
+    // C-terminal GLY/UNK place OXT in slot 4, and RNA/DNA tokens store sugar-phosphate atoms there.
+    if (!Number.isInteger(aa) || aa < 0 || aa >= 20 || aa === 7) continue;
     const base = token * dense;
     emit(base, 1, 0, 2, 4);                     // CA: (N, C, CB)
-    if (CB_STEREOCENTRE_AATYPES.has(aatype[token])) emit(base, 4, 1, 5, 6);
+    if (CB_STEREOCENTRE_AATYPES.has(aa)) emit(base, 4, 1, 5, 6);
   }
   return { centers: Int32Array.from(centers), angles: Float32Array.from(angles),
            count: angles.length };
