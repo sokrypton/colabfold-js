@@ -22,7 +22,7 @@
  * eps}, uniform(k, groups)}, so a parity harness can replay the reference's
  * and a fold can use its own generator.
  */
-import { energies, stepParameters, guidanceInterval, PARAMS, DEFAULT_SPECS, SIGMA_DATA, SIGMA_MIN, SIGMA_MAX, RHO }
+import { energies, stepParameters, guidanceInterval, snapshotSpecs, PARAMS, DEFAULT_SPECS, SIGMA_DATA, SIGMA_MIN, SIGMA_MAX, RHO }
   from "./potentials.js";
 
 /** edm_sample_schedule: num_steps Karras levels (x sigma_data), then 0, in float32 as the vendor's. */
@@ -105,6 +105,7 @@ export async function steeredSample({ denoise, tables, mask, particles: P, draws
   const group = groupSize ?? P;
   // (colabfold-cpp steer.h refuses the same: a ragged last group would read past the particles and weigh NaN)
   if (!(P % group === 0)) throw new Error("the particles must divide into resampling groups");
+  const snapSpecs = snapshotSpecs(specs);
   const sig = schedule(numSteps);
   const gam = Array.from(sig, (s) => (s > gammaMin ? Math.fround(gamma0) : 0));
   const last = numSteps - 1;
@@ -125,8 +126,8 @@ export async function steeredSample({ denoise, tables, mask, particles: P, draws
     const resample = resamplingInterval !== null && (k % resamplingInterval === 0 || k === last);
     if (resample) uniformIndex += 1;
     const tNorm = 1.0 - (k + 1) / numSteps;
-    const prm = stepParameters(tNorm, specs);
-    const interval = guidanceInterval(tNorm, specs);
+    const prm = stepParameters(tNorm, snapSpecs);
+    const interval = (k < last && numGdSteps > 0) ? guidanceInterval(tNorm, snapSpecs, prm, k + 1) : null;
     const { rot, trans, eps } = draws.step(k);
     x = x.map((xp, p) => centreAndRotate(xp, mask, rot[p], trans[p]));
     if (comp) comp = comp.map((cp, p) => centreAndRotate(cp, mask, rot[p], trans[p]));
@@ -141,7 +142,7 @@ export async function steeredSample({ denoise, tables, mask, particles: P, draws
       energy = new Float64Array(P);
       const un = new Float64Array(P);
       for (let p = 0; p < P; p += 1) {
-        energy[p] = PARTICLE_SUM(energies(x0[p], tables, buffers, specs), prm.resampling_weight);
+        energy[p] = PARTICLE_SUM(energies(x0[p], tables, buffers, snapSpecs), prm.resampling_weight);
         const logG = hasPrev ? ePrev[p] - energy[p] : -energy[p];
         let ll = 0;
         if (numGdSteps > 0 && noiseVar > 0) {
@@ -156,12 +157,13 @@ export async function steeredSample({ denoise, tables, mask, particles: P, draws
     if (k < last && numGdSteps > 0) {
       const upd = x0.map((v) => new Float64Array(v.length));
       for (let gs = 0; gs < numGdSteps; gs += 1) {
-        const coef = specs.map((_, i) => (prm.guidance_weight[i] !== 0 && gs % interval[i] === 0 ? prm.guidance_weight[i] : 0));
+        const coef = snapSpecs.map((_, i) => (prm.guidance_weight[i] !== 0 && interval[i] > 0 && gs % interval[i] === 0
+          ? prm.guidance_weight[i] : 0));
         if (!coef.some((c) => c !== 0)) continue;
         for (let p = 0; p < P; p += 1) {
           const at = Float64Array.from(x0[p], (v, i) => v + upd[p][i]);
           const grad = new Float64Array(at.length);
-          energies(at, tables, buffers, specs, grad, coef);
+          energies(at, tables, buffers, snapSpecs, grad, coef);
           for (let i = 0; i < grad.length; i += 1) upd[p][i] -= grad[i];
         }
       }
@@ -217,6 +219,7 @@ export async function fkcSample({ denoiseWithGrad, tables, mask, particles: P, d
   const group = groupSize ?? P;
   // (colabfold-cpp steer.h refuses the same: a ragged last group would read past the particles and weigh NaN)
   if (!(P % group === 0)) throw new Error("the particles must divide into resampling groups");
+  const snapSpecs = snapshotSpecs(specs);
   const sig = Array.from(schedule(numSteps));
   const nt = sig.length - 1;
   const n = mask.length;
@@ -225,9 +228,9 @@ export async function fkcSample({ denoiseWithGrad, tables, mask, particles: P, d
   let comp = companion ? companion.map((c) => Float64Array.from(c)) : null;
   let bad = -1;
   const total = (den, t) => {
-    const prm = stepParameters(t, specs);
+    const prm = stepParameters(t, snapSpecs);
     const buffers = Object.fromEntries(PARAMS.map((b) => [b, prm[b]]));
-    return den.map((d) => energies(d, tables, buffers, specs).reduce((s, e) => s + e, 0));
+    return den.map((d) => energies(d, tables, buffers, snapSpecs).reduce((s, e) => s + e, 0));
   };
   for (let k = 0; k < nt; k += 1) {
     // (every per-step constant reaches the vendor's scan as float32, so it is rounded here as there)

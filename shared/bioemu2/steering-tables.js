@@ -163,13 +163,75 @@ function angleReference(g, oi, c, ok, tables, pooled) {
   return ref !== null ? [ref[0], ref[0], ref[1]] : ANGLE_FALLBACK;
 }
 
+export const FLT_MAX = 3.4028234663852886e+38;
+export function froundChecked(v, what) {
+  if (typeof v !== "number" || !Number.isFinite(v) || Math.abs(v) > FLT_MAX) {
+    throw new Error(`${what} must resolve to a finite float32`);
+  }
+  return Math.fround(v);
+}
+
+const TYPED_ARRAY_PROTO = Object.getPrototypeOf(Int32Array.prototype);
+const TYPED_ARRAY_TAG = Object.getOwnPropertyDescriptor(TYPED_ARRAY_PROTO, Symbol.toStringTag).get;
+const TYPED_ARRAY_LENGTH = Object.getOwnPropertyDescriptor(TYPED_ARRAY_PROTO, "length").get;
+const TYPED_ARRAY_AT = TYPED_ARRAY_PROTO.at;
+const TYPED_ARRAY_VALUES = TYPED_ARRAY_PROTO[Symbol.iterator];
+
+export function typedArrayMeta(v) {
+  const tag = TYPED_ARRAY_TAG.call(v);
+  if (tag === undefined) return null;
+  try {
+    if (TYPED_ARRAY_AT) TYPED_ARRAY_AT.call(v, 0);
+    else TYPED_ARRAY_VALUES.call(v);
+  } catch {
+    // Detached or out-of-bounds on a shrunk resizable ArrayBuffer.
+    return { tag, length: 0, detached: true };
+  }
+  return { tag, length: TYPED_ARRAY_LENGTH.call(v), detached: false };
+}
+
+export function snapshotRefRow(row) {
+  const ta = typedArrayMeta(row);
+  if (ta !== null) {
+    if (ta.detached || ta.length !== 3) {
+      throw new Error("geometry reference must be a 3-element array");
+    }
+    return [row[0], row[1], row[2]];
+  }
+  if (!Array.isArray(row) || row.length !== 3) {
+    throw new Error("geometry reference must be a 3-element array");
+  }
+  if (!Object.hasOwn(row, 0)) throw new Error("geometry reference must be a 3-element array");
+  const r0 = row[0];
+  if (!Object.hasOwn(row, 1)) throw new Error("geometry reference must be a 3-element array");
+  const r1 = row[1];
+  if (!Object.hasOwn(row, 2)) throw new Error("geometry reference must be a 3-element array");
+  const r2 = row[2];
+  if (row.length !== 3) throw new Error("geometry reference must be a 3-element array");
+  return [r0, r1, r2];
+}
+
 /** compute_geometry_bounds, in float32 as the vendor's torch arithmetic. */
 export function geometryBounds(reference, tolerance, angle = false) {
-  const [lo, hi, sigma] = angle ? reference.map((v) => (v * Math.PI) / 180) : reference;
-  const width = Math.fround(Math.fround(sigma) * Math.fround(tolerance));
-  const lower = Math.fround(Math.fround(lo) - width);
-  const upper = Math.fround(Math.fround(hi) + width);
-  return [Math.max(0, lower), Math.min(angle ? Math.PI : Infinity, upper)];
+  if (typeof tolerance !== "number" || !Number.isFinite(tolerance) || !(tolerance >= 0) || tolerance > FLT_MAX) {
+    throw new Error("sigma_tolerance must be a finite nonnegative float32");
+  }
+  const tolF = Math.fround(tolerance);
+  const [r0, r1, r2] = snapshotRefRow(reference);
+  const toVal = (v, what) => {
+    const rawF = froundChecked(v, what);
+    return angle ? froundChecked((v * Math.PI) / 180, what) : rawF;
+  };
+  const loF = toVal(r0, "geometry lo");
+  const hiF = toVal(r1, "geometry hi");
+  if (typeof r2 !== "number" || !Number.isFinite(r2) || !(r2 >= 0)) {
+    throw new Error("geometry sigma must be a finite nonnegative float32");
+  }
+  const sigmaF = toVal(r2, "geometry sigma");
+  const width = froundChecked(sigmaF * tolF, "sigma_tolerance * sigma");
+  const lower = froundChecked(loF - width, "geometry lower bound");
+  const upper = froundChecked(hiF + width, "geometry upper bound");
+  return [Math.max(0, lower) + 0, Math.min(angle ? Math.PI : Infinity, upper) + 0];
 }
 
 /** The vendor's index layout: (k, n) rows of a list of k-tuples - `np.array(x).reshape(-1, k).T`. */
