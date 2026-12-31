@@ -101,30 +101,45 @@ export function finishResidue(residue, { arginines = true } = {}) {
  * af3-any-model's: 76 distogram classes and unit vectors up to 0.12.
  *
  * @param {{key: string, altLoc: string, occupancy: number}[]} atoms
+ * @param {boolean} [first=false]
  * @returns {Map<string, string>} residue key -> the altLoc to keep
  */
 export function chosenAltLocs(atoms, first = false) {
   // ("first": boltz's and atomworks' - gemmi's remove_alternative_conformations keeps each residue's first altloc)
   if (first) {
     const chosen = new Map();
-    for (const { key, altLoc } of atoms) if (altLoc !== "" && !chosen.has(key)) chosen.set(key, altLoc);
+    for (const { key, altLoc } of atoms) if (typeof altLoc === "string" && altLoc !== "" && !chosen.has(key)) chosen.set(key, altLoc);
     return chosen;
   }
   const totals = new Map();
   for (const { key, altLoc, occupancy } of atoms) {
-    if (altLoc === "") continue;
-    if (!totals.has(key)) totals.set(key, new Map());
-    const per = totals.get(key);
-    const [sum, count] = per.get(altLoc) ?? [0, 0];
-    per.set(altLoc, [sum + occupancy, count + 1]);
+    if (typeof altLoc !== "string" || altLoc === "") continue;
+    let per = totals.get(key);
+    if (per === undefined) {
+      per = new Map();
+      totals.set(key, per);
+    }
+    const entry = per.get(altLoc);
+    if (typeof occupancy === "number" && !Number.isNaN(occupancy)) {
+      if (entry === undefined) per.set(altLoc, [occupancy, 1]);
+      else { entry[0] += occupancy; entry[1] += 1; }
+    } else if (entry === undefined) {
+      per.set(altLoc, [0, 0]);
+    }
   }
   const chosen = new Map();
   for (const [key, per] of totals) {
+    const sorted = [...per].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
     let best = null, bestOccupancy = -Infinity;
-    for (const [altLoc, [sum, count]] of [...per].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))) {
-      if (sum / count > bestOccupancy) { best = altLoc; bestOccupancy = sum / count; }
+    for (const [altLoc, [sum, count]] of sorted) {
+      if (count === 0) continue;
+      const mean = sum / count;
+      if (!Number.isNaN(mean) && (best === null || mean > bestOccupancy)) {
+        best = altLoc;
+        bestOccupancy = mean;
+      }
     }
-    chosen.set(key, best);
+    chosen.set(key, best ?? sorted[0][0]);
   }
   return chosen;
 }

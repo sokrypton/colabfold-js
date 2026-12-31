@@ -193,4 +193,160 @@ describe("alternate locations", () => {
     expect(chosen.get("1")).toBe("A");
     expect(chosen.has("2")).toBe(false);
   });
+
+  it("handles NaN, mixed NaN/finite, infinities, missing occupancy, and non-string altLoc cleanly", () => {
+    // Empty inputs stay empty in both modes.
+    expect(chosenAltLocs([]).size).toBe(0);
+    expect(chosenAltLocs([], true).size).toBe(0);
+
+    // All-NaN or missing/null/non-number occupancies fall back alphabetically and do not coerce to 0.
+    const allNan = chosenAltLocs([
+      { key: "1", altLoc: "B", occupancy: Number.NaN },
+      { key: "1", altLoc: "A", occupancy: Number.NaN },
+      { key: "2", altLoc: "B", occupancy: undefined },
+      { key: "2", altLoc: "A", occupancy: null },
+      { key: "3", altLoc: "A", occupancy: null },
+      { key: "3", altLoc: "B", occupancy: -0.2 },
+      { key: "4", altLoc: "A", occupancy: "0.9" },
+      { key: "4", altLoc: "B", occupancy: -0.5 },
+      { key: "5", altLoc: "A", occupancy: true },
+      { key: "5", altLoc: "B", occupancy: -0.5 },
+      { key: "6", altLoc: "B" },
+      { key: "6", altLoc: "A" },
+    ]);
+    expect(allNan.get("1")).toBe("A");
+    expect(allNan.get("2")).toBe("A");
+    expect(allNan.get("3")).toBe("B");
+    expect(allNan.get("4")).toBe("B");
+    expect(allNan.get("5")).toBe("B");
+    expect(allNan.get("6")).toBe("A");
+
+    // NaN/undefined/null/non-number occupancy (before or after finite) neither poisons, coerces, nor dilutes finite occupancies on the same altLoc.
+    const mixedSame = chosenAltLocs([
+      { key: "1", altLoc: "A", occupancy: 0.9 },
+      { key: "1", altLoc: "A", occupancy: Number.NaN },
+      { key: "1", altLoc: "B", occupancy: 0.6 },
+      { key: "2", altLoc: "B", occupancy: Number.NaN },
+      { key: "2", altLoc: "B", occupancy: 0.9 },
+      { key: "2", altLoc: "A", occupancy: 0.6 },
+      { key: "3", altLoc: "A", occupancy: undefined },
+      { key: "3", altLoc: "A", occupancy: 0.8 },
+      { key: "3", altLoc: "B", occupancy: 0.6 },
+      { key: "4", altLoc: "A", occupancy: null },
+      { key: "4", altLoc: "A", occupancy: 0.8 },
+      { key: "4", altLoc: "B", occupancy: 0.6 },
+      { key: "5", altLoc: "A", occupancy: "0.1" },
+      { key: "5", altLoc: "A", occupancy: 0.8 },
+      { key: "5", altLoc: "B", occupancy: 0.6 },
+      // true must not coerce to 1 (which would raise A's mean from 0.4 to 0.7 > 0.6)
+      { key: "6", altLoc: "A", occupancy: true },
+      { key: "6", altLoc: "A", occupancy: 0.4 },
+      { key: "6", altLoc: "B", occupancy: 0.6 },
+      // false must not coerce to 0 or dilute A's mean from 0.8 to 0.4 < 0.6
+      { key: "7", altLoc: "A", occupancy: false },
+      { key: "7", altLoc: "A", occupancy: 0.8 },
+      { key: "7", altLoc: "B", occupancy: 0.6 },
+      // Trailing invalid occupancies after a finite occupancy also neither coerce nor dilute
+      { key: "8", altLoc: "A", occupancy: 0.8 },
+      { key: "8", altLoc: "A", occupancy: undefined },
+      { key: "8", altLoc: "B", occupancy: 0.6 },
+      { key: "9", altLoc: "A", occupancy: 0.8 },
+      { key: "9", altLoc: "A", occupancy: null },
+      { key: "9", altLoc: "B", occupancy: 0.6 },
+      { key: "10", altLoc: "A", occupancy: 0.8 },
+      { key: "10", altLoc: "A", occupancy: "0.1" },
+      { key: "10", altLoc: "B", occupancy: 0.6 },
+      { key: "11", altLoc: "A", occupancy: 0.4 },
+      { key: "11", altLoc: "A", occupancy: true },
+      { key: "11", altLoc: "B", occupancy: 0.6 },
+      { key: "12", altLoc: "A", occupancy: Number.NaN },
+      { key: "12", altLoc: "B", occupancy: 0 },
+      { key: "13", altLoc: "A", occupancy: Number.NEGATIVE_INFINITY },
+      { key: "13", altLoc: "B", occupancy: -0.5 },
+      // Multi-atom unequal counts distinguish arithmetic mean from sum and last-write-wins
+      { key: "14", altLoc: "A", occupancy: 0.4 },
+      { key: "14", altLoc: "A", occupancy: 0.4 },
+      { key: "14", altLoc: "B", occupancy: 0.5 },
+      { key: "15", altLoc: "A", occupancy: 0.9 },
+      { key: "15", altLoc: "A", occupancy: 0.3 },
+      { key: "15", altLoc: "B", occupancy: 0.5 },
+    ]);
+    expect(mixedSame.get("1")).toBe("A");
+    expect(mixedSame.get("2")).toBe("B");
+    expect(mixedSame.get("3")).toBe("A");
+    expect(mixedSame.get("4")).toBe("A");
+    expect(mixedSame.get("5")).toBe("A");
+    expect(mixedSame.get("6")).toBe("B");
+    expect(mixedSame.get("7")).toBe("A");
+    expect(mixedSame.get("8")).toBe("A");
+    expect(mixedSame.get("9")).toBe("A");
+    expect(mixedSame.get("10")).toBe("A");
+    expect(mixedSame.get("11")).toBe("B");
+    expect(mixedSame.get("12")).toBe("B");
+    expect(mixedSame.get("13")).toBe("B");
+    expect(mixedSame.get("14")).toBe("B");
+    expect(mixedSame.get("15")).toBe("A");
+
+    // Finite, +Infinity, and -Infinity beat NaN; opposing infinities (+Inf + -Inf = NaN) fall back cleanly.
+    const infAndNeg = chosenAltLocs([
+      { key: "1", altLoc: "A", occupancy: Number.NaN },
+      { key: "1", altLoc: "B", occupancy: -Infinity },
+      { key: "2", altLoc: "B", occupancy: -Infinity },
+      { key: "2", altLoc: "A", occupancy: -Infinity },
+      { key: "3", altLoc: "B", occupancy: -0.2 },
+      { key: "3", altLoc: "A", occupancy: -0.5 },
+      { key: "4", altLoc: "B", occupancy: -0.3 },
+      { key: "4", altLoc: "A", occupancy: -0.3 },
+      { key: "5", altLoc: "A", occupancy: 1.0 },
+      { key: "5", altLoc: "B", occupancy: Infinity },
+      { key: "6", altLoc: "B", occupancy: Infinity },
+      { key: "6", altLoc: "A", occupancy: Infinity },
+      { key: "7", altLoc: "A", occupancy: Infinity },
+      { key: "7", altLoc: "A", occupancy: -Infinity },
+      { key: "7", altLoc: "B", occupancy: 0.1 },
+      { key: "8", altLoc: "B", occupancy: Infinity },
+      { key: "8", altLoc: "B", occupancy: -Infinity },
+      { key: "8", altLoc: "A", occupancy: Number.NaN },
+    ]);
+    expect(infAndNeg.get("1")).toBe("B");
+    expect(infAndNeg.get("2")).toBe("A");
+    expect(infAndNeg.get("3")).toBe("B");
+    expect(infAndNeg.get("4")).toBe("A");
+    expect(infAndNeg.get("5")).toBe("B");
+    expect(infAndNeg.get("6")).toBe("A");
+    expect(infAndNeg.get("7")).toBe("B");
+    expect(infAndNeg.get("8")).toBe("A");
+
+    // Non-string (null/undefined/number/object/boolean) altLocs are treated as empty and never break sorting or sentinel checks.
+    const badAltLoc = chosenAltLocs([
+      { key: "1", altLoc: "B", occupancy: 0.5 },
+      { key: "1", altLoc: undefined, occupancy: 1.0 },
+      { key: "1", altLoc: 0, occupancy: 1.0 },
+      { key: "1", altLoc: {}, occupancy: 1.0 },
+      { key: "1", altLoc: true, occupancy: 1.0 },
+      { key: "1", altLoc: "A", occupancy: 0.5 },
+      { key: "2", altLoc: null, occupancy: 1 },
+      { key: "3", altLoc: null, occupancy: 0.9 },
+      { key: "3", altLoc: "C", occupancy: 0.1 },
+    ]);
+    expect(badAltLoc.get("1")).toBe("A");
+    expect(badAltLoc.has("2")).toBe(false);
+    expect(badAltLoc.get("3")).toBe("C");
+
+    // first=true ignores empty and non-string altLocs and keeps the first non-empty string altLoc even with NaN occupancy.
+    const firstMode = chosenAltLocs([
+      { key: "1", altLoc: "", occupancy: 1 },
+      { key: "1", altLoc: undefined, occupancy: 1 },
+      { key: "1", altLoc: null, occupancy: 1 },
+      { key: "1", altLoc: 0, occupancy: 1 },
+      { key: "1", altLoc: {}, occupancy: 1 },
+      { key: "1", altLoc: true, occupancy: 1 },
+      { key: "1", altLoc: "B", occupancy: Number.NaN },
+      { key: "1", altLoc: "A", occupancy: 1 },
+      { key: "2", altLoc: "", occupancy: 1 },
+      { key: "2", altLoc: null, occupancy: 1 },
+    ], true);
+    expect(firstMode.get("1")).toBe("B");
+    expect(firstMode.has("2")).toBe(false);
+  });
 });
